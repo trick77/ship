@@ -13,6 +13,8 @@ deliberately.
   module, only that module's commits (and their `Release:` lines) count; first auto run cuts v0.1.0. Module list =
   ship.yaml `go.modules` (Parse cleans entries, `./kit/auth/` is `kit/auth`): CI's release matrix and
   ship-release's dispatch options are literals, a test keeps both equal to the cleaned list.
+  kit is base plumbing only (httpx, sqlitex, auth, run, …); libraries shared by apps go to trick77/toolkit.
+  kit never moves out of this repo: the gate is built on its import path.
 - Master-sha resolver (`git ls-remote … refs/heads/master | awk …`) runs before ship, so it is copied (check.yaml,
   release.yaml, vuln.yaml, hook.go, Makefile template, README); a test keeps the copies one. Hook script bytes
   changed = every clone's hook rewritten on its next push.
