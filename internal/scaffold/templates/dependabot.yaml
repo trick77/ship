@@ -7,6 +7,13 @@
       timezone: Europe/Zurich
     cooldown:
       default-days: 7
+[[- if . ]]
+      # kit and toolkit are ours and tag several times a week: with the
+      # cooldown a consumer trailed them by up to two weeks. No wait for them.
+      exclude:
+        - "github.com/trick77/ship/kit*"
+        - "github.com/trick77/toolkit*"
+[[- end ]]
     open-pull-requests-limit: 5
 [[- end ]]
 [[- define "allow" ]]
@@ -21,6 +28,9 @@
       # catch-all (first matching group wins).
       kit:
         patterns: ["github.com/trick77/ship/kit", "github.com/trick77/ship/kit/*"]
+      # toolkit is v0.x too: its own PR, same reason.
+      toolkit:
+        patterns: ["github.com/trick77/toolkit", "github.com/trick77/toolkit/*"]
 [[- end ]]
 [[- define "split" ]]
       [[ . ]]-non-major:
@@ -55,7 +65,7 @@ updates:
 [[- if .Go ]]
   - package-ecosystem: gomod
     directory: [[ .GoDirAbs ]]
-[[- template "head" ]]
+[[- template "head" true ]]
 [[- template "allow" ]]
     groups:
 [[- template "kit" ]]
@@ -67,7 +77,7 @@ updates:
   # Nested Go module (ship.yaml go.modules), its own go.mod.
   - package-ecosystem: gomod
     directory: [[ . ]]
-[[- template "head" ]]
+[[- template "head" true ]]
 [[- template "allow" ]]
     groups:
 [[- template "kit" ]]
@@ -80,7 +90,7 @@ updates:
 [[ end ]]
   - package-ecosystem: npm
     directory: [[ .UIDirAbs ]]
-[[- template "head" ]]
+[[- template "head" false ]]
     groups:
       # First matching group wins, so the specific groups come first and the
       # catch-alls stay last. vite, its react plugin, vitest and its coverage
@@ -115,7 +125,7 @@ updates:
   # Base images in the Containerfile.
   - package-ecosystem: docker
     directory: [[ . ]]
-[[- template "head" ]]
+[[- template "head" false ]]
     groups:
 [[- template "split" "docker" ]]
 [[- template "ignore" (index $.Ignore "docker") ]]
@@ -125,7 +135,7 @@ updates:
   # Images the compose files pin by tag.
   - package-ecosystem: docker-compose
     directory: /
-[[- template "head" ]]
+[[- template "head" false ]]
     groups:
 [[- template "split" "compose" ]]
 [[- template "ignore" (index .Ignore "docker-compose") ]]
@@ -133,7 +143,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
-[[- template "head" ]]
+[[- template "head" false ]]
     groups:
 [[- template "split" "actions" ]]
 [[- template "ignore" (index .Ignore "github-actions") ]]

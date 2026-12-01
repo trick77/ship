@@ -409,12 +409,15 @@ func TestFiles_whenOwnTargetsOutsideBlock_thenManual(t *testing.T) {
 	}
 }
 
-// kit is v0.x: its own group, before the catch-alls, in go.dir's entry and every nested module's.
+// kit and toolkit are v0.x: each its own group, before the catch-alls, in go.dir's entry and every nested module's.
 const gomodGroups = `    groups:
       # kit is v0.x: a minor may break. Its own PR, never inside the
       # catch-all (first matching group wins).
       kit:
         patterns: ["github.com/trick77/ship/kit", "github.com/trick77/ship/kit/*"]
+      # toolkit is v0.x too: its own PR, same reason.
+      toolkit:
+        patterns: ["github.com/trick77/toolkit", "github.com/trick77/toolkit/*"]
       gomod-non-major:
         patterns:
           - "*"
@@ -429,13 +432,66 @@ const gomodGroups = `    groups:
 
 `
 
-func TestFiles_whenGomod_thenKitGroupFirst(t *testing.T) {
+func TestFiles_whenGomod_thenKitAndToolkitGroupsFirst(t *testing.T) {
 	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\n"), Facts{Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if dep := string(byPath(t, files, Dependabot).Want); strings.Count(dep, gomodGroups) != 2 {
 		t.Errorf("gomod groups, want them under both gomod entries:\n%s", dep)
+	}
+}
+
+// Our own modules tag often: gomod lets them skip the cooldown.
+const gomodHead = `    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: sunday
+      time: "07:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+      # kit and toolkit are ours and tag several times a week: with the
+      # cooldown a consumer trailed them by up to two weeks. No wait for them.
+      exclude:
+        - "github.com/trick77/ship/kit*"
+        - "github.com/trick77/toolkit*"
+    open-pull-requests-limit: 5
+`
+
+// The other ecosystems keep the weekly schedule and the plain cooldown.
+const weeklyHead = `    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: sunday
+      time: "07:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+`
+
+func TestFiles_whenGomod_thenOwnModulesSkipCooldown(t *testing.T) {
+	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\nui: {}\n"), Facts{Visibility: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := string(byPath(t, files, Dependabot).Want)
+	if n := strings.Count(dep, gomodHead); n != 2 {
+		t.Errorf("gomod head: %d, want 2 (go.dir + nested module):\n%s", n, dep)
+	}
+	for _, eco := range []string{"npm", "github-actions"} {
+		i := strings.Index(dep, "  - package-ecosystem: "+eco+"\n")
+		if i < 0 {
+			t.Fatalf("no %s entry:\n%s", eco, dep)
+		}
+		entry := dep[i:]
+		if j := strings.Index(entry[1:], "\n  - package-ecosystem: "); j >= 0 {
+			entry = entry[:j+1]
+		}
+		if !strings.Contains(entry, weeklyHead) || strings.Contains(entry, "exclude:") {
+			t.Errorf("%s entry:\n%s", eco, entry)
+		}
 	}
 }
 
