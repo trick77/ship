@@ -96,6 +96,51 @@ func TestVuln(t *testing.T) {
 	}
 }
 
+func TestGoTest_whenTestFlags_thenAfterPackagesInEveryModule(t *testing.T) {
+	cfg := "go:\n  modules: [kit]\n  testflags: [\"-gcflags=example.com/x/...=-race=false\"]\n"
+	dir, c := fixture(t, cfg, "mode: set\n", "")
+	if err := os.MkdirAll(filepath.Join(dir, "kit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mod := []byte("module example.com/m/kit\n\ngo 1.24\n")
+	if err := os.WriteFile(filepath.Join(dir, "kit", "go.mod"), mod, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := fakeBin(t, "go", "exit 0")
+	if err := (runner{root: dir, c: c}).goTest(); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(readLog(t, log), "\n")
+	if len(lines) != 3 || lines[2] != "" {
+		t.Fatalf("want one go test per module: %q", lines)
+	}
+	for _, l := range lines[:2] {
+		if !strings.HasSuffix(l, " ./... -gcflags=example.com/x/...=-race=false\n") {
+			t.Fatalf("args: %q", l)
+		}
+	}
+	if root := lines[0]; !strings.HasPrefix(root, "test -count=1 -covermode=atomic -coverprofile=") ||
+		!strings.Contains(root, " -race ") {
+		t.Fatalf("root args: %q", root)
+	}
+}
+
+// The fake go writes no profile: the fixture's old one must be gone, never read by the gates as this run's.
+func TestGoTest_whenNoProfileWritten_thenOldOneGone(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	old := filepath.Join(dir, ".git", "ship", "go.out")
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin(t, "go", "exit 0")
+	if err := (runner{root: dir, c: c}).goTest(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old profile left: %v", err)
+	}
+}
+
 func TestWithPathMode_whenNoRunSection_thenError(t *testing.T) {
 	if _, err := withPathMode("version: \"2\"\n"); err == nil {
 		t.Fatal("config without run: accepted")
