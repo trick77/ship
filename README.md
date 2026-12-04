@@ -41,6 +41,7 @@ go:                   # omit with ui: and no go.mod at the root: a repo of UI al
   coverpkg: ./...     # go test -coverpkg (cross-package attribution); e.g. ./internal/... to narrow, "" or null = none
   exclude: [cmd/]     # not counted by either coverage gate
   modules: [kit, kit/auth]   # nested modules (own go.mod), gated like go.dir; see below
+  testflags: []       # go test alone: -gcflags -ldflags -asmflags -timeout -parallel -p -short -failfast -shuffle (-x=value)
 ui:                   # omit for no UI
   dir: ui
   floor: 75

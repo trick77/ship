@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -95,6 +97,10 @@ type Go struct {
 	// the same floor each on its own, their lines in the patch gate. Coverpkg is Dir's alone. A nested go.mod not
 	// listed fails check: no module is ever silently ungated. Cleaned like Dir (./kit/auth/ is kit/auth).
 	Modules []string `yaml:"modules"`
+	// TestFlags are appended to ship's go test after ./... (-gcflags=<pattern>=<flag>). Only -gcflags, -ldflags,
+	// -asmflags, -timeout, -parallel, -p, -short, -failfast, -shuffle, value attached with = (-timeout=20m).
+	// go test alone gets them, every module, nested ones too.
+	TestFlags []string `yaml:"testflags"`
 }
 
 // UI configures the frontend side of the gate.
@@ -289,6 +295,13 @@ func cleanDir(key, dir string) (string, error) {
 	return c, nil
 }
 
+// testFlags are the go test flags go.testflags may name: none changes which tests run, what the run
+// writes or what ship's own flags mean. Anything else is refused, the test. aliases included.
+var testFlags = map[string]bool{
+	"gcflags": true, "ldflags": true, "asmflags": true,
+	"timeout": true, "parallel": true, "p": true, "short": true, "failfast": true, "shuffle": true,
+}
+
 func (c *Config) validate() error {
 	for _, p := range []float64{c.Patch, c.Go.Floor} {
 		if p < 0 || p > 100 {
@@ -314,6 +327,14 @@ func (c *Config) validate() error {
 	for _, s := range c.Shell {
 		if !inRepo(s) {
 			return fmt.Errorf("%s: shell: %q is not a path inside the repo", File, s)
+		}
+	}
+	for _, f := range c.Go.TestFlags {
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "=")
+		if !strings.HasPrefix(f, "-") || !testFlags[name] {
+			return fmt.Errorf("%s: go.testflags: %q, want one of -%s, value attached with = "+
+				"(-timeout=20m, not -timeout, 20m)", File, f,
+				strings.Join(slices.Sorted(maps.Keys(testFlags)), ", -"))
 		}
 	}
 	if err := c.validateDependabot(); err != nil {

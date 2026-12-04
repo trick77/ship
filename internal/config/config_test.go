@@ -118,6 +118,19 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		"go:\n  modules: [.]\n",                        // go.dir itself
 		"go:\n  dir: backend\n  modules: [backend/]\n", // go.dir itself
 		"go:\n  modules: [kit, ./kit]\n",               // twice
+		"go:\n  testflags: [-race=false]\n",            // ship sets it
+		"go:\n  testflags: [--coverprofile=x]\n",       // ship sets it
+		"go:\n  testflags: [-c]\n",                     // a binary, no tests run
+		"go:\n  testflags: [-args]\n",                  // the rest goes to the test binary
+		"go:\n  testflags: [./pkg]\n",                  // not a flag: a package, cuts the list
+		"go:\n  testflags: [-test.coverprofile=x]\n",   // test. alias of a flag ship sets
+		"go:\n  testflags: [-test.timeout=1m]\n",       // test. aliases are refused, even of an allowed one
+		"go:\n  testflags: [-list=.]\n",                // lists tests, runs none
+		"go:\n  testflags: [-run=X]\n",                 // narrows which tests run
+		"go:\n  testflags: [-tags=foo]\n",              // a tag go test alone gets: the repo gated half tagged
+		"go:\n  testflags: [\"--\"]\n",                 // ends the flags: the rest is no flag at all
+		"go:\n  testflags: [\"-\"]\n",                  // no name
+		"go:\n  testflags: [-timeout, 20m]\n",          // value not attached with =
 	} {
 		if _, err := Parse([]byte(in)); err == nil {
 			t.Errorf("%q: no error", in)
@@ -156,6 +169,17 @@ func TestParse_whenModules_thenListed(t *testing.T) {
 	c, err := Parse([]byte("go:\n  modules: [kit, kit/auth]\n"))
 	if err != nil || len(c.Go.Modules) != 2 || c.Go.Modules[1] != "kit/auth" {
 		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestParse_whenTestFlags_thenListed(t *testing.T) {
+	c, err := Parse([]byte("go:\n  testflags: [\"-gcflags=example.com/x/...=-race=false\", -timeout=20m, --short, -p=2]\n"))
+	want := []string{"-gcflags=example.com/x/...=-race=false", "-timeout=20m", "--short", "-p=2"}
+	if err != nil || !slices.Equal(c.Go.TestFlags, want) {
+		t.Fatalf("%q %v", c.Go.TestFlags, err)
+	}
+	if c, err := Parse(nil); err != nil || len(c.Go.TestFlags) != 0 {
+		t.Fatalf("default: %q %v", c.Go.TestFlags, err)
 	}
 }
 

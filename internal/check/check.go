@@ -645,7 +645,8 @@ func (r runner) extra() error {
 
 // goTest always runs uncached (-count=1): a cached result carries the coverage counters of the file set it was
 // recorded against. env goes to the tests on top of ship's own (the postgres DSN).
-// go.coverpkg is go.dir's alone: its patterns (./internal/...) are that module's paths.
+// go.coverpkg is go.dir's alone: its patterns (./internal/...) are that module's paths; go.testflags go to every
+// module, after the packages.
 func (r runner) goTest(env ...string) error {
 	if r.c.Go.RaceOn() {
 		env = append(env, "CGO_ENABLED=1")
@@ -658,6 +659,10 @@ func (r runner) goTest(env ...string) error {
 		if err := os.MkdirAll(filepath.Dir(profile), 0o750); err != nil {
 			return err
 		}
+		// A run that writes no profile must not let the gates read the previous one.
+		if err := os.Remove(profile); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		args := []string{"test", "-count=1", "-covermode=atomic", "-coverprofile=" + profile}
 		if r.c.Go.RaceOn() {
 			args = append(args, "-race")
@@ -665,7 +670,9 @@ func (r runner) goTest(env ...string) error {
 		if p := r.c.Go.CoverpkgArg(); p != "" && !r.nested(dir) {
 			args = append(args, "-coverpkg="+p)
 		}
-		return r.run(filepath.Join(r.root, dir), env, "go", append(args, "./...")...)
+		// go ends its package list at the first flag it does not know: a test binary's flag first, only . is tested.
+		args = append(append(args, "./..."), r.c.Go.TestFlags...)
+		return r.run(filepath.Join(r.root, dir), env, "go", args...)
 	})
 }
 
