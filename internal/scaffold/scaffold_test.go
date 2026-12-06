@@ -52,7 +52,7 @@ func paths(files []File) []string {
 
 const app = "go:\n  dir: backend\nui: {}\nimages:\n  - {}\n  - { suffix: -ui, target: core-ui }\n"
 
-// ipverse-core's CI caller, the private shape, as the consumers had it before ship owned it.
+// ipverse-core's CI caller, the private shape, as the consumers had it before ship owned it, plus the Dependabot job.
 const privateCI = `name: CI
 
 # Dependabot PRs only (Actions minutes): own pushes are gated by the pre-push hook, a bot PR has none.
@@ -76,6 +76,87 @@ jobs:
     with:
       go-dir: backend
       node-version: "26"
+` + dependabotCIJob
+
+// The Dependabot job, the same in every consumer's CI: merges routine bumps, assigns the rest to trick77.
+const dependabotCIJob = `
+  # The weekly Dependabot round costs nothing by hand: a routine bump lands by itself once the gate passed and GitHub
+  # can merge it (a conflict: Dependabot rebases, its push gates again). Majors, red gates, bumps without update
+  # metadata and failed merges are assigned to trick77 instead, the worklist (github.com/pulls/assigned). Major: the
+  # head commit's updated-dependencies block (Dependabot's own) says semver-major, lacks an update-type (docker tags,
+  # security updates) for several dependencies or for one whose PR title's from/to differ in the leading number (or
+  # do not parse), is missing, or the branch is a *-major group's. No dispatch after the merge:
+  # CI has no push trigger and a merge never starts a release (private repos release on the owner's word only).
+  # !cancelled(): a red gate still assigns, a run superseded by a newer push does not.
+  dependabot:
+    needs: [check]
+    if: >-
+      !cancelled() && !github.event.repository.fork && github.event_name == 'pull_request' &&
+      github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          REF: ${{ github.event.pull_request.head.ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          CHECK: ${{ needs.check.result }}
+        run: |
+          state="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state --jq .state)"
+          [ "$state" = OPEN ] || exit 0
+          assign() {
+            if gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-assignee trick77; then
+              echo "::notice::assigned to trick77: $1"
+              return
+            fi
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/assignees" -f 'assignees[]=trick77' > /dev/null
+            echo "::notice::assigned to trick77 (issues API): $1"
+          }
+          why=
+          [ "$CHECK" = success ] || why="gate $CHECK"
+          case "${REF//-non-major-/}" in *-major-*) why="${why:+$why, }major group" ;; esac
+          msg="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA" --jq .commit.message)"
+          deps="$(printf '%s\n' "$msg" | sed -n '/^updated-dependencies:/,/^\.\.\./p')"
+          names="$(printf '%s\n' "$deps" | grep -c -- '- dependency-name:' || true)"
+          types="$(printf '%s\n' "$deps" | grep -c 'update-type:' || true)"
+          if [ "$names" -eq 0 ]; then
+            why="${why:+$why, }no updated-dependencies"
+          elif grep -q 'update-type: version-update:semver-major' <<<"$deps"; then
+            why="${why:+$why, }semver-major"
+          elif [ "$types" -lt "$names" ] && [ "$names" -gt 1 ]; then
+            why="${why:+$why, }$((names - types)) of $names without update-type"
+          elif [ "$types" -lt "$names" ]; then
+            # One dependency without update-type: the PR title's from/to, leading number (v7.0.6, 18-alpine).
+            fromto="$(printf '%s\n' "$TITLE" | sed -nE 's/.* from ([^ ]+) to ([^ ]+).*/\1 \2/p')"
+            from="${fromto% *}" to="${fromto#* }"
+            a="$(printf '%s\n' "$from" | sed -nE 's/^v?([0-9]+)([.-].*)?$/\1/p')"
+            b="$(printf '%s\n' "$to" | sed -nE 's/^v?([0-9]+)([.-].*)?$/\1/p')"
+            if [ -z "$a" ] || [ "$a" != "$b" ]; then
+              why="${why:+$why, }${from:-?} → ${to:-?} major or unknown"
+            fi
+          fi
+          if [ -n "$why" ]; then
+            assign "$why"
+            exit 0
+          fi
+          if ! gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$SHA"; then
+            assign "merge failed"
+          fi
+      # Any error above (gh api, a failed assign) still leaves the PR on the worklist.
+      - if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-assignee trick77 ||
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/assignees" -f 'assignees[]=trick77' > /dev/null
+          echo "::notice::assigned to trick77: the job failed"
 `
 
 const publicLibCI = `name: CI
@@ -97,7 +178,7 @@ concurrency:
 jobs:
   check:
     uses: trick77/ship/.github/workflows/check.yaml@master
-`
+` + dependabotCIJob
 
 // Weekly on public repos (free minutes); private ones by hand only: every push runs govulncheck already.
 const publicLibVuln = `name: Vuln
