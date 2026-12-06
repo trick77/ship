@@ -633,6 +633,16 @@ func TestRun_whenShipItself_thenNoHooksLine(t *testing.T) {
 	}
 }
 
+// The hooks line before `make hooks` still conforms while the consumers move over.
+func TestRun_whenOldHooksLine_thenAgentsOK(t *testing.T) {
+	r := app(t)
+	r.write("AGENTS.md", strings.Replace(agentsMD, "- "+HooksLine+"\n", "- "+oldHooksLine+"\n", 1))
+	out, _ := r.run(appShip)
+	if strings.Contains(out, "no hooks line") {
+		t.Fatalf("old hooks line:\n%s", out)
+	}
+}
+
 func TestComposePins(t *testing.T) {
 	for _, tt := range []struct {
 		files map[string]string

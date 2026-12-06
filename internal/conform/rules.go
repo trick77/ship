@@ -25,8 +25,14 @@ const KitModule = "github.com/trick77/ship/kit"
 const AgentsLine = "Commit subjects + PR titles: Go style `area: what`"
 
 // HooksLine is AGENTS.md's hook line, verbatim (README, Adopting ship): .git/hooks is in no commit, so the clone's
-// hook is the one gate step conform cannot see; every agent is told instead.
-const HooksLine = "Fresh clone: `ship hooks` before the first push (check, conform and init install it too); " +
+// hook is the one gate step conform cannot see; every agent is told instead. It names commands that exist in a
+// fresh clone: `ship` is the README's shell function, absent in a sandbox or on another machine.
+const HooksLine = "Fresh clone: `make hooks` before the first push (no Makefile: `go run " +
+	"github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook " +
+	"a push skips the gate."
+
+// oldHooksLine is the line before it, still accepted while the consumers move over.
+const oldHooksLine = "Fresh clone: `ship hooks` before the first push (check, conform and init install it too); " +
 	"without the pre-push hook a push skips the gate."
 
 // listed is git's view of the tree (tracked and untracked, not ignored), read once.
@@ -524,7 +530,7 @@ func (e *env) agents() result {
 			" (…), gated by ship; …`)", file: "AGENTS.md"})
 	}
 	// ship itself has no hook: its gate is the branch's own ship, run by hand (its AGENTS.md says so).
-	if !config.Self(e.root) && !bytes.Contains(b, []byte(HooksLine)) {
+	if !config.Self(e.root) && !bytes.Contains(b, []byte(HooksLine)) && !bytes.Contains(b, []byte(oldHooksLine)) {
 		fs = append(fs, finding{what: "no hooks line (README, Adopting ship: `- " + HooksLine + "`)", file: "AGENTS.md"})
 	}
 	return result{findings: fs}
