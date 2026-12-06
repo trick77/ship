@@ -215,6 +215,10 @@ the block ignoring the embed dir itself (`backend/web/dist/`) would keep `.gitke
 The CI caller's `node-version` is the Containerfile's `node:N` builder major (26 without one): Dependabot moves the
 builder, `ship init` moves CI after it. Dependabot updates kit and toolkit each in its own group (v0.x: a minor may break),
 both skip the 7-day cooldown (schedule stays weekly).
+The CI caller's `dependabot` job squash-merges a routine Dependabot PR once the gate passed and GitHub can merge it,
+and assigns the rest to trick77 (semver-major in the head commit's `updated-dependencies`, no update-type there and
+the PR title's from/to differing in the leading number or several dependencies, no block at all, a `*-major` group, a
+red gate, a failed merge); the merge starts no release.
 `ship init -diff` prints the difference, writes nothing, exits 1 when anything differs.
 A `scaffold` allow naming a `path` keeps that existing file out of `ship init`/`-fix` (canon updates stop reaching
 it until the allow goes; `-diff` lists it by name, never counted); conform still reports it as allowed.
