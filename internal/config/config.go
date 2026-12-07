@@ -22,11 +22,12 @@ import (
 
 // The UI defaults conform holds every repo to: the build is the typecheck, lint is ESLint then Prettier. uiTest asks
 // vitest for lcov itself: its default reporters write none, and a repo relying on the default must not fail on a
-// missing report.
+// missing report. It bails after 10 failed tests: async waits are 30 s hang guards, so a broken UI would otherwise
+// run into CI's timeout before any failure is listed.
 const (
 	UIBuild = "npm ci && npm run build"
 	UILint  = "npm run lint"
-	uiTest  = "npm run test -- --coverage --coverage.reporter=lcov --coverage.reporter=text-summary"
+	uiTest  = "npm run test -- --coverage --coverage.reporter=lcov --coverage.reporter=text-summary --bail=10"
 )
 
 // File is the config file name, at the repo root.

@@ -47,7 +47,8 @@ func TestParse_whenUIAndImages_thenTheirDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.UI.Dir != "ui" || c.UI.Floor != 75 || c.UI.Lcov != filepath.Join("coverage", "ui", "lcov.info") ||
-		!strings.Contains(c.UI.Build, "npm ci") || c.UI.Lint != "npm run lint" || c.UI.Embed != "" || !strings.Contains(c.UI.Test, "--coverage.reporter=lcov") {
+		!strings.Contains(c.UI.Build, "npm ci") || c.UI.Lint != "npm run lint" || c.UI.Embed != "" || !strings.Contains(c.UI.Test, "--coverage.reporter=lcov") ||
+		!strings.Contains(c.UI.Test, " -- ") || !strings.HasSuffix(c.UI.Test, " --bail=10") {
 		t.Fatalf("ui: %+v", c.UI)
 	}
 	im := c.Images[0]
