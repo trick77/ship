@@ -554,9 +554,10 @@ var golangciNames = []string{".golangci.yml", ".golangci.yaml", ".golangci.toml"
 
 // lint runs golangci-lint in every module with the repo's own config when one sits between the module and the repo
 // root (golangci's own lookup; conform decides whether a repo may keep one), else with the embedded family config.
+// --allow-serial-runners: concurrent checks on one machine wait for golangci's lock rather than fail.
 func (r runner) lint() error {
 	return r.eachModule(func(dir string) error {
-		args := []string{"run", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" + r.c.Lint, "run"}
+		args := []string{"run", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" + r.c.Lint, "run", "--allow-serial-runners"}
 		if own := r.ownGolangci(dir); own != "" {
 			fmt.Println("ship: golangci-lint config of the repo:", own)
 		} else {
