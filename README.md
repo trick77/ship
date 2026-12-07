@@ -47,7 +47,7 @@ ui:                   # omit for no UI
   floor: 75
   build: npm ci && npm run build      # tsc -b && vite build: the typecheck; the only value conform passes
   lint: npm run lint                  # eslint / prettier --check, the only value conform passes; "" = none, needs a ui allow
-  test: npm run test -- --coverage --coverage.reporter=lcov --coverage.reporter=text-summary  # must write lcov
+  test: npm run test -- --coverage --coverage.reporter=lcov --coverage.reporter=text-summary --bail=10  # must write lcov
   lcov: coverage/ui/lcov.info         # repo-relative, vite reportsDirectory "../coverage/ui" ("coverage/ui" for ui.dir .); SF: paths relative to ui.dir
   embed: backend/web/dist             # go:embed dir, emptied but for .gitkeep before ui.build (no make target for it); omit for none
 steps:                # repo-specific checks, run after lint
