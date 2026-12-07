@@ -3,7 +3,6 @@ package sse
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,9 +12,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/waittest"
 )
 
 func TestOpen(t *testing.T) {
@@ -218,35 +219,30 @@ func TestHeartbeatFailureClosesStream(t *testing.T) {
 	defer s.Close()
 	d.breakIt()
 	s.Heartbeat(5 * time.Millisecond)
-	select {
-	case <-s.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("Done not closed after a failed keepalive")
-	}
+	waittest.Done(t, "Done closed after a failed keepalive", s.Done())
 }
 
 // The silence between writes never runs past interval, wherever the last write fell.
 func TestHeartbeatGap(t *testing.T) {
-	rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
-	s, _ := Open(rec)
-	// Timed from the last write the gap is about interval; from a fixed tick it would be about 1.9 intervals. The
-	// bound sits between, with room for a loaded runner.
-	const interval = 200 * time.Millisecond
-	s.Heartbeat(interval)
-	time.Sleep(interval / 10)
-	_ = s.Send("x", "y") // just after where a fixed ticker would have started
-	sent := time.Now()
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(rec.body(), "keepalive") {
-		if time.Now().After(deadline) {
-			t.Fatal("no keepalive")
+	synctest.Test(t, func(t *testing.T) {
+		rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+		s, _ := Open(rec)
+		defer s.Close()
+		const interval = time.Second
+		s.Heartbeat(interval)
+		time.Sleep(interval / 10)
+		_ = s.Send("x", "y") // just after a fixed ticker would have started: its gap would be 1.9 intervals
+		time.Sleep(interval - time.Nanosecond)
+		synctest.Wait()
+		if strings.Contains(rec.body(), "keepalive") {
+			t.Error("keepalive before the stream was silent for interval")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	s.Close()
-	if gap := time.Since(sent); gap > interval*3/2 {
-		t.Errorf("silence ran %v, interval %v", gap, interval)
-	}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if !strings.Contains(rec.body(), "keepalive") {
+			t.Errorf("no keepalive after %v of silence", interval)
+		}
+	})
 }
 
 func TestDoneOnClose(t *testing.T) {
@@ -297,37 +293,42 @@ func (r syncRecorder) body() string {
 }
 
 func TestHeartbeat(t *testing.T) {
-	rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
-	s, _ := Open(rec)
-	s.Heartbeat(5 * time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(rec.body(), ": keepalive\n\n") {
-		if time.Now().After(deadline) {
-			t.Fatal("no keepalive within 2s")
+	synctest.Test(t, func(t *testing.T) {
+		rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+		s, _ := Open(rec)
+		const interval = time.Second
+		s.Heartbeat(interval)
+		time.Sleep(interval)
+		synctest.Wait()
+		if !strings.Contains(rec.body(), ": keepalive\n\n") {
+			t.Errorf("no keepalive after %v of silence: %q", interval, rec.body())
 		}
-		time.Sleep(time.Millisecond)
-	}
-	s.Close() // stops the heartbeat and waits for it
-	after := rec.body()
-	time.Sleep(20 * time.Millisecond)
-	if rec.body() != after {
-		t.Error("the heartbeat wrote after Close returned")
-	}
+		s.Close() // stops the heartbeat and waits for it
+		after := rec.body()
+		time.Sleep(5 * interval)
+		synctest.Wait()
+		if rec.body() != after {
+			t.Error("the heartbeat wrote after Close returned")
+		}
+	})
 }
 
 // Activity holds the keepalive off: a stream that sends often never gets one.
 func TestHeartbeatSkipsBusyStream(t *testing.T) {
-	rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
-	s, _ := Open(rec)
-	s.Heartbeat(time.Second) // far above the 5ms between sends, so a stalled runner does not fire it
-	for range 20 {
-		_ = s.Send("tick", "x")
-		time.Sleep(5 * time.Millisecond)
-	}
-	s.Close()
-	if strings.Contains(rec.body(), "keepalive") {
-		t.Errorf("keepalive on a busy stream: %q", rec.body())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+		s, _ := Open(rec)
+		const interval = time.Second
+		s.Heartbeat(interval)
+		for range 20 { // runs past many intervals, never silent for one
+			_ = s.Send("tick", "x")
+			time.Sleep(interval * 9 / 10)
+		}
+		s.Close()
+		if strings.Contains(rec.body(), "keepalive") {
+			t.Errorf("keepalive on a busy stream: %q", rec.body())
+		}
+	})
 }
 
 // The named keepalive is an event EventSource dispatches: a name and an empty data field, never a comment.
@@ -338,13 +339,7 @@ func TestHeartbeatEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.HeartbeatEvent(5*time.Millisecond, "other") // a second call starts nothing
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(rec.body(), "event: ping\ndata:\n\n") {
-		if time.Now().After(deadline) {
-			t.Fatal("no ping within 2s")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waittest.For(t, "ping sent", func() bool { return strings.Contains(rec.body(), "event: ping\ndata:\n\n") })
 	s.Close()
 	if b := rec.body(); strings.Contains(b, "keepalive") || strings.Contains(b, "other") {
 		t.Errorf("stream %q", b)
@@ -361,13 +356,7 @@ func TestHeartbeatEventBadName(t *testing.T) {
 		}
 	}
 	s.Heartbeat(time.Millisecond) // the refused names held no slot: this one runs
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(rec.body(), ": keepalive") {
-		if time.Now().After(deadline) {
-			t.Fatal("no keepalive within 2s")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waittest.For(t, "keepalive sent", func() bool { return strings.Contains(rec.body(), ": keepalive") })
 	s.Close()
 	if strings.Contains(rec.body(), "event:") {
 		t.Errorf("a name with a newline was sent: %q", rec.body())
@@ -438,8 +427,7 @@ func (l lockedWriter) Write(b []byte) (int, error) {
 // A handler loop on a hub channel returns when the hub closes, so Shutdown does not wait out its timeout.
 func TestHubCloseEndsHandler(t *testing.T) {
 	hub := NewHub[string](HubOptions{})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	ctx := t.Context() // no deadline: a loop that ended on one would pass for one that Close ended
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
@@ -459,13 +447,7 @@ func TestHubCloseEndsHandler(t *testing.T) {
 			}
 		}
 	}()
-	for hub.Len() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waittest.For(t, "handler subscribed", func() bool { return hub.Len() > 0 })
 	hub.Close()
-	select {
-	case <-returned:
-	case <-ctx.Done():
-		t.Fatal("the handler loop did not return after Close")
-	}
+	waittest.Done(t, "handler loop returned after Close", returned)
 }

@@ -3,7 +3,10 @@ package run
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 func TestContext_whenParentEnds_thenDone(t *testing.T) {
@@ -11,11 +14,7 @@ func TestContext_whenParentEnds_thenDone(t *testing.T) {
 	ctx, stop := Context(parent)
 	defer stop()
 	cancel()
-	select {
-	case <-ctx.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("parent's end did not end the context")
-	}
+	waittest.Done(t, "context ended by its parent", ctx.Done())
 }
 
 func TestSleep_whenDurationPasses_thenTrue(t *testing.T) {
@@ -25,15 +24,24 @@ func TestSleep_whenDurationPasses_thenTrue(t *testing.T) {
 }
 
 func TestSleep_whenContextEnds_thenFalseAtOnce(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	go cancel()
-	start := time.Now()
-	if Sleep(ctx, time.Hour) {
-		t.Fatal("Sleep = true, want false on a cancelled context")
-	}
-	if waited := time.Since(start); waited > 5*time.Second {
-		t.Fatalf("Sleep waited %s after the context ended", waited)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		slept := make(chan bool, 1)
+		go func() { slept <- Sleep(ctx, time.Hour) }()
+		synctest.Wait() // Sleep is in its wait
+		cancel()
+		synctest.Wait()
+		// No blocking receive: it would let the fake hour pass, after which Sleep reports false as well.
+		select {
+		case full := <-slept:
+			if full {
+				t.Error("Sleep = true, want false on a cancelled context")
+			}
+		default:
+			t.Error("Sleep still waits after the context ended")
+			<-slept // the bubble ends only once Sleep has
+		}
+	})
 }
 
 func TestSleep_whenContextAlreadyEnded_thenFalseOverADueTimer(t *testing.T) {
