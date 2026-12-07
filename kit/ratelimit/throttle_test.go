@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 // A misconfigured throttle fails the boot, as a misconfigured Limiter does.
@@ -163,26 +165,26 @@ func TestThrottleWait(t *testing.T) {
 	if got := th.RetryAfter("k"); got != 0 {
 		t.Errorf("a Wait cancelled before asking booked a turn: RetryAfter = %s", got)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if err := th.Wait(ctx, "k"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("timed-out Wait = %v", err)
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { done <- th.Wait(ctx, "k") }()
+	waittest.For(t, "first queued Wait booked its turn", func() bool { return th.RetryAfter("k") != 0 })
+	cancel()
+	if err := waittest.Recv(t, "first queued Wait returned after cancel", done); !errors.Is(err, context.Canceled) {
+		t.Errorf("first queued Wait after cancel = %v", err)
 	}
 	// The cancelled attempt gave its turn back: k's next one is queued at +1h again, not refused at +2h.
-	queued, cancelQueued := context.WithCancel(context.Background())
-	done := make(chan error)
-	go func() { done <- th.Wait(queued, "k") }()
-	for deadline := time.Now().Add(5 * time.Second); th.RetryAfter("k") == 0; {
-		if time.Now().After(deadline) {
-			t.Fatal("the queued Wait never booked its turn")
-		}
-		time.Sleep(time.Millisecond)
+	if got := th.RetryAfter("k"); got != 0 {
+		t.Fatalf("a Wait cancelled in the queue kept its turn: RetryAfter = %s", got)
 	}
+	queued, cancelQueued := context.WithCancel(context.Background())
+	go func() { done <- th.Wait(queued, "k") }()
+	waittest.For(t, "queued Wait booked its turn", func() bool { return th.RetryAfter("k") != 0 })
 	if err := th.Wait(context.Background(), "k"); !errors.Is(err, ErrThrottled) {
 		t.Errorf("over-queued Wait = %v", err)
 	}
 	cancelQueued()
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	if err := waittest.Recv(t, "queued Wait returned after cancel", done); !errors.Is(err, context.Canceled) {
 		t.Errorf("queued Wait after cancel = %v", err)
 	}
 	quick := NewThrottle(time.Millisecond, time.Second)

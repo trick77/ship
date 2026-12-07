@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 // Unix only: Windows cannot send itself SIGTERM.
@@ -24,11 +26,7 @@ func TestContext_whenSIGTERM_thenDone(t *testing.T) {
 	if err := p.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("SIGTERM did not end the context")
-	}
+	waittest.Done(t, "context ended by SIGTERM", ctx.Done())
 }
 
 // slowStopChild is the child process of the second-signal test: it hangs on after the first stop, as a slow drain
@@ -42,7 +40,7 @@ func TestContext_whenSecondSIGTERMDuringSlowStop_thenKilled(t *testing.T) {
 		fmt.Println("ready")
 		<-ctx.Done()
 		fmt.Println("stopping")
-		time.Sleep(30 * time.Second)
+		time.Sleep(2 * waittest.HangGuard) // outlasts the parent's guard
 		os.Exit(0)
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestContext_whenSecondSIGTERMDuringSlowStop_thenKilled$")
@@ -54,6 +52,9 @@ func TestContext_whenSecondSIGTERMDuringSlowStop_thenKilled(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// A child that says nothing is killed: its stdout ends, and with it the Scan.
+	hung := time.AfterFunc(waittest.HangGuard, func() { _ = cmd.Process.Kill() })
+	defer hung.Stop()
 	lines := bufio.NewScanner(out)
 	expect := func(want string) {
 		t.Helper()
@@ -68,12 +69,13 @@ func TestContext_whenSecondSIGTERMDuringSlowStop_thenKilled(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("stopping")
+	hung.Stop() // the loop below has its own deadline
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	// The handler goes asynchronously after the first signal: repeat the second until it lands.
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(waittest.HangGuard)
 	for {
 		select {
 		case <-exited:

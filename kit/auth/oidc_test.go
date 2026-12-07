@@ -134,7 +134,7 @@ func (p *provider) login(t *testing.T, o *OIDC, mutate func(q url.Values, nonce 
 
 func newOIDC(t *testing.T, p *provider, group string) *OIDC {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // a hang guard
 	defer cancel()
 	o, err := NewOIDC(ctx, OIDCConfig{
 		Issuer: p.srv.URL, ClientID: "client", ClientSecret: "secret", RedirectURL: "https://app/callback",
