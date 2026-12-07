@@ -42,7 +42,7 @@ func TestLint_whenNoRepoConfig_thenEmbeddedOne(t *testing.T) {
 	}
 	args := strings.TrimSpace(readLog(t, log))
 	_, p, ok := strings.Cut(args, "--config ")
-	if !ok || !strings.Contains(args, "golangci-lint@"+c.Lint+" run") {
+	if !ok || !strings.Contains(args, "golangci-lint@"+c.Lint+" run") || !strings.Contains(args, "--allow-serial-runners") {
 		t.Fatalf("args: %s", args)
 	}
 	if !strings.Contains(p, string(filepath.Separator)+".git"+string(filepath.Separator)) {
@@ -67,8 +67,12 @@ func TestLint_whenRepoConfigAboveGoDir_thenItsOwn(t *testing.T) {
 	if err := Lint(dir, c); err != nil {
 		t.Fatal(err)
 	}
-	if args := readLog(t, log); strings.Contains(args, "--config") {
+	args := readLog(t, log)
+	if strings.Contains(args, "--config") {
 		t.Fatalf("repo config overridden: %s", args)
+	}
+	if !strings.Contains(args, " run --allow-serial-runners") {
+		t.Fatalf("args: %s", args)
 	}
 	fakeBin(t, "go", "exit 2")
 	if err := Lint(dir, c); err == nil {

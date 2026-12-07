@@ -23,7 +23,8 @@ deliberately.
 - Dependencies stay minimal (stdlib, yaml, x/tools for conform's `model` type check): `go run ...@master` builds
   them on every machine. `go 1.26` floor (x/tools' own; consumers are at `pins.GoMin` anyway).
 - golangci-lint runs via `go run ...@<ship.yaml lint>`, never the action's release binary (built with an older Go
-  than consumers' go.mod: v2.14.0 binary = go1.27.0).
+  than consumers' go.mod: v2.14.0 binary = go1.27.0). `--allow-serial-runners`: several checks share one
+  machine (Flow sandbox); golangci's default fails a second run after ~5 s on its lock.
 - Tool versions ship runs or demands (golangci-lint default, govulncheck, trivy) live in `internal/pins`, nowhere
   else. ship must never go stale, every repo runs it: a version Dependabot cannot read (a `with:` string, a Go
   const) needs an updater. GitHub's releases/download 504s intermittently, any version, unannounced (2026-11): stale
