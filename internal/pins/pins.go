@@ -7,7 +7,7 @@ const (
 	// Govulncheck is the govulncheck version check runs, built by go run.
 	Govulncheck = "v1.10.0"
 	// Trivy is the ghcr.io/aquasecurity/trivy image tag release scans pushed images with.
-	Trivy = "0.76.2"
+	Trivy = "0.77.0"
 	// GoMin is the lowest Go (major.minor) a repo's go.mod go lines and golang builder may name. A floor, not a pin:
 	// Dependabot and go get move a repo up on its own.
 	GoMin = "1.27"
