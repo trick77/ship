@@ -28,6 +28,10 @@ type stage struct {
 	instrs []instr
 }
 
+// heredoc matches a heredoc's opening (<<EOF, <<-EOF, <<'EOF') and captures its terminator; not a here-string (<<<)
+// or a shift (1<<3).
+var heredoc = regexp.MustCompile(`(?:^|[^<])<<-?["']?([A-Za-z_]\w*)`)
+
 // parseContainerfile splits a Containerfile into stages; ARGs before the first FROM go to global.
 func parseContainerfile(b []byte) (global []instr, stages []stage) {
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -72,6 +76,19 @@ func parseContainerfile(b []byte) (global []instr, stages []stage) {
 			continue
 		}
 		cur.WriteString(l)
+		// A heredoc's body is the RUN's script, not instructions of its own: joined with ";" so each of its lines
+		// reads as a command.
+		if strings.EqualFold(strings.Fields(cur.String() + " x")[0], "RUN") {
+			for _, m := range heredoc.FindAllStringSubmatch(cur.String(), -1) {
+				for sc.Scan() {
+					if b := strings.TrimSpace(sc.Text()); b != m[1] {
+						cur.WriteString(" ; " + b)
+						continue
+					}
+					break
+				}
+			}
+		}
 		flush()
 	}
 	flush()
@@ -286,6 +303,10 @@ func (e *env) containerfile() result {
 		if !nonRoot(x.stages, x.final) {
 			add("final stage runs as root: USER <non-root>, or a :nonroot distroless base")
 		}
+		for _, run := range cachedPackages(x.stages, x.final) {
+			add(run + " fetches packages in a layer the build cache keeps: ARG VERSION before it and ${VERSION} " +
+				`in the RUN (echo "packages: ${VERSION}" && apt-get …), so every release fetches them anew`)
+		}
 		for _, v := range golang {
 			if goMM != "" && v != goMM {
 				add(fmt.Sprintf("builder golang:%s, go.mod says go %s", v, goMM))
@@ -307,8 +328,50 @@ func isVersionArg(in instr) bool {
 	if in.cmd != "ARG" {
 		return false
 	}
-	name, _, _ := strings.Cut(in.args, "=")
-	return strings.TrimSpace(name) == "VERSION"
+	// One ARG declares several: ARG TARGETARCH VERSION=dev.
+	return slices.ContainsFunc(strings.Fields(in.args), func(f string) bool {
+		name, _, _ := strings.Cut(f, "=")
+		return name == "VERSION"
+	})
+}
+
+var (
+	// pkgManager matches a package manager fetching packages: the command (bare, by path, inside sh -c '…'), its
+	// options, then the subcommand. Not a path naming one (/var/lib/apt/lists), not apk del or apt-get clean.
+	pkgManager = regexp.MustCompile("(?:^|[\\s;&|(/'\"`])(?:apt-get|apt|apk|dnf|microdnf|tdnf|yum|zypper)\\s+" +
+		`(?:[^\s;&|]+\s+)*?(?:install|upgrade|dist-upgrade|full-upgrade|update|add)\b`)
+	// versionRef also takes a parameter expansion: ${VERSION:-dev}, ${VERSION#v}.
+	versionRef = regexp.MustCompile(`\$\{VERSION[}:#%/?+=-]|\$VERSION\b`)
+)
+
+// cachedPackages are the RUNs of the final stage's chain that fetch packages without the release's version in
+// them, as "stage <name>: RUN <start>". Such a RUN's text never changes, so the release's build cache answers it
+// with the packages (and security fixes) of the release that first built it; the scan then fails on fixes the
+// distribution shipped long ago. The ARG alone is not asked for: the reference keys the layer whatever a builder
+// does with an unused ARG. A stage inherits the ARGs of the stage it is FROM. Stages reached by COPY --from alone
+// are not looked at, a COPY --from=<stage> / / of a whole rootfs included.
+func cachedPackages(stages []stage, final int) []string {
+	var out []string
+	ch := chain(stages, final)
+	arg := false
+	for _, i := range slices.Backward(ch) {
+		for _, in := range stages[i].instrs {
+			arg = arg || isVersionArg(in)
+			if in.cmd != "RUN" || !pkgManager.MatchString(in.args) || (arg && versionRef.MatchString(in.args)) {
+				continue
+			}
+			name := stages[i].name
+			if name == "" {
+				name = strconv.Itoa(i)
+			}
+			run := in.args
+			if r := []rune(run); len(r) > 40 {
+				run = string(r[:40]) + "…"
+			}
+			out = append(out, fmt.Sprintf("stage %s: RUN %s", name, run))
+		}
+	}
+	return out
 }
 
 // nonRoot: the last USER of the final stage's chain names no root, or there is none and the base is :nonroot.
