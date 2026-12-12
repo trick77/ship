@@ -419,6 +419,8 @@ func helperArgs(o Options, t inventory.Target, name string, compose ...string) [
 		"run", "--rm", "--name", name,
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
+		// The agent's image probes its own server; a helper runs none and would turn unhealthy mid-deploy.
+		"--no-healthcheck",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
 		"-v", o.Socket + ":/var/run/docker.sock",
 		"-v", t.WorkingDir + ":" + t.WorkingDir + ":ro",

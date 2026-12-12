@@ -879,6 +879,7 @@ func TestHelperArgs(t *testing.T) {
 		"run", "--rm", "--name", "ship-deploy-x-pull",
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
+		"--no-healthcheck",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
 		"-v", "/run/docker.sock:/var/run/docker.sock",
 		"-v", "/srv/stacks/web:/srv/stacks/web:ro",
