@@ -13,10 +13,12 @@ package pgtest
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -126,10 +128,15 @@ var (
 	admins   sync.Map // driver + DSN -> *sql.DB, one per process, never closed
 )
 
-// newName is unique per process and across the parallel processes of one go test run.
+// newName is unique per process and across the parallel processes of one go test run. run keeps it apart from what
+// an earlier, killed run leaked: Linux reuses pids, and the pid alone would fail the next CREATE DATABASE with a bare
+// 42P04 (netra hit it).
 func newName(prefix string) string {
-	return fmt.Sprintf("%s_%d_%d", prefix, os.Getpid(), seq.Add(1))
+	return fmt.Sprintf("%s_%d_%s_%d", prefix, os.Getpid(), run, seq.Add(1))
 }
+
+// Lower case: Postgres folds the unquoted name, the DSN's path is taken as written.
+var run = strings.ToLower(rand.Text()[:8])
 
 func adminKey(driver, dsn string) string { return driver + "\x00" + dsn }
 
