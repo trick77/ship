@@ -57,15 +57,35 @@ func TestParse_whenUIAndImages_thenTheirDefaults(t *testing.T) {
 	}
 }
 
+// accept is ship.yaml with one image accepting entries, a comma-separated list of flow mappings.
+func accept(entries string) string {
+	return "images:\n  - accept: [" + entries + "]\n"
+}
+
 func TestParse_whenImageAccepts_thenListedInOrder(t *testing.T) {
-	c, err := Parse([]byte("images:\n  - {}\n  - suffix: -agent\n    accept:\n      - id: CVE-2026-1\n        why: not called\n" +
-		"      - id: GHSA-abcd-efgh-ijkl\n        why: no fix released\n"))
+	c, err := Parse([]byte("images:\n  - {}\n  - suffix: -agent\n    accept:\n      - id: CVE-2026-1234\n        why: not called\n" +
+		"      - id: GHSA-2c8m-v9jq-xr4p\n        why: no fix released\n" +
+		"      - id: CVE-2026-1234\n        path: usr/local/bin/x\n        why: \"another binary: same\"\n" +
+		"      - id: CVE-2026-1234\n        path: usr/local/bin/y\n        why: and another\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Accept{{ID: "CVE-2026-1", Why: "not called"}, {ID: "GHSA-abcd-efgh-ijkl", Why: "no fix released"}}
+	want := []Accept{{ID: "CVE-2026-1234", Why: "not called"}, {ID: "GHSA-2c8m-v9jq-xr4p", Why: "no fix released"},
+		{ID: "CVE-2026-1234", Path: "usr/local/bin/x", Why: "another binary: same"},
+		{ID: "CVE-2026-1234", Path: "usr/local/bin/y", Why: "and another"}}
 	if len(c.Images[0].Accept) != 0 || !slices.Equal(c.Images[1].Accept, want) {
 		t.Fatalf("accept: %+v", c.Images)
+	}
+}
+
+func TestParse_whenAcceptIDInvalid_thenErrorNamesTheForms(t *testing.T) {
+	_, err := Parse([]byte(accept("{ id: GO-2026-1234, why: x }")))
+	if err == nil || !strings.Contains(err.Error(), "CVE-YYYY-NNNN or GHSA-xxxx-xxxx-xxxx") {
+		t.Fatalf("err = %v", err)
+	}
+	_, err = Parse([]byte(accept("{ id: CVE-2026-1234, why: \"a\\nb\" }")))
+	if err == nil || !strings.Contains(err.Error(), "images[0].accept[0]: why must be one plain line") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -128,29 +148,42 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		"go:\n  dir: /backend\n",
 		"go:\n  dir: ../backend\n",
 		"go:\n  dir: backend/../..\n",
-		"go:\n  modules: [.]\n",                                          // go.dir itself
-		"go:\n  dir: backend\n  modules: [backend/]\n",                   // go.dir itself
-		"go:\n  modules: [kit, ./kit]\n",                                 // twice
-		"go:\n  testflags: [-race=false]\n",                              // ship sets it
-		"go:\n  testflags: [--coverprofile=x]\n",                         // ship sets it
-		"go:\n  testflags: [-c]\n",                                       // a binary, no tests run
-		"go:\n  testflags: [-args]\n",                                    // the rest goes to the test binary
-		"go:\n  testflags: [./pkg]\n",                                    // not a flag: a package, cuts the list
-		"go:\n  testflags: [-test.coverprofile=x]\n",                     // test. alias of a flag ship sets
-		"go:\n  testflags: [-test.timeout=1m]\n",                         // test. aliases are refused, even of an allowed one
-		"go:\n  testflags: [-list=.]\n",                                  // lists tests, runs none
-		"go:\n  testflags: [-run=X]\n",                                   // narrows which tests run
-		"go:\n  testflags: [-tags=foo]\n",                                // a tag go test alone gets: the repo gated half tagged
-		"go:\n  testflags: [\"--\"]\n",                                   // ends the flags: the rest is no flag at all
-		"go:\n  testflags: [\"-\"]\n",                                    // no name
-		"go:\n  testflags: [-timeout, 20m]\n",                            // value not attached with =
-		"images:\n  - accept:\n      - id: CVE-1\n",                      // no why
-		"images:\n  - accept:\n      - id: CVE-1\n        why: \" \"\n",  // blank why
-		"images:\n  - accept:\n      - why: x\n",                         // no id
-		"images:\n  - accept:\n      - id: CVE 1\n        why: x\n",      // a second line in the ignore file
-		"images:\n  - accept:\n      - id: \"-CVE-1\"\n        why: x\n", // not a vulnerability id
-		"images:\n  - accept:\n      - id: CVE-1\n        why: x\n      - id: CVE-1\n        why: y\n", // twice
-		"images:\n  - accept:\n      - id: CVE-1\n        why: x\n        until: 2027\n",               // unknown key
+		"go:\n  modules: [.]\n",                                                // go.dir itself
+		"go:\n  dir: backend\n  modules: [backend/]\n",                         // go.dir itself
+		"go:\n  modules: [kit, ./kit]\n",                                       // twice
+		"go:\n  testflags: [-race=false]\n",                                    // ship sets it
+		"go:\n  testflags: [--coverprofile=x]\n",                               // ship sets it
+		"go:\n  testflags: [-c]\n",                                             // a binary, no tests run
+		"go:\n  testflags: [-args]\n",                                          // the rest goes to the test binary
+		"go:\n  testflags: [./pkg]\n",                                          // not a flag: a package, cuts the list
+		"go:\n  testflags: [-test.coverprofile=x]\n",                           // test. alias of a flag ship sets
+		"go:\n  testflags: [-test.timeout=1m]\n",                               // test. aliases are refused, even of an allowed one
+		"go:\n  testflags: [-list=.]\n",                                        // lists tests, runs none
+		"go:\n  testflags: [-run=X]\n",                                         // narrows which tests run
+		"go:\n  testflags: [-tags=foo]\n",                                      // a tag go test alone gets: the repo gated half tagged
+		"go:\n  testflags: [\"--\"]\n",                                         // ends the flags: the rest is no flag at all
+		"go:\n  testflags: [\"-\"]\n",                                          // no name
+		"go:\n  testflags: [-timeout, 20m]\n",                                  // value not attached with =
+		accept("{ id: CVE-2026-1234 }"),                                        // no why
+		accept("{ id: CVE-2026-1234, why: \" \" }"),                            // blank why
+		accept("{ why: x }"),                                                   // no id
+		accept("{ id: CVE 2026-1234, why: x }"),                                // not a vulnerability id
+		accept("{ id: \"-CVE-2026-1234\", why: x }"),                           // not a vulnerability id
+		accept("{ id: cve-2026-1234, why: x }"),                                // trivy reports upper case
+		accept("{ id: CVE-2026-123, why: x }"),                                 // too few digits
+		accept("{ id: GO-2026-1234, why: x }"),                                 // trivy reports the CVE or GHSA
+		accept("{ id: GHSA-abcd-efgh-ijkl, why: x }"),                          // outside GHSA's alphabet
+		accept("{ id: GHSA-2c8m-v9jq, why: x }"),                               // too short
+		accept("{ id: CVE-2026-1234, path: /usr/bin/x, why: x }"),              // trivy's targets have no leading slash
+		accept("{ id: CVE-2026-1234, path: usr/bin/a b, why: x }"),             // whitespace
+		accept("{ id: CVE-2026-1234, path: usr/../etc, why: x }"),              // ..
+		accept("{ id: CVE-2026-1234, why: \"line one\\nline two\" }"),          // multi-line why
+		accept("{ id: CVE-2026-1234, why: \"tab\\there\" }"),                   // control character
+		accept("{ id: CVE-2026-1234, why: \"::error::forged\" }"),              // workflow command
+		accept("{ id: CVE-2026-1234, why: \"  ::warning::x\" }"),               // workflow command after trimming
+		accept("{ id: CVE-2026-1234, why: x }, { id: CVE-2026-1234, why: y }"), // twice
+		accept("{ id: CVE-2026-1234, path: a, why: x }, { id: CVE-2026-1234, path: a, why: y }"), // twice, same path
+		accept("{ id: CVE-2026-1234, why: x, until: 2027 }"),                                     // unknown key
 	} {
 		if _, err := Parse([]byte(in)); err == nil {
 			t.Errorf("%q: no error", in)

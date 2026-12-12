@@ -10,6 +10,7 @@ images:
     containerfile: agent/Containerfile
     accept:
       - id: CVE-2026-78661
+        path: usr/local/libexec/docker/cli-plugins/docker-compose
         why: golang.org/x/net/html in the docker-compose plugin copied from docker:cli; compose has no release with x/net 0.62 yet and the plugin does not call the html package (govulncheck -mode binary)
 # ship is where the canon lives, not a consumer of it.
 allow:

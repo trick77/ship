@@ -251,6 +251,11 @@ func Run(root string, c *config.Config, o Options) error {
 			return unclaim(err)
 		}
 		defer func() { _ = os.RemoveAll(meta) }()
+		// Absolute: a relative TMPDIR would point docker (run in root) elsewhere, and a relative -v source is a
+		// named volume to it.
+		if meta, err = filepath.Abs(meta); err != nil {
+			return unclaim(err)
+		}
 	}
 	for i, im := range c.Images {
 		name := "ghcr.io/" + strings.ToLower(repo) + im.Suffix
@@ -291,25 +296,30 @@ func Run(root string, c *config.Config, o Options) error {
 	// Every image scanned before any is signed: a signature vouches for a version that is released. A failed scan
 	// or signature gives the number back; the pushed fixed tags stay until the rerun overwrites them, the moving
 	// ones never point there. trivy scans one platform of an index: every one built is scanned.
+	var accepted []string // release notes lines: the job log expires, the release stays
 	for i, ref := range refs {
 		ignoreFile := ""
 		if accept := c.Images[i].Accept; len(accept) > 0 {
-			ignoreFile = filepath.Join(meta, strconv.Itoa(i)+".trivyignore")
-			var ids strings.Builder
+			ignoreFile = filepath.Join(meta, strconv.Itoa(i)+".trivyignore.yaml") // absolute, as meta
 			for _, a := range accept {
-				fmt.Printf("ship: %s: scan accepts %s: %s\n", names[i], a.ID, a.Why)
-				ids.WriteString(a.ID + "\n")
+				finding := a.ID
+				if a.Path != "" {
+					finding += " (" + a.Path + ")"
+				}
+				why := strings.TrimSpace(a.Why)
+				fmt.Printf("ship: %s: scan accepts %s: %s\n", names[i], finding, why)
+				accepted = append(accepted, fmt.Sprintf("Accepted scan finding in %s: %s: %s", names[i], finding, why))
 			}
 			if !o.DryRun {
-				if err := os.WriteFile(ignoreFile, []byte(ids.String()), 0o644); err != nil { //nolint:gosec // trivy reads it
+				if err := os.WriteFile(ignoreFile, trivyIgnore(accept), 0o644); err != nil { //nolint:gosec // trivy reads it
 					return unclaim(err)
 				}
 			}
 		}
 		for _, p := range platforms[i] {
 			if err := run(root, o.DryRun, "docker", trivyArgs(ref, p, ignoreFile)...); err != nil {
-				return unclaim(fmt.Errorf("trivy %s %s (HIGH/CRITICAL with a fix: bump the base image or dependency, "+
-					"or accept it in ship.yaml with a why): %w", ref, p, err))
+				return unclaim(fmt.Errorf("trivy %s %s failed (a HIGH/CRITICAL with a fix listed above: bump the base "+
+					"image or dependency, or accept it in ship.yaml with a why): %w", ref, p, err))
 			}
 		}
 	}
@@ -329,6 +339,9 @@ func Run(root string, c *config.Config, o Options) error {
 	}
 	if len(images) > 0 {
 		notes += "\n\nContainer images: " + strings.Join(images, ", ")
+	}
+	if len(accepted) > 0 {
+		notes += "\n\n" + strings.Join(accepted, "\n")
 	}
 	relArgs := []string{"release", "create", tag, "--repo", repo, "--title", tag, "--notes", notes}
 	if dir != "" {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
 	"github.com/trick77/ship/internal/pins"
 )
@@ -59,8 +60,9 @@ func digestRef(name, metaFile string, dry bool) (string, error) {
 // scans one): HIGH and CRITICAL with a fix available fail.
 // The image comes from ghcr, which the runner is logged in to already (no anonymous Docker Hub pull limit). The
 // runner's docker login (ghcr, a private package) is mounted read-only: the container has none of its own.
-// A named volume keeps the vulnerability DB across the images of one release. ignoreFile (host path, "" for none)
-// lists the ids the image's ship.yaml accept lets through.
+// A named volume keeps the vulnerability DB across the images of one release. ignoreFile (absolute host path, ""
+// for none) is trivyIgnore of the image's ship.yaml accept; its scan lists what it suppressed, so a stale entry
+// shows.
 func trivyArgs(ref, platform, ignoreFile string) []string {
 	args := []string{"run", "--rm", "-v", "ship-trivy-cache:/root/.cache/trivy"}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -69,14 +71,34 @@ func trivyArgs(ref, platform, ignoreFile string) []string {
 		}
 	}
 	if ignoreFile != "" {
-		args = append(args, "-v", ignoreFile+":/ship/trivyignore:ro")
+		args = append(args, "-v", ignoreFile+":"+trivyIgnorePath+":ro")
 	}
 	args = append(args, "ghcr.io/aquasecurity/trivy:"+pins.Trivy, "image", "--scanners", "vuln", "--no-progress", "--exit-code", "1",
 		"--severity", "HIGH,CRITICAL", "--ignore-unfixed")
 	if ignoreFile != "" {
-		args = append(args, "--ignorefile", "/ship/trivyignore")
+		args = append(args, "--ignorefile", trivyIgnorePath, "--show-suppressed")
 	}
 	return append(args, "--platform", platform, ref)
+}
+
+// trivyIgnorePath is where the ignore file is mounted; trivy reads the YAML format (paths, statement) only from a
+// file ending in .yaml.
+const trivyIgnorePath = "/ship/trivyignore.yaml"
+
+// trivyIgnore is trivy's YAML ignore file for accept: each id, scoped to its path when it has one, with its why as
+// the statement. ids are validated tokens; paths and whys are double-quoted (config keeps them free of control
+// characters, strconv's escapes are YAML's).
+func trivyIgnore(accept []config.Accept) []byte {
+	var b strings.Builder
+	b.WriteString("vulnerabilities:\n")
+	for _, a := range accept {
+		b.WriteString("  - id: " + a.ID + "\n")
+		if a.Path != "" {
+			b.WriteString("    paths:\n      - " + strconv.Quote(a.Path) + "\n")
+		}
+		b.WriteString("    statement: " + strconv.Quote(strings.TrimSpace(a.Why)) + "\n")
+	}
+	return []byte(b.String())
 }
 
 func fileExists(p string) bool {
