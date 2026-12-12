@@ -12,14 +12,19 @@ Every route wants `Authorization: Bearer <token>`.
 | --- | --- | --- |
 | `GET /v1/inventory` | | `{version, host, targets: [...]}`: every compose service with `project`, `service`, `image`, `image_id`, `version` (label `org.opencontainers.image.version`), `state`, `deployable`, `reason`, `last_deploy` |
 | `POST /v1/deploys` | `{"project", "service", "expect_version"}` | 202 with the deploy (`id`, `state`, `before`, `after`, …) |
-| `GET /v1/deploys/{id}` | | the deploy, `log` holds the tail of compose's output |
+| `GET /v1/deploys/{id}` | | the deploy, `log` holds the tail of compose's output (stderr and stdout, failed or not) |
 
 Status codes: 401 no or wrong token; 404 unknown route, service or deploy id; 409 a deploy of the same project is
 in progress; 422 the service is not deployable, `{"error": "not deployable", "reason": "<reason>"}`.
 
-States: `queued` → `pulling` → `starting` → `done`, or `failed` (with `error`). `expect_version` set: after the
-pull, the image's version label must match (a leading `v` ignored), else the run fails and the tag is pointed back
-at the image the service runs, so no later `up` picks up the rejected pull. Deploys are kept in memory only.
+`host` is the docker daemon's name (`docker info`), the agent's hostname when docker cannot tell.
+
+States: `queued` → `pulling` → `starting` → `done`, or `failed` (with `error`). A run first asks compose which image
+ref the service names now (`compose config --images`; a changed `.env` can name a new tag), then pulls and starts
+that ref. `expect_version` set: after the pull, the ref's version label must match (a leading `v` ignored), else
+the run fails and the ref is pointed back at the image it named before the pull (none when it was absent or is a
+digest), so no later `up` picks up the rejected pull. Stopping the agent fails a run that has not reached `up`; an
+`up` already running is left to finish. Deploys are kept in memory only.
 
 `/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
 forwarding headers (`/agent -healthcheck` inside the container); anyone else gets 404.
@@ -44,6 +49,8 @@ services:
       ship.deploy: "true"
 ```
 
+The label must be set in the compose file; a `ship.deploy` label baked into an image is ignored.
+
 ## Environment
 
 | Variable | Default | |
@@ -60,10 +67,10 @@ services:
 ## Helper container
 
 The agent runs as uid 65532 with only the docker socket. A stack's `.env` is often mode `600 root`: the agent cannot
-read it, and compose must. So each pull and each `up` runs in a short-lived helper container from the agent's own
-image: `docker compose` as root with only `DAC_READ_SEARCH` (read any file, write none), `--read-only`,
-`--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted read-only at its
-host path.
+read it, and compose must. So each compose call (`config`, `pull`, `up`) runs in a short-lived helper container
+from the agent's own image: `docker compose` as root with only `DAC_READ_SEARCH` (read any file, write none),
+`--read-only`, `--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted
+read-only at its host path.
 
 The helper gets none of the agent's environment. Compose interpolates `${VAR}` from its own process env before
 `.env`, so a stack must take its variables from its files (`.env`, `env_file:`), not from a shell environment

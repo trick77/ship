@@ -9,14 +9,20 @@ import (
 	"os/exec"
 )
 
-// stderrTail caps the stderr an ExitError carries: the end holds the error, the rest is progress noise.
-const stderrTail = 2048
+// stderrTail caps the stderr a run keeps: the end holds the error, the rest is progress noise.
+const stderrTail = 8 << 10
 
 // Runner runs the docker CLI. The agent never talks to the daemon any other way.
 type Runner interface {
-	// Run executes `docker <args...>` with exactly env as its environment and returns stdout.
-	// A non-zero exit is an *ExitError carrying the exit code and the tail of stderr.
-	Run(ctx context.Context, env []string, args ...string) ([]byte, error)
+	// Run executes `docker <args...>` with exactly env as its environment and returns its output, on success too:
+	// compose writes progress and warnings to stderr and exits 0.
+	// A non-zero exit is an *ExitError carrying the exit code and the tail of stderr; Output is filled then as well.
+	Run(ctx context.Context, env []string, args ...string) (Output, error)
+}
+
+// Output is what a docker run printed. Stderr is trimmed and holds at most its last 8 KiB.
+type Output struct {
+	Stdout, Stderr []byte
 }
 
 // ExitError is a docker run that exited non-zero.
@@ -35,7 +41,7 @@ type CLI struct {
 }
 
 // Run implements Runner.
-func (c CLI) Run(ctx context.Context, env []string, args ...string) ([]byte, error) {
+func (c CLI) Run(ctx context.Context, env []string, args ...string) (Output, error) {
 	path := c.Path
 	if path == "" {
 		path = "docker"
@@ -46,20 +52,21 @@ func (c CLI) Run(ctx context.Context, env []string, args ...string) ([]byte, err
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	out := Output{Stdout: stdout.Bytes(), Stderr: tail(stderr.Bytes())}
 	var exit *exec.ExitError
 	switch {
 	case errors.As(err, &exit):
-		return stdout.Bytes(), &ExitError{Code: exit.ExitCode(), Stderr: tail(stderr.Bytes())}
+		return out, &ExitError{Code: exit.ExitCode(), Stderr: string(out.Stderr)}
 	case err != nil:
-		return nil, fmt.Errorf("docker: %w", err)
+		return Output{}, fmt.Errorf("docker: %w", err)
 	}
-	return stdout.Bytes(), nil
+	return out, nil
 }
 
-func tail(b []byte) string {
+func tail(b []byte) []byte {
 	b = bytes.TrimSpace(b)
 	if len(b) > stderrTail {
 		b = b[len(b)-stderrTail:]
 	}
-	return string(b)
+	return b
 }

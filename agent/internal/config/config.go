@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/trick77/ship/kit/env"
 	"github.com/trick77/ship/kit/logging"
@@ -87,6 +88,11 @@ func token(r *env.Reader, lookup func(string) string, readFile func(string) ([]b
 	}
 	if len(tok) < MinTokenLen {
 		r.Fail("%s: the token is shorter than %d bytes", name, MinTokenLen)
+		return ""
+	}
+	// A bearer token cannot carry whitespace: the agent would start and never authenticate anyone.
+	if strings.ContainsFunc(tok, unicode.IsSpace) {
+		r.Fail("%s: the token contains whitespace", name)
 		return ""
 	}
 	return tok
