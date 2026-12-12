@@ -89,9 +89,10 @@ type Options struct {
 }
 
 const (
-	ringSize     = 50
-	logTail      = 8 << 10
-	versionLabel = "org.opencontainers.image.version"
+	ringSize      = 50
+	logTail       = 8 << 10
+	configTimeout = 2 * time.Minute
+	versionLabel  = "org.opencontainers.image.version"
 )
 
 // Runner runs deploys, one per compose project at a time, and keeps the last ones.
@@ -104,7 +105,8 @@ type Runner struct {
 	ring []*Deploy // oldest first
 }
 
-// New returns a Runner. ctx bounds every run; cancelling it stops running helpers.
+// New returns a Runner. Cancelling ctx fails every run before its `up` and stops its config and pull helpers; an
+// `up` already running ends only on its own (or its timeout).
 func New(ctx context.Context, o Options) *Runner {
 	if o.Socket == "" {
 		o.Socket = "/var/run/docker.sock"
@@ -208,7 +210,7 @@ func (r *Runner) set(d *Deploy, f func(*Deploy)) {
 func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 	defer r.wg.Done()
 	var out tail
-	after, err := r.steps(d, t, req, &out)
+	ref, after, err := r.steps(d, t, req, &out)
 	now := time.Now()
 	var final Deploy
 	r.set(d, func(d *Deploy) {
@@ -222,47 +224,89 @@ func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 		final = copyOf(d)
 	})
 	r.o.Log.Info("deploy", "id", final.ID, "by", req.By, "project", final.Project, "service", final.Service,
-		"image", t.Image, "before", final.Before.ImageID, "after", final.After.ImageID, "version", final.After.Version,
+		"image", ref, "before", final.Before.ImageID, "after", final.After.ImageID, "version", final.After.Version,
 		"state", final.State, "error", final.Error)
 }
 
-func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (Snapshot, error) {
+// steps runs the deploy and returns the image ref compose resolved for the service (empty when that failed).
+func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (string, Snapshot, error) {
 	r.set(d, func(d *Deploy) { d.State = Pulling })
-	if err := r.helper(r.o.PullTimeout, t, out, helperName(d, "pull"), "pull", t.Service); err != nil {
-		return Snapshot{}, fmt.Errorf("pull: %w", err)
-	}
-	got, err := r.pulledVersion(t.Image)
+	// The ref compose pulls and starts is what the compose file names now, not what the running container was
+	// created from: `image: app:${TAG}` follows a changed .env.
+	ref, err := r.resolve(d, t, out)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("inspect: %w", err)
+		return "", Snapshot{}, fmt.Errorf("config: %w", err)
+	}
+	prev := r.imageID(ref)
+	pullCtx, pullCancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
+	_, err = r.helper(pullCtx, t, out, helperName(d, "pull"), "pull", t.Service)
+	pullCancel()
+	if err != nil {
+		return ref, Snapshot{}, fmt.Errorf("pull: %w", err)
+	}
+	got, err := r.pulledVersion(ref)
+	if err != nil {
+		return ref, Snapshot{}, fmt.Errorf("inspect: %w", err)
 	}
 	if req.ExpectVersion != "" {
 		if got == "" || strings.TrimPrefix(got, "v") != strings.TrimPrefix(req.ExpectVersion, "v") {
 			msg := fmt.Sprintf("pulled version %q, expected %q", got, req.ExpectVersion)
-			if err := r.retag(t); err != nil {
+			if err := r.retag(ref, prev); err != nil {
 				msg += "; re-tag: " + err.Error()
 			}
-			return Snapshot{}, errors.New(msg)
+			return ref, Snapshot{}, errors.New(msg)
 		}
 	}
-	r.set(d, func(d *Deploy) { d.State = Starting })
-	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
-	if err := r.helper(r.o.WaitTimeout+time.Minute, t, out, helperName(d, "up"),
-		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
-		return Snapshot{}, fmt.Errorf("up: %w", err)
+	if err := r.ctx.Err(); err != nil {
+		return ref, Snapshot{}, fmt.Errorf("up: %w", err)
 	}
-	now, ok, err := r.o.Inventory.Find(r.ctx, t.Project, t.Service)
+	r.set(d, func(d *Deploy) { d.State = Starting })
+	// Outlives a cancelled runner (shutdown): compose killed mid-recreate can leave the service stopped.
+	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.o.WaitTimeout+time.Minute)
+	defer upCancel()
+	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
+	if _, err := r.helper(upCtx, t, out, helperName(d, "up"),
+		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
+		return ref, Snapshot{}, fmt.Errorf("up: %w", err)
+	}
+	now, ok, err := r.o.Inventory.Find(upCtx, t.Project, t.Service)
 	switch {
 	case err != nil:
-		return Snapshot{}, fmt.Errorf("after: %w", err)
+		return ref, Snapshot{}, fmt.Errorf("after: %w", err)
 	case !ok:
-		return Snapshot{}, errors.New("after: service gone")
+		return ref, Snapshot{}, errors.New("after: service gone")
 	}
-	return snapshot(now), nil
+	return ref, snapshot(now), nil
+}
+
+// resolve asks compose which image ref it will pull and start for the service.
+func (r *Runner) resolve(d *Deploy, t inventory.Target, out *tail) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, configTimeout)
+	defer cancel()
+	stdout, err := r.helper(ctx, t, out, helperName(d, "config"), "config", "--images", t.Service)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(stdout)) {
+		if ref := strings.TrimSpace(line); ref != "" {
+			return ref, nil
+		}
+	}
+	return "", errors.New("compose named no image")
+}
+
+// imageID is the image ref points at now, empty when the ref is not present locally.
+func (r *Runner) imageID(ref string) string {
+	o, err := r.o.Docker.Run(r.ctx, cliEnv(), "image", "inspect", "--format", "{{.Id}}", ref)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(o.Stdout))
 }
 
 // pulledVersion reads the version label of the image ref now points at.
 func (r *Runner) pulledVersion(ref string) (string, error) {
-	b, err := r.o.Docker.Run(r.ctx, cliEnv(), "image", "inspect", ref)
+	o, err := r.o.Docker.Run(r.ctx, cliEnv(), "image", "inspect", ref)
 	if err != nil {
 		return "", short(r.ctx, err)
 	}
@@ -272,7 +316,7 @@ func (r *Runner) pulledVersion(ref string) (string, error) {
 			Labels map[string]string `json:"Labels"`
 		} `json:"Config"`
 	}
-	if err := json.Unmarshal(b, &imgs); err != nil {
+	if err := json.Unmarshal(o.Stdout, &imgs); err != nil {
 		return "", err
 	}
 	if len(imgs) == 0 {
@@ -281,30 +325,29 @@ func (r *Runner) pulledVersion(ref string) (string, error) {
 	return imgs[0].Config.Labels[versionLabel], nil
 }
 
-// retag points the ref back at the image the service runs, so a later `up` cannot pick up the rejected pull.
-func (r *Runner) retag(t inventory.Target) error {
-	if strings.Contains(t.Image, "@") || t.ImageID == "" {
+// retag points ref back at prev, the image it named before the pull, so a later `up` cannot pick up the rejected
+// pull. Nothing to restore when the ref was absent before or is pinned by digest.
+func (r *Runner) retag(ref, prev string) error {
+	if strings.Contains(ref, "@") || prev == "" {
 		return nil
 	}
-	_, err := r.o.Docker.Run(r.ctx, cliEnv(), "tag", t.ImageID, t.Image)
+	_, err := r.o.Docker.Run(r.ctx, cliEnv(), "tag", prev, ref)
 	return short(r.ctx, err)
 }
 
-func (r *Runner) helper(timeout time.Duration, t inventory.Target, out *tail, name string, compose ...string) error {
-	ctx, cancel := context.WithTimeout(r.ctx, timeout)
-	defer cancel()
-	stdout, err := r.o.Docker.Run(ctx, cliEnv(), helperArgs(r.o, t, name, compose...)...)
+// helper runs `compose <compose...>` in a helper container under ctx and appends its output, success or not, to
+// out. When ctx ended, the helper is removed.
+func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) ([]byte, error) {
+	o, err := r.o.Docker.Run(ctx, cliEnv(), helperArgs(r.o, t, name, compose...)...)
 	if ctx.Err() != nil {
 		// Killing the docker client leaves the helper running: --rm only fires when the container exits.
 		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		_, _ = r.o.Docker.Run(rmCtx, cliEnv(), "rm", "-f", name)
 		rmCancel()
 	}
-	if e, ok := errors.AsType[*docker.ExitError](err); ok {
-		out.write(e.Stderr)
-	}
-	out.write(string(stdout))
-	return short(ctx, err)
+	out.write(string(o.Stderr))
+	out.write(string(o.Stdout))
+	return o.Stdout, short(ctx, err)
 }
 
 // helperName is unique per run and step, so a helper left behind by a cancel can be removed by name.

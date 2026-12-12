@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ func serve() error {
 		if err != nil {
 			return fmt.Errorf("read the agent's own image (or set BACKEND_HELPER_IMAGE): %w", err)
 		}
-		if helper = strings.TrimSpace(string(out)); helper == "" {
+		if helper = strings.TrimSpace(string(out.Stdout)); helper == "" {
 			return errors.New("read the agent's own image (or set BACKEND_HELPER_IMAGE): docker printed none")
 		}
 	}
@@ -71,7 +72,7 @@ func serve() error {
 		Docker: cli, Inventory: inv, HelperImage: helper, Socket: cfg.Socket, WaitTimeout: cfg.WaitTimeout, Log: log,
 	})
 	h := api.Handler(api.Options{
-		Token: cfg.Token, Host: host, Inventory: inv, Deploys: runner, Log: log,
+		Token: cfg.Token, Host: daemonName(ctx, cli, env, host, log), Inventory: inv, Deploys: runner, Log: log,
 		Ready: func(ctx context.Context) error {
 			_, err := cli.Run(ctx, env, "version", "--format", "{{.Server.Version}}")
 			return err
@@ -82,4 +83,16 @@ func serve() error {
 	err = httpx.Serve(ctx, httpx.NewServer(cfg.Addr, h), 30*time.Second)
 	runner.Wait()
 	return err
+}
+
+// daemonName is the docker host's name for the inventory: inside a container os.Hostname() is the container id.
+// When docker cannot tell, fallback (the hostname) stands in and a warning says so.
+func daemonName(ctx context.Context, cli docker.Runner, env []string, fallback string, log *slog.Logger) string {
+	out, err := cli.Run(ctx, env, "info", "--format", "{{.Name}}")
+	if name := strings.TrimSpace(string(out.Stdout)); err == nil && name != "" {
+		return name
+	}
+	log.Warn("docker info printed no host name, the inventory names the container's hostname", "error", err,
+		"host", fallback)
+	return fallback
 }

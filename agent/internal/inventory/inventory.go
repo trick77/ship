@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,17 +108,13 @@ func (r Reader) List(ctx context.Context) ([]Target, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inventory: docker ps: %w", err)
 	}
-	ids := strings.Fields(string(out))
+	ids := strings.Fields(string(out.Stdout))
 	if len(ids) == 0 {
 		return []Target{}, nil
 	}
-	out, err = r.Docker.Run(ctx, readEnv(), append([]string{"inspect"}, ids...)...)
+	cs, err := r.containers(ctx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("inventory: docker inspect: %w", err)
-	}
-	var cs []container
-	if err := json.Unmarshal(out, &cs); err != nil {
-		return nil, fmt.Errorf("inventory: docker inspect: %w", err)
+		return nil, err
 	}
 	groups, order := group(cs)
 	images := r.images(ctx, groups)
@@ -143,6 +140,23 @@ func (r Reader) Find(ctx context.Context, project, service string) (Target, bool
 		}
 	}
 	return Target{}, false, nil
+}
+
+// containers inspects ids. A container removed since `ps` makes docker exit 1 ("No such object"), yet it still prints
+// the ones it found: those count, only an inspect without parsable output is an error.
+func (r Reader) containers(ctx context.Context, ids []string) ([]container, error) {
+	out, err := r.Docker.Run(ctx, readEnv(), append([]string{"inspect"}, ids...)...)
+	if _, exit := errors.AsType[*docker.ExitError](err); err != nil && !exit {
+		return nil, fmt.Errorf("inventory: docker inspect: %w", err)
+	}
+	var cs []container
+	if jerr := json.Unmarshal(out.Stdout, &cs); jerr != nil {
+		if err != nil {
+			return nil, fmt.Errorf("inventory: docker inspect: %w", err)
+		}
+		return nil, fmt.Errorf("inventory: docker inspect: %w", jerr)
+	}
+	return cs, nil
 }
 
 // readEnv is the docker CLI's environment for read calls: enough to find its binary helpers and config.
@@ -198,7 +212,7 @@ func (r Reader) images(ctx context.Context, groups map[key][]container) map[stri
 	slices.Sort(ids)
 	out, _ := r.Docker.Run(ctx, readEnv(), append([]string{"image", "inspect"}, ids...)...)
 	var imgs []image
-	if json.Unmarshal(out, &imgs) != nil {
+	if json.Unmarshal(out.Stdout, &imgs) != nil {
 		return found
 	}
 	for _, img := range imgs {
@@ -232,23 +246,35 @@ func (r Reader) target(g []container, images map[string]image) Target {
 			break
 		}
 	}
-	if img, ok := images[c.Image]; ok {
+	img, inspected := images[c.Image]
+	if inspected {
 		t.Digest = digest(c.Config.Image, img.RepoDigests)
 		t.Version = img.Config.Labels[labelVersion]
 		t.Revision = img.Config.Labels[labelRevision]
 	}
-	t.Reason = r.reason(t, g)
+	t.Reason = r.reason(t, g, optedIn(l, img, inspected))
 	t.Deployable = t.Reason == ""
 	return t
 }
 
-func (r Reader) reason(t Target, g []container) string {
+// optedIn reports whether the compose file set ship.deploy=true. Docker merges the image's labels into the
+// container's, so a label the image carries with the same value came from the image, not from compose: an image
+// must not opt a service in. An image that could not be inspected leaves the origin unknown: not opted in.
+func optedIn(labels map[string]string, img image, inspected bool) bool {
+	if labels[DeployLabel] != "true" || !inspected {
+		return false
+	}
+	v, fromImage := img.Config.Labels[DeployLabel]
+	return !fromImage || v != labels[DeployLabel]
+}
+
+func (r Reader) reason(t Target, g []container, optedIn bool) string {
 	switch {
 	case r.Hostname != "" && slices.ContainsFunc(g, func(c container) bool { return c.Config.Hostname == r.Hostname }):
 		return ReasonSelf
 	case t.State != "running":
 		return ReasonNotRunning
-	case g[0].Config.Labels[DeployLabel] != "true":
+	case !optedIn:
 		return ReasonNoLabel
 	case r.StacksDir == "" || !below(t.WorkingDir, filepath.Clean(r.StacksDir)):
 		return ReasonOutside

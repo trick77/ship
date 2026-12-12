@@ -27,14 +27,14 @@ type fakeDocker struct {
 	envs    [][]string
 }
 
-func (f *fakeDocker) Run(_ context.Context, env []string, args ...string) ([]byte, error) {
+func (f *fakeDocker) Run(_ context.Context, env []string, args ...string) (docker.Output, error) {
 	f.calls = append(f.calls, args)
 	f.envs = append(f.envs, env)
 	r, ok := f.replies[args[0]]
 	if !ok {
-		return nil, errors.New("unexpected call: " + strings.Join(args, " "))
+		return docker.Output{}, errors.New("unexpected call: " + strings.Join(args, " "))
 	}
-	return []byte(r.out), r.err
+	return docker.Output{Stdout: []byte(r.out)}, r.err
 }
 
 func (f *fakeDocker) called(first string) [][]string {
@@ -166,7 +166,15 @@ func (c ctr) json() map[string]any {
 	}
 }
 
+const plainImage = `[{"Id":"sha256:img","RepoDigests":[],"Config":{"Labels":{}}}]`
+
 func listOf(t *testing.T, r Reader, cs ...ctr) ([]Target, *fakeDocker) {
+	t.Helper()
+	return listWith(t, r, reply{out: plainImage}, cs...)
+}
+
+// listWith lists cs with img as the answer to the image inspect.
+func listWith(t *testing.T, r Reader, img reply, cs ...ctr) ([]Target, *fakeDocker) {
 	t.Helper()
 	var js []map[string]any
 	var ids []string
@@ -181,7 +189,7 @@ func listOf(t *testing.T, r Reader, cs ...ctr) ([]Target, *fakeDocker) {
 	d := &fakeDocker{replies: map[string]reply{
 		"ps":      {out: strings.Join(ids, "\n")},
 		"inspect": {out: string(b)},
-		"image":   {out: `[{"Id":"sha256:img","RepoDigests":[],"Config":{"Labels":{}}}]`},
+		"image":   img,
 	}}
 	r.Docker = d
 	ts, err := r.List(context.Background())
@@ -336,11 +344,62 @@ func TestImageInspectFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, tg := range ts {
-				if tg.Digest != "" || tg.Version != "" || tg.Revision != "" || tg.ImageID == "" || !tg.Deployable {
+				// Without the image's labels the deploy label's origin is unknown: fail closed.
+				if tg.Digest != "" || tg.Version != "" || tg.Revision != "" || tg.ImageID == "" || tg.Reason != ReasonNoLabel {
 					t.Errorf("target = %+v", tg)
 				}
 			}
 		})
+	}
+}
+
+func TestDeployLabelOrigin(t *testing.T) {
+	img := func(labels string) reply {
+		return reply{out: `[{"Id":"sha256:img","RepoDigests":[],"Config":{"Labels":` + labels + `}}]`}
+	}
+	cases := []struct {
+		name string
+		img  reply
+		want string
+	}{
+		{"only on the container", img(`{"org.opencontainers.image.version":"1"}`), ""},
+		{"image labels null", img(`null`), ""},
+		{"inherited from the image", img(`{"ship.deploy":"true"}`), ReasonNoLabel},
+		{"image says otherwise", img(`{"ship.deploy":"false"}`), ""},
+		{"image not inspected", reply{err: &docker.ExitError{Code: 1, Stderr: "No such image"}}, ReasonNoLabel},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := listWith(t, Reader{StacksDir: "/srv/stacks"}, tc.img, ctr{})
+			if len(ts) != 1 || ts[0].Reason != tc.want || ts[0].Deployable != (tc.want == "") {
+				t.Fatalf("targets = %+v, want reason %q", ts, tc.want)
+			}
+		})
+	}
+}
+
+// A container removed between ps and inspect: docker exits 1 but still prints the others.
+func TestContainerInspectPartial(t *testing.T) {
+	d := fixtureDocker(t)
+	var cs []map[string]any
+	if err := json.Unmarshal([]byte(readFixture(t, "inspect.json")), &cs); err != nil {
+		t.Fatal(err)
+	}
+	survivors, _ := json.Marshal(cs[1:]) // shop-web-2 is gone
+	d.replies["inspect"] = reply{out: string(survivors), err: &docker.ExitError{Code: 1, Stderr: "Error: No such object: b2c4"}}
+	ts, err := Reader{Docker: d, StacksDir: "/srv/stacks"}.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, tg := range ts {
+		got = append(got, tg.Container)
+	}
+	if want := []string{"data-db-1", "shop-web-1"}; !slices.Equal(got, want) {
+		t.Fatalf("containers = %v, want %v", got, want)
+	}
+	if ts[1].Replicas != 1 || !ts[1].Deployable {
+		t.Fatalf("shop = %+v", ts[1])
 	}
 }
 

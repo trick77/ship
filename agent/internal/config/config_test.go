@@ -15,12 +15,16 @@ const (
 	tokPath  = "/run/secrets/token"
 	badPath  = "/run/secrets/missing"
 	shortTok = "too-short-secret"
+	spaceTok = "0123456789abcdef 0123456789abcdef"
+	tabTok   = "fedcba9876543210\tfedcba9876543210"
 )
 
 func readFile(name string) ([]byte, error) {
 	switch name {
 	case tokPath:
 		return []byte("  " + fileTok + "\n"), nil
+	case "/run/secrets/tab":
+		return []byte(tabTok + "\n"), nil
 	case "/run/secrets/short":
 		return []byte(shortTok + "\n"), nil
 	}
@@ -88,6 +92,10 @@ func TestFaults(t *testing.T) {
 			[]string{"BACKEND_DEPLOY_TOKEN: the token is shorter than 32 bytes"}},
 		{"short token file", base(map[string]string{"BACKEND_DEPLOY_TOKEN": "", "BACKEND_DEPLOY_TOKEN_FILE": "/run/secrets/short"}),
 			[]string{"BACKEND_DEPLOY_TOKEN_FILE: the token is shorter than 32 bytes"}},
+		{"token with a space", base(map[string]string{"BACKEND_DEPLOY_TOKEN": spaceTok}),
+			[]string{"BACKEND_DEPLOY_TOKEN: the token contains whitespace"}},
+		{"token file with a tab", base(map[string]string{"BACKEND_DEPLOY_TOKEN": "", "BACKEND_DEPLOY_TOKEN_FILE": "/run/secrets/tab"}),
+			[]string{"BACKEND_DEPLOY_TOKEN_FILE: the token contains whitespace"}},
 		{"unreadable token file", base(map[string]string{"BACKEND_DEPLOY_TOKEN": "", "BACKEND_DEPLOY_TOKEN_FILE": badPath}),
 			[]string{"BACKEND_DEPLOY_TOKEN_FILE: open " + badPath}},
 		{"no stacks dir", base(map[string]string{"BACKEND_STACKS_DIR": ""}),
@@ -122,7 +130,7 @@ func TestFaults(t *testing.T) {
 			if n := len(strings.Split(msg, "\n")); n != len(tc.want) {
 				t.Errorf("error has %d lines, want %d: %q", n, len(tc.want), msg)
 			}
-			for _, secret := range []string{tok, fileTok, shortTok} {
+			for _, secret := range []string{tok, fileTok, shortTok, spaceTok, tabTok, "0123456789abcdef", "fedcba9876543210"} {
 				if strings.Contains(msg, secret) {
 					t.Errorf("error %q carries a token", msg)
 				}

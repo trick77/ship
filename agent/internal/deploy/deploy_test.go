@@ -15,6 +15,7 @@ import (
 
 	"github.com/trick77/ship/agent/internal/docker"
 	"github.com/trick77/ship/agent/internal/inventory"
+	"github.com/trick77/ship/kit/waittest"
 )
 
 const imageJSON = `[{"Id":"sha256:new","Config":{"Labels":{"org.opencontainers.image.version":%q}}}]`
@@ -23,8 +24,8 @@ type call struct {
 	env, args []string
 }
 
-// step answers one kind of docker call: "pull", "up", "inspect", "tag".
-type step func(ctx context.Context, args []string) ([]byte, error)
+// step answers one kind of docker call: "config", "id", "pull", "inspect", "tag", "up", "rm".
+type step func(ctx context.Context, args []string) (docker.Output, error)
 
 type fakeDocker struct {
 	mu    sync.Mutex
@@ -35,23 +36,29 @@ type fakeDocker struct {
 func kind(args []string) string {
 	switch args[0] {
 	case "run":
-		if slices.Contains(args, "up") {
+		switch {
+		case slices.Contains(args, "up"):
 			return "up"
+		case slices.Contains(args, "config"):
+			return "config"
 		}
 		return "pull"
 	case "image":
+		if slices.Contains(args, "--format") {
+			return "id"
+		}
 		return "inspect"
 	}
 	return args[0]
 }
 
-func (f *fakeDocker) Run(ctx context.Context, env []string, args ...string) ([]byte, error) {
+func (f *fakeDocker) Run(ctx context.Context, env []string, args ...string) (docker.Output, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, call{env: env, args: args})
 	s := f.steps[kind(args)]
 	f.mu.Unlock()
 	if s == nil {
-		return nil, errors.New("unexpected call: " + strings.Join(args, " "))
+		return docker.Output{}, errors.New("unexpected call: " + strings.Join(args, " "))
 	}
 	return s(ctx, args)
 }
@@ -68,8 +75,24 @@ func (f *fakeDocker) called(k string) [][]string {
 	return out
 }
 
-func reply(out string, err error) step {
-	return func(context.Context, []string) ([]byte, error) { return []byte(out), err }
+// reply answers with stdout and err; an *docker.ExitError's stderr is the output's stderr too, as docker.CLI does it.
+func reply(stdout string, err error) step {
+	stderr := ""
+	if e, ok := errors.AsType[*docker.ExitError](err); ok {
+		stderr = e.Stderr
+	}
+	return replyStd(stdout, stderr, err)
+}
+
+func replyStd(stdout, stderr string, err error) step {
+	return func(context.Context, []string) (docker.Output, error) {
+		return docker.Output{Stdout: []byte(stdout), Stderr: []byte(stderr)}, err
+	}
+}
+
+// do turns a test's func into a step answering with empty output.
+func do(f func(ctx context.Context, args []string) error) step {
+	return func(ctx context.Context, args []string) (docker.Output, error) { return docker.Output{}, f(ctx, args) }
 }
 
 func version(v string) step { return reply(fmt.Sprintf(imageJSON, v), nil) }
@@ -119,7 +142,10 @@ func targetAfter(project string) inventory.Target {
 func newFinder() *fakeFinder { return &fakeFinder{before: target, after: targetAfter} }
 
 func happySteps() map[string]step {
-	return map[string]step{"pull": reply("pulled\n", nil), "inspect": version("1.2.3"), "up": reply("started\n", nil)}
+	return map[string]step{
+		"config": reply("reg.local/app:latest\n", nil), "id": reply("sha256:old\n", nil),
+		"pull": reply("pulled\n", nil), "inspect": version("1.2.3"), "up": reply("started\n", nil),
+	}
 }
 
 func newRunner(t *testing.T, d *fakeDocker, f Finder, logBuf *bytes.Buffer) *Runner {
@@ -131,18 +157,6 @@ func newRunner(t *testing.T, d *fakeDocker, f Finder, logBuf *bytes.Buffer) *Run
 		Docker: d, Inventory: f, HelperImage: "sha256:agent",
 		Log: slog.New(slog.NewTextHandler(logBuf, nil)),
 	})
-}
-
-// recv fails the test after 30 s: a hang guard, not a timing assertion.
-func recv[T any](t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(30 * time.Second):
-		t.Fatal("timed out waiting")
-		panic("unreachable")
-	}
 }
 
 func run(t *testing.T, r *Runner, req Request) Deploy {
@@ -163,7 +177,7 @@ func TestHappyPath(t *testing.T) {
 	var states []State
 	var r *Runner
 	record := func(s step) step {
-		return func(ctx context.Context, args []string) ([]byte, error) {
+		return func(ctx context.Context, args []string) (docker.Output, error) {
 			d, _ := r.Last("p", "app")
 			states = append(states, d.State)
 			return s(ctx, args)
@@ -192,7 +206,7 @@ func TestHappyPath(t *testing.T) {
 		got.After != (Snapshot{"sha256:new", "sha256:d-new", "1.2.3"}) {
 		t.Fatalf("before/after = %+v / %+v", got.Before, got.After)
 	}
-	if got.EndedAt == nil || got.Error != "" || got.Log != "pulled\nstarted\n" {
+	if got.EndedAt == nil || got.Error != "" || got.Log != "reg.local/app:latest\npulled\nstarted\n" {
 		t.Fatalf("done = %+v", got)
 	}
 	line := logBuf.String()
@@ -248,13 +262,8 @@ func TestVersionMismatchRetagFails(t *testing.T) {
 func TestVersionMismatchPinnedRef(t *testing.T) {
 	d := &fakeDocker{steps: happySteps()}
 	d.steps["inspect"] = version("1.3.0")
-	f := newFinder()
-	f.before = func(p string) inventory.Target {
-		t := target(p)
-		t.Image = "reg.local/app@sha256:abc"
-		return t
-	}
-	got := run(t, newRunner(t, d, f, nil), Request{Project: "p", Service: "app", ExpectVersion: "1.4.0"})
+	d.steps["config"] = reply("reg.local/app@sha256:abc\n", nil)
+	got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app", ExpectVersion: "1.4.0"})
 	if got.State != Failed || len(d.called("tag")) != 0 || len(d.called("up")) != 0 {
 		t.Fatalf("got %+v, calls %v", got, d.calls)
 	}
@@ -289,8 +298,100 @@ func TestUpFails(t *testing.T) {
 	if got.State != Failed || got.Error != "up: exit status 1: container p-app-1 is unhealthy" {
 		t.Fatalf("got %+v", got)
 	}
-	if got.Log != "pulled\ncontainer p-app-1 is unhealthy\nup out" {
+	if got.Log != "reg.local/app:latest\npulled\ncontainer p-app-1 is unhealthy\nup out" {
 		t.Fatalf("log = %q", got.Log)
+	}
+}
+
+// Compose writes progress and warnings to stderr and exits 0: the log of a successful run holds them.
+func TestLogKeepsStderrOnSuccess(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["pull"] = replyStd("", "WARN The \"TAG\" variable is not set. Defaulting to a blank string.", nil)
+	d.steps["up"] = replyStd("", "Container p-app-1 Started", nil)
+	got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app"})
+	want := "reg.local/app:latest\nWARN The \"TAG\" variable is not set. Defaulting to a blank string.\nContainer p-app-1 Started"
+	if got.State != Done || got.Log != want {
+		t.Fatalf("got %+v\nlog %q\nwant %q", got, got.Log, want)
+	}
+}
+
+// changedRef: the service runs app:1.2, the compose file names app:1.3 now (.env changed).
+func changedRef(t *testing.T, pulled string, prev step) (Deploy, *fakeDocker, string) {
+	t.Helper()
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["config"] = reply("\napp:1.3\n", nil)
+	d.steps["id"] = prev
+	d.steps["inspect"] = version(pulled)
+	d.steps["tag"] = reply("", nil)
+	f := newFinder()
+	f.before = func(p string) inventory.Target {
+		tg := target(p)
+		tg.Image, tg.ImageID = "app:1.2", "sha256:running"
+		return tg
+	}
+	var logBuf bytes.Buffer
+	got := run(t, newRunner(t, d, f, &logBuf), Request{Project: "p", Service: "app", ExpectVersion: "1.3"})
+	return got, d, logBuf.String()
+}
+
+func TestChangedRef(t *testing.T) {
+	got, d, audit := changedRef(t, "1.3", reply("sha256:prev13\n", nil))
+	if got.State != Done || got.Before.ImageID != "sha256:running" {
+		t.Fatalf("got %+v", got)
+	}
+	for _, k := range []string{"id", "inspect"} {
+		if c := d.called(k); len(c) != 1 || c[0][len(c[0])-1] != "app:1.3" {
+			t.Fatalf("%s calls = %v", k, c)
+		}
+	}
+	if cfg := d.called("config"); len(cfg) != 1 || !slices.Equal(cfg[0][len(cfg[0])-3:], []string{"config", "--images", "app"}) {
+		t.Fatalf("config calls = %v", cfg)
+	}
+	if !strings.Contains(audit, "image=app:1.3 ") {
+		t.Fatalf("audit line %q", audit)
+	}
+	order := make([]string, 0, len(d.calls))
+	for _, c := range d.calls {
+		order = append(order, kind(c.args))
+	}
+	if want := []string{"config", "id", "pull", "inspect", "up"}; !slices.Equal(order, want) {
+		t.Fatalf("calls = %v, want %v", order, want)
+	}
+}
+
+func TestChangedRefMismatchRetagsToPrePull(t *testing.T) {
+	got, d, _ := changedRef(t, "1.4", reply("sha256:prev13\n", nil))
+	if got.State != Failed || got.Error != `pulled version "1.4", expected "1.3"` {
+		t.Fatalf("got %+v", got)
+	}
+	if tags := d.called("tag"); !reflect.DeepEqual(tags, [][]string{{"tag", "sha256:prev13", "app:1.3"}}) {
+		t.Fatalf("tag calls = %v", tags)
+	}
+}
+
+func TestRetagSkippedWhenRefWasAbsent(t *testing.T) {
+	got, d, _ := changedRef(t, "1.4", reply("", &docker.ExitError{Code: 1, Stderr: "Error: No such image: app:1.3"}))
+	if got.State != Failed || got.Error != `pulled version "1.4", expected "1.3"` {
+		t.Fatalf("got %+v", got)
+	}
+	if tags := d.called("tag"); len(tags) != 0 || len(d.called("up")) != 0 {
+		t.Fatalf("tag calls = %v, up %v", tags, d.called("up"))
+	}
+}
+
+func TestConfigFails(t *testing.T) {
+	for name, s := range map[string]step{
+		"exit":     reply("", &docker.ExitError{Code: 15, Stderr: "service \"app\" has neither an image nor a build context"}),
+		"no image": reply("\n  \n", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["config"] = s
+			got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app"})
+			if got.State != Failed || !strings.HasPrefix(got.Error, "config: ") || len(d.called("pull")) != 0 {
+				t.Fatalf("got %+v, calls %v", got, d.calls)
+			}
+		})
 	}
 }
 
@@ -327,25 +428,25 @@ func TestAfterServiceGone(t *testing.T) {
 func TestBusy(t *testing.T) {
 	started, release, bUp := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	d := &fakeDocker{steps: happySteps()}
-	d.steps["pull"] = func(_ context.Context, args []string) ([]byte, error) {
+	d.steps["pull"] = do(func(_ context.Context, args []string) error {
 		if slices.Contains(args, "a") {
 			close(started)
 			<-release
 		}
-		return nil, nil
-	}
-	d.steps["up"] = func(_ context.Context, args []string) ([]byte, error) {
+		return nil
+	})
+	d.steps["up"] = do(func(_ context.Context, args []string) error {
 		if slices.Contains(args, "b") {
 			close(bUp)
 		}
-		return nil, nil
-	}
+		return nil
+	})
 	r := newRunner(t, d, newFinder(), nil)
 	a, err := r.Start(context.Background(), Request{Project: "a", Service: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recv(t, started)
+	waittest.Done(t, "pull of a", started)
 	if _, err := r.Start(context.Background(), Request{Project: "a", Service: "app"}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second start: %v", err)
 	}
@@ -353,7 +454,7 @@ func TestBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recv(t, bUp)
+	waittest.Done(t, "up of b", bUp)
 	close(release)
 	r.Wait()
 	for _, id := range []string{a.ID, b.ID} {
@@ -402,13 +503,13 @@ func (h chanHandler) WithGroup(string) slog.Handler      { return h }
 func TestRing(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	d := &fakeDocker{steps: happySteps()}
-	d.steps["pull"] = func(_ context.Context, args []string) ([]byte, error) {
+	d.steps["pull"] = do(func(_ context.Context, args []string) error {
 		if slices.Contains(args, "p0") {
 			close(started)
 			<-release
 		}
-		return nil, nil
-	}
+		return nil
+	})
 	audit := make(chan slog.Record, 1)
 	r := New(t.Context(), Options{Docker: d, Inventory: newFinder(), Log: slog.New(chanHandler{audit})})
 
@@ -416,7 +517,7 @@ func TestRing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recv(t, started)
+	waittest.Done(t, "pull of p0", started)
 	var ids []string
 	for i := 1; i <= 60; i++ {
 		d, err := r.Start(context.Background(), Request{Project: fmt.Sprint("p", i), Service: "app"})
@@ -424,7 +525,7 @@ func TestRing(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids = append(ids, d.ID)
-		recv(t, audit)
+		waittest.Recv(t, "audit record", audit)
 	}
 	r.mu.Lock()
 	n := len(r.ring)
@@ -442,7 +543,7 @@ func TestRing(t *testing.T) {
 		t.Fatal("entry 12 dropped")
 	}
 	close(release)
-	recv(t, audit)
+	waittest.Recv(t, "audit record of p0", audit)
 	r.Wait()
 }
 
@@ -492,17 +593,17 @@ func TestCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{})
 	d := &fakeDocker{steps: happySteps()}
-	d.steps["pull"] = func(ctx context.Context, _ []string) ([]byte, error) {
+	d.steps["pull"] = do(func(ctx context.Context, _ []string) error {
 		close(started)
 		<-ctx.Done()
-		return nil, errors.New("signal: killed")
-	}
+		return errors.New("signal: killed")
+	})
 	r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
 	dep, err := r.Start(context.Background(), Request{Project: "p", Service: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recv(t, started)
+	waittest.Done(t, "pull", started)
 	cancel()
 	r.Wait()
 	got, _ := r.Get(dep.ID)
@@ -511,33 +612,93 @@ func TestCancel(t *testing.T) {
 	}
 }
 
+// A runner cancelled after the pull, before up: up never starts.
+func TestCancelBeforeUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	d := &fakeDocker{steps: happySteps()}
+	inspect := d.steps["inspect"]
+	d.steps["inspect"] = func(ctx context.Context, args []string) (docker.Output, error) {
+		cancel()
+		return inspect(ctx, args)
+	}
+	r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
+	got := run(t, r, Request{Project: "p", Service: "app"})
+	if got.State != Failed || got.Error != "up: context canceled" || len(d.called("up")) != 0 {
+		t.Fatalf("got %+v, up %v", got, d.called("up"))
+	}
+}
+
+// Shutdown while up runs: up is not killed and its helper not removed; the run ends with up's own result.
+func TestCancelDuringUp(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		state     State
+		wantError string
+	}{
+		{"up succeeds", nil, Done, ""},
+		{"up fails", &docker.ExitError{Code: 1, Stderr: "container p-app-1 is unhealthy"}, Failed,
+			"up: exit status 1: container p-app-1 is unhealthy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			started, release := make(chan struct{}), make(chan struct{})
+			upLive := make(chan bool, 1)
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["up"] = func(ctx context.Context, _ []string) (docker.Output, error) {
+				close(started)
+				<-release
+				upLive <- ctx.Err() == nil
+				return reply("up out", tc.err)(ctx, nil)
+			}
+			d.steps["rm"] = reply("", nil)
+			r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
+			dep, err := r.Start(context.Background(), Request{Project: "p", Service: "app"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waittest.Done(t, "up", started)
+			cancel()
+			close(release)
+			r.Wait()
+			if !waittest.Recv(t, "up's context", upLive) {
+				t.Fatal("up's context ended with the runner's")
+			}
+			got, _ := r.Get(dep.ID)
+			if got.State != tc.state || got.Error != tc.wantError || len(d.called("rm")) != 0 {
+				t.Fatalf("got %+v, rm %v", got, d.called("rm"))
+			}
+		})
+	}
+}
+
 func TestCancelRemovesHelper(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{})
 	rmLive := make(chan bool, 1)
 	d := &fakeDocker{steps: happySteps()}
-	d.steps["pull"] = func(ctx context.Context, _ []string) ([]byte, error) {
+	d.steps["pull"] = do(func(ctx context.Context, _ []string) error {
 		close(started)
 		<-ctx.Done()
-		return nil, errors.New("signal: killed")
-	}
-	d.steps["rm"] = func(ctx context.Context, _ []string) ([]byte, error) {
+		return errors.New("signal: killed")
+	})
+	d.steps["rm"] = do(func(ctx context.Context, _ []string) error {
 		rmLive <- ctx.Err() == nil
-		return nil, nil
-	}
+		return nil
+	})
 	r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
 	dep, err := r.Start(context.Background(), Request{Project: "p", Service: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recv(t, started)
+	waittest.Done(t, "pull", started)
 	cancel()
 	r.Wait()
 	name := "ship-deploy-" + dep.ID + "-pull"
 	if rm := d.called("rm"); !reflect.DeepEqual(rm, [][]string{{"rm", "-f", name}}) {
 		t.Fatalf("rm calls = %v", rm)
 	}
-	if !recv(t, rmLive) {
+	if !waittest.Recv(t, "rm", rmLive) {
 		t.Fatal("rm ran with an ended context")
 	}
 	pull := d.called("pull")
@@ -622,7 +783,7 @@ func TestNoAgentEnvLeaks(t *testing.T) {
 			}
 		}
 	}
-	if len(kinds) != 4 {
+	if len(kinds) != 6 {
 		t.Fatalf("kinds covered = %v", kinds)
 	}
 }
