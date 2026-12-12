@@ -11,11 +11,17 @@ Every route wants `Authorization: Bearer <token>`.
 | Route | Body | Answer |
 | --- | --- | --- |
 | `GET /v1/inventory` | | `{version, host, targets: [...]}`: every compose service with `project`, `service`, `image`, `image_id`, `version` (label `org.opencontainers.image.version`), `state`, `deployable`, `reason`, `last_deploy` |
-| `POST /v1/deploys` | `{"project", "service", "expect_version"}` | 202 with the deploy (`id`, `state`, `before`, `after`, …) |
+| `POST /v1/deploys` | `{"project", "service", "expect_version", "request_id"}` | 202 with the deploy (`id`, `state`, `before`, `after`, …); 200 for a replayed `request_id` |
 | `GET /v1/deploys/{id}` | | the deploy, `log` holds the tail of compose's output (stderr and stdout, failed or not) |
 
-Status codes: 401 no or wrong token; 404 unknown route, service or deploy id; 409 a deploy of the same project is
-in progress; 422 the service is not deployable, `{"error": "not deployable", "reason": "<reason>"}`.
+Status codes: 400 malformed body or invalid `request_id`; 401 no or wrong token; 404 unknown route, service or
+deploy id; 409 a deploy of the same project is in progress, or the `request_id` names a run of another
+project/service; 422 the service is not deployable, `{"error": "not deployable", "reason": "<reason>"}`.
+
+`request_id` (optional, at most 128 bytes of printable ASCII without spaces) makes a start safe to re-send after a
+lost reply or a caller restart: while the agent still holds the run that id started (running or ended), the repeat
+gets that run back with 200 and starts nothing. Runs live in memory and only the last 50 finished ones are kept, so
+the guarantee ends with an agent restart or once the run has aged out.
 
 `host` is the docker daemon's name (`docker info`), the agent's hostname when docker cannot tell.
 

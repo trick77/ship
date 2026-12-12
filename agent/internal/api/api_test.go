@@ -40,7 +40,18 @@ func (f *fakeDeploys) Start(_ context.Context, req deploy.Request) (deploy.Deplo
 	if f.err != nil {
 		return deploy.Deploy{}, f.err
 	}
-	return deploy.Deploy{ID: "abc", Project: req.Project, Service: req.Service, State: deploy.Queued}, nil
+	// Like the runner: a known request id gets its run back, marked replayed.
+	for _, d := range f.runs {
+		if req.RequestID != "" && d.RequestID == req.RequestID {
+			d.Replayed = true
+			return d, nil
+		}
+	}
+	d := deploy.Deploy{ID: "abc", RequestID: req.RequestID, Project: req.Project, Service: req.Service, State: deploy.Queued}
+	if req.RequestID != "" {
+		f.runs[d.ID] = d
+	}
+	return d, nil
 }
 
 func (f *fakeDeploys) Get(id string) (deploy.Deploy, bool) {
@@ -166,6 +177,48 @@ func TestStart(t *testing.T) {
 	}
 }
 
+func TestStartReplay(t *testing.T) {
+	f := newFixture(t, targets(), nil)
+	body := `{"project":"web","service":"app","request_id":"flow-7f3a:1"}`
+	first := f.do(t, "POST", "/v1/deploys", bearer, body)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first: status %d: %s", first.Code, first.Body)
+	}
+	again := f.do(t, "POST", "/v1/deploys", bearer, body)
+	if again.Code != http.StatusOK {
+		t.Fatalf("repeat: status %d: %s", again.Code, again.Body)
+	}
+	a, b := decode[map[string]any](t, first), decode[map[string]any](t, again)
+	if a["id"] != "abc" || b["id"] != a["id"] || b["request_id"] != "flow-7f3a:1" {
+		t.Fatalf("first %v, repeat %v", a, b)
+	}
+	if _, ok := b["replayed"]; ok || strings.Contains(again.Body.String(), "Replayed") {
+		t.Fatalf("replay flag in the body: %s", again.Body)
+	}
+	if len(f.deploys.starts) != 2 || f.deploys.starts[1].RequestID != "flow-7f3a:1" {
+		t.Fatalf("starts = %+v", f.deploys.starts)
+	}
+}
+
+func TestStartRequestIDInvalid(t *testing.T) {
+	for _, id := range []string{"a b", "tab\there", "nl\n", "del\x7f", "ünï", strings.Repeat("x", 129)} {
+		f := newFixture(t, targets(), nil)
+		body, _ := json.Marshal(map[string]string{"project": "web", "service": "app", "request_id": id})
+		w := f.do(t, "POST", "/v1/deploys", bearer, string(body))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "request_id") {
+			t.Fatalf("%q: status %d: %s", id, w.Code, w.Body)
+		}
+		if len(f.deploys.starts) != 0 {
+			t.Fatalf("%q: started", id)
+		}
+	}
+	f := newFixture(t, targets(), nil)
+	body, _ := json.Marshal(map[string]string{"project": "web", "service": "app", "request_id": strings.Repeat("~", 128)})
+	if w := f.do(t, "POST", "/v1/deploys", bearer, string(body)); w.Code != http.StatusAccepted {
+		t.Fatalf("128 bytes: status %d: %s", w.Code, w.Body)
+	}
+}
+
 func TestStartErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -176,6 +229,8 @@ func TestStartErrors(t *testing.T) {
 	}{
 		{"unknown", deploy.ErrUnknown, "", http.StatusNotFound, `"error":"no such service"`},
 		{"busy", deploy.ErrBusy, "", http.StatusConflict, `"error":`},
+		{"request reused", deploy.ErrRequestReused, "", http.StatusConflict,
+			`{"error":"request_id was used for another target"}`},
 		{"not deployable", &deploy.NotDeployableError{Reason: inventory.ReasonSelf}, "",
 			http.StatusUnprocessableEntity, `{"error":"not deployable","reason":"self"}`},
 		{"other", errors.New("boom"), "", http.StatusInternalServerError, `"error":"deploy failed to start"`},
