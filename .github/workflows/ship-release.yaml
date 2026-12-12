@@ -22,5 +22,8 @@ jobs:
       bump: ${{ inputs.bump }}
       dir: ${{ inputs.dir != 'ship' && inputs.dir || '' }}
       ship: go run .
+    # ship's own release pushes the agent image (ship.yaml images) to ghcr and signs it keyless (OIDC).
     permissions:
       contents: write
+      packages: write
+      id-token: write

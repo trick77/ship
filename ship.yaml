@@ -4,6 +4,10 @@ tag_prefix: v
 visibility: public
 go:
   modules: [kit, kit/auth, agent]
+# The deploy agent (agent/README.md), from the nested module agent/.
+images:
+  - suffix: -agent
+    containerfile: agent/Containerfile
 # ship is where the canon lives, not a consumer of it.
 allow:
   - rule: scaffold
@@ -18,6 +22,12 @@ allow:
   - rule: scaffold
     path: .github/dependabot.yaml
     why: ship's dependabot also bumps the testdata/ui fixture
+  - rule: scaffold
+    path: .github/workflows/cleanup-images.yaml
+    why: cleanup-images.yaml here is the reusable workflow consumers call, not a caller
+  - rule: scaffold
+    path: Makefile
+    why: the template runs master's ship; ship gates itself with the branch's own go run . and has no pre-push hook
   - rule: workflows
     why: ship calls its reusable workflows by path, at the commit under test; cleanup-images.yaml is the retention policy itself
   - rule: handrolled
@@ -35,3 +45,9 @@ allow:
   - rule: gomod
     path: go.mod
     why: go 1.26 is ship's floor for every consumer's go run (x/tools'), not a toolchain pin
+  - rule: containerfile
+    path: agent/Containerfile
+    why: the agent image builds the nested module agent/ (go 1.27), the rule compares with the root go.mod's 1.26 floor
+  - rule: kit
+    path: go.mod
+    why: the agent image's module is agent/, which requires kit; the root module is ship itself and must not

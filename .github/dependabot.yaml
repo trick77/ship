@@ -61,6 +61,18 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
+  # The agent image's bases (agent/Containerfile): the golang builder, the docker CLI, distroless.
+  - package-ecosystem: docker
+    directory: /agent
+    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns: ["*"]
+
   - package-ecosystem: github-actions
     directory: /
     commit-message: { prefix: deps }   # Go style: "deps: bump …"
