@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -172,8 +173,11 @@ type Image struct {
 
 // Accept is one scan finding the release scan of an image ignores.
 type Accept struct {
-	ID  string `yaml:"id"` // the id trivy reports: CVE-…, GHSA-…, GO-…
-	Why string `yaml:"why"`
+	ID string `yaml:"id"` // the id trivy reports: CVE-… or GHSA-…
+	// Path is the file inside the image the finding is accepted for, as trivy names its target (no leading slash,
+	// e.g. usr/local/libexec/docker/cli-plugins/docker-compose); empty accepts it anywhere in the image.
+	Path string `yaml:"path"`
+	Why  string `yaml:"why"`
 }
 
 // RaceOn reports whether go test runs with -race.
@@ -329,19 +333,31 @@ func (c *Config) validate() error {
 		}
 	}
 	for i, im := range c.Images {
-		seen := map[string]bool{}
+		seen := map[[2]string]bool{}
 		for j, a := range im.Accept {
 			if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Why) == "" {
 				return fmt.Errorf("%s: images[%d].accept[%d] needs id and why", File, i, j)
 			}
-			// No whitespace: the id becomes a line of trivy's ignore file.
-			if !vulnID.MatchString(a.ID) {
-				return fmt.Errorf("%s: images[%d].accept[%d]: id %q is not a vulnerability id", File, i, j, a.ID)
+			// Only the forms trivy reports: any other id would never match and accept nothing, silently.
+			if !cveID.MatchString(a.ID) && !ghsaID.MatchString(a.ID) {
+				return fmt.Errorf("%s: images[%d].accept[%d]: id %q, want CVE-YYYY-NNNN or GHSA-xxxx-xxxx-xxxx",
+					File, i, j, a.ID)
 			}
-			if seen[a.ID] {
-				return fmt.Errorf("%s: images[%d].accept[%d]: id %q listed twice", File, i, j, a.ID)
+			if a.Path != "" && (strings.HasPrefix(a.Path, "/") || strings.ContainsFunc(a.Path, unicode.IsSpace) ||
+				slices.Contains(strings.Split(a.Path, "/"), "..")) {
+				return fmt.Errorf("%s: images[%d].accept[%d]: path %q, want a file inside the image as trivy "+
+					"names it (no leading /, no whitespace, no ..)", File, i, j, a.Path)
 			}
-			seen[a.ID] = true
+			// The why lands in the release log and notes as is: one line, no workflow command (::error:: …).
+			why := strings.TrimSpace(a.Why)
+			if strings.ContainsFunc(why, unicode.IsControl) || strings.HasPrefix(why, "::") {
+				return fmt.Errorf("%s: images[%d].accept[%d]: why must be one plain line", File, i, j)
+			}
+			k := [2]string{a.ID, a.Path}
+			if seen[k] {
+				return fmt.Errorf("%s: images[%d].accept[%d]: id %q with path %q listed twice", File, i, j, a.ID, a.Path)
+			}
+			seen[k] = true
 		}
 	}
 	if c.Postgres != "" && !pgVersion.MatchString(c.Postgres) && !pgImage.MatchString(c.Postgres) &&
@@ -369,7 +385,8 @@ func (c *Config) validate() error {
 }
 
 var (
-	vulnID    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
+	cveID     = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
+	ghsaID    = regexp.MustCompile(`^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$`)
 	pgVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 	// pgImage is a tagged or digest-pinned image ref: an untagged one would be :latest, a moving target.
 	pgImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$`)

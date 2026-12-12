@@ -286,7 +286,7 @@ func fakeTools(t *testing.T, failOn string) (log string) {
 		script := fmt.Sprintf("#!/bin/sh\necho %s \"$@\" >> %s\n", name, log) +
 			"prev=\nfor a in \"$@\"; do\n" +
 			"  if [ \"$prev\" = --metadata-file ]; then echo '{\"containerimage.digest\":\"sha256:feed\"}' > \"$a\"; fi\n" +
-			"  case \"$a\" in *:/ship/trivyignore:ro) f=${a%:/ship/trivyignore:ro}; cp \"$f\" " + bin + "/\"$(basename \"$f\")\" ;; esac\n" +
+			"  case \"$a\" in *:/ship/trivyignore.yaml:ro) f=${a%:/ship/trivyignore.yaml:ro}; cp \"$f\" " + bin + "/\"$(basename \"$f\")\" ;; esac\n" +
 			"  prev=$a\ndone\n"
 		if failOn != "" {
 			script += fmt.Sprintf("case \"%s $*\" in %q*) exit 1 ;; esac\n", name, failOn)
@@ -349,8 +349,9 @@ func TestRun_whenAllSucceeds_thenScannedSignedNoDelete(t *testing.T) {
 	}
 }
 
-const acceptYAML = "images:\n  - {}\n  - suffix: -agent\n    accept:\n      - id: CVE-2026-1\n        why: not called\n" +
-	"      - id: GHSA-abcd-efgh-ijkl\n        why: no fix released\n"
+const acceptYAML = "images:\n  - {}\n  - suffix: -agent\n    accept:\n" +
+	"      - id: CVE-2026-1234\n        path: usr/local/bin/x\n        why: 'not called: says \"no\"'\n" +
+	"      - id: GHSA-2c8m-v9jq-xr4p\n        why: no fix released\n"
 
 // trivyLine is the printed or logged trivy call scanning ref.
 func trivyLine(t *testing.T, out, ref string) string {
@@ -377,8 +378,9 @@ func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := trivyLine(t, out, "ghcr.io/o/r-agent@<digest>")
-	if !regexp.MustCompile(` -v \S+/1\.trivyignore:/ship/trivyignore:ro ghcr\.io/aquasecurity/trivy:`).MatchString(agent) ||
-		!strings.HasSuffix(agent, " --ignore-unfixed --ignorefile /ship/trivyignore --platform linux/amd64 ghcr.io/o/r-agent@<digest>") {
+	if !regexp.MustCompile(` -v /\S+/1\.trivyignore\.yaml:/ship/trivyignore\.yaml:ro ghcr\.io/aquasecurity/trivy:`).MatchString(agent) ||
+		!strings.HasSuffix(agent, " --ignore-unfixed --ignorefile /ship/trivyignore.yaml --show-suppressed "+
+			"--platform linux/amd64 ghcr.io/o/r-agent@<digest>") {
 		t.Errorf("accepting image's scan: %s", agent)
 	}
 	plain := trivyLine(t, out, "ghcr.io/o/r@<digest>")
@@ -388,19 +390,32 @@ func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
 		t.Errorf("other image's scan changed:\n got %s\nwant %s", plain, want)
 	}
 	for _, want := range []string{
-		"ship: ghcr.io/o/r-agent: scan accepts CVE-2026-1: not called\n",
-		"ship: ghcr.io/o/r-agent: scan accepts GHSA-abcd-efgh-ijkl: no fix released\n",
+		"ship: ghcr.io/o/r-agent: scan accepts CVE-2026-1234 (usr/local/bin/x): not called: says \"no\"\n",
+		"ship: ghcr.io/o/r-agent: scan accepts GHSA-2c8m-v9jq-xr4p: no fix released\n",
 	} {
 		if !strings.Contains(out, want) || strings.Index(out, want) > strings.Index(out, agent) {
 			t.Errorf("want %q before the agent's scan in:\n%s", want, out)
 		}
 	}
+	// The release notes keep them after the job log expires.
+	if want := "Container images: `ghcr.io/o/r:1.4.3`, `ghcr.io/o/r-agent:1.4.3`\n\n" +
+		"Accepted scan finding in ghcr.io/o/r-agent: CVE-2026-1234 (usr/local/bin/x): not called: says \"no\"\n" +
+		"Accepted scan finding in ghcr.io/o/r-agent: GHSA-2c8m-v9jq-xr4p: no fix released\n"; !strings.Contains(out, want) {
+		t.Errorf("release notes: want %q in:\n%s", want, out)
+	}
 }
 
-func TestRun_whenImageAccepts_thenIgnoreFileHoldsTheIDs(t *testing.T) {
+// A relative TMPDIR still mounts the ignore file by an absolute path: docker reads a relative -v source as a named
+// volume.
+func TestRun_whenImageAccepts_thenIgnoreFileHoldsThem(t *testing.T) {
 	work := clone(t)
 	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	log := fakeTools(t, "")
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("rel", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "rel")
 	c, err := config.Parse([]byte(acceptYAML))
 	if err != nil {
 		t.Fatal(err)
@@ -410,17 +425,27 @@ func TestRun_whenImageAccepts_thenIgnoreFileHoldsTheIDs(t *testing.T) {
 	}
 	b, _ := os.ReadFile(log)
 	calls := string(b)
-	if plain := trivyLine(t, calls, "ghcr.io/o/r@sha256:feed"); strings.Contains(plain, "trivyignore") {
+	if plain := trivyLine(t, calls, "ghcr.io/o/r@sha256:feed"); strings.Contains(plain, "trivyignore") ||
+		strings.Contains(plain, "--show-suppressed") {
 		t.Errorf("image without accept got an ignore file: %s", plain)
 	}
-	if agent := trivyLine(t, calls, "ghcr.io/o/r-agent@sha256:feed"); !strings.Contains(agent, "--ignorefile /ship/trivyignore") {
+	if agent := trivyLine(t, calls, "ghcr.io/o/r-agent@sha256:feed"); !strings.Contains(agent,
+		"--ignorefile /ship/trivyignore.yaml --show-suppressed") ||
+		!regexp.MustCompile(` -v /\S+/rel/ship-release-\S+/1\.trivyignore\.yaml:/ship/trivyignore\.yaml:ro `).MatchString(agent) {
 		t.Errorf("accepting image's scan: %s", agent)
 	}
-	got, err := os.ReadFile(filepath.Join(filepath.Dir(log), "1.trivyignore"))
-	if err != nil || string(got) != "CVE-2026-1\nGHSA-abcd-efgh-ijkl\n" {
-		t.Fatalf("ignore file: %q %v", got, err)
+	got, err := os.ReadFile(filepath.Join(filepath.Dir(log), "1.trivyignore.yaml"))
+	want := "vulnerabilities:\n" +
+		"  - id: CVE-2026-1234\n" +
+		"    paths:\n" +
+		"      - \"usr/local/bin/x\"\n" +
+		"    statement: \"not called: says \\\"no\\\"\"\n" +
+		"  - id: GHSA-2c8m-v9jq-xr4p\n" +
+		"    statement: \"no fix released\"\n"
+	if err != nil || string(got) != want {
+		t.Fatalf("ignore file:\n got %q %v\nwant %q", got, err, want)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(log), "0.trivyignore")); err == nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(log), "0.trivyignore.yaml")); err == nil {
 		t.Error("ignore file written for the image without accept")
 	}
 }

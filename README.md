@@ -57,7 +57,7 @@ steps:                # repo-specific checks, run after lint
   - { name: openapi lint, run: npx spectral lint api.yaml }
 images:               # release builds these; none = tag + GitHub release only
   - { suffix: "", target: "", containerfile: Containerfile, platforms: [linux/amd64] }
-  - { suffix: -agent, accept: [{ id: CVE-2026-1234, why: not called }] }   # scan findings let through, why required
+  - { suffix: -agent, accept: [{ id: CVE-2026-1234, path: usr/bin/x, why: not called }] }   # scan findings let through, why required
 visibility: private   # conform checks it against GitHub's; unset = GitHub's
 allow:                # conform exceptions, why required (see Conform)
   - { rule: distroless, image: -agent, why: smartctl needs root }
@@ -155,9 +155,11 @@ Images: OCI labels (`org.opencontainers.image.version`, `.revision` = HEAD, `.so
 time, so a rebuild labels the same), an SBOM and `mode=max` provenance as attestations. After the push, trivy (pinned,
 `internal/pins`) scans each image by digest: a HIGH or CRITICAL with a fix available fails the release and gives the
 tag back (the pushed version + sha tags stay until the rerun overwrites them; the moving ones never move). An image
-may accept a finding by the id trivy reports (`accept:` entries, `id` + `why`, an entry without a why fails the
-parse): its scan ignores exactly those ids, the release prints each with its why, any other finding still fails.
-Remove the entry once the fix ships. Then
+may accept a finding by the id trivy reports (`accept:` entries: `id`, `CVE-…` or `GHSA-…`; `why`, one plain line,
+required; optional `path`, the file in the image as trivy names its target, e.g.
+`usr/local/libexec/docker/cli-plugins/docker-compose`, else anywhere in the image): its scan ignores exactly those,
+lists what it suppressed (a stale entry shows), and the release prints each with its why and keeps it in the release
+notes. Any other finding still fails. Remove the entry once the fix ships. Then
 cosign signs each digest keyless, with the workflow's OIDC token: the caller grants `id-token: write` along with
 `packages: write`. Verify: `cosign verify --certificate-identity-regexp 'https://github.com/<owner>/<repo>/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/<owner>/<repo>:<version>`.
 
