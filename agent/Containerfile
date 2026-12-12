@@ -1,0 +1,22 @@
+# The deploy agent (agent/README.md). Built from the repo root: `docker build -f agent/Containerfile .`
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
+ARG TARGETOS TARGETARCH
+ARG VERSION
+WORKDIR /src
+COPY agent/go.mod agent/go.sum agent/
+RUN cd agent && go mod download
+COPY agent/ agent/
+RUN cd agent && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+      -ldflags "-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/agent ./cmd/agent
+
+# The static docker CLI and compose plugin: the agent runs the CLI, its helper container (this same image) runs
+# compose. The plugin sits where the CLI finds it without $DOCKER_CONFIG.
+FROM docker:29.10.2-cli AS docker
+
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /out/agent /agent
+COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/agent"]

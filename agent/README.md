@@ -1,0 +1,122 @@
+# ship-agent
+
+The deploy agent of one docker host: it lists the host's compose services and runs `docker compose pull` + `up`
+for one of them on request. Image `ghcr.io/trick77/ship-agent`, built from this module (`agent/Containerfile`).
+It writes nothing on the host; a request never names an image, a path or an argument, only a project and a service.
+
+## API
+
+Every route wants `Authorization: Bearer <token>`.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /v1/inventory` | | `{version, host, targets: [...]}`: every compose service with `project`, `service`, `image`, `image_id`, `version` (label `org.opencontainers.image.version`), `state`, `deployable`, `reason`, `last_deploy` |
+| `POST /v1/deploys` | `{"project", "service", "expect_version"}` | 202 with the deploy (`id`, `state`, `before`, `after`, …) |
+| `GET /v1/deploys/{id}` | | the deploy, `log` holds the tail of compose's output |
+
+Status codes: 401 no or wrong token; 404 unknown route, service or deploy id; 409 a deploy of the same project is
+in progress; 422 the service is not deployable, `{"error": "not deployable", "reason": "<reason>"}`.
+
+States: `queued` → `pulling` → `starting` → `done`, or `failed` (with `error`). `expect_version` set: after the
+pull, the image's version label must match (a leading `v` ignored), else the run fails and the tag is pointed back
+at the image the service runs, so no later `up` picks up the rejected pull. Deploys are kept in memory only.
+
+`/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
+forwarding headers (`/agent -healthcheck` inside the container); anyone else gets 404.
+
+## Deployable
+
+A service is deployable when, checked in this order (`reason` otherwise):
+
+1. it is not the agent itself (`self`);
+2. it runs (`not_running`);
+3. it carries compose's labels and `ship.deploy=true` (`no_label`);
+4. its working dir is below `BACKEND_STACKS_DIR` (`outside_stacks`);
+5. its compose and env files are inside the working dir (`files_outside_stack`).
+
+Opt in per service:
+
+```yaml
+services:
+  app:
+    image: ghcr.io/you/app:latest
+    labels:
+      ship.deploy: "true"
+```
+
+## Environment
+
+| Variable | Default | |
+| --- | --- | --- |
+| `BACKEND_DEPLOY_TOKEN` | | the bearer token, at least 32 bytes; or |
+| `BACKEND_DEPLOY_TOKEN_FILE` | | a file holding it (one of the two, never both) |
+| `BACKEND_STACKS_DIR` | required | absolute host path below which deployable stacks live |
+| `BACKEND_ADDR` | `:8080` | listen address |
+| `BACKEND_DOCKER_SOCKET` | `/var/run/docker.sock` | host path of the docker socket, mounted into the helper |
+| `BACKEND_WAIT_TIMEOUT` | `2m` | `compose up --wait` timeout |
+| `BACKEND_HELPER_IMAGE` | the agent's own image | image the helper runs |
+| `LOG_LEVEL` | info | |
+
+## Helper container
+
+The agent runs as uid 65532 with only the docker socket. A stack's `.env` is often mode `600 root`: the agent cannot
+read it, and compose must. So each pull and each `up` runs in a short-lived helper container from the agent's own
+image: `docker compose` as root with only `DAC_READ_SEARCH` (read any file, write none), `--read-only`,
+`--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted read-only at its
+host path.
+
+The helper gets none of the agent's environment. Compose interpolates `${VAR}` from its own process env before
+`.env`, so a stack must take its variables from its files (`.env`, `env_file:`), not from a shell environment
+exported when it was first started.
+
+## Example compose
+
+```yaml
+# The agent's own stack: outside BACKEND_STACKS_DIR, or simply without the ship.deploy label.
+services:
+  agent:
+    image: ghcr.io/trick77/ship-agent:latest
+    restart: unless-stopped
+    user: "65532:65532"
+    # The docker socket's group: stat -c %g /var/run/docker.sock
+    group_add: ["${DOCKER_GID}"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BACKEND_STACKS_DIR: /srv/stacks
+      BACKEND_DEPLOY_TOKEN_FILE: /run/secrets/token
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./token:/run/secrets/token:ro
+    healthcheck:
+      test: ["CMD", "/agent", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [proxy]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.ship-agent.rule: Host(`deploy.example.com`)
+      traefik.http.routers.ship-agent.entrypoints: websecure
+      traefik.http.routers.ship-agent.tls: "true"
+      traefik.http.routers.ship-agent.middlewares: ship-agent-ratelimit
+      # The agent has no rate limiter of its own.
+      traefik.http.middlewares.ship-agent-ratelimit.ratelimit.average: "10"
+      traefik.http.middlewares.ship-agent-ratelimit.ratelimit.burst: "20"
+      traefik.http.services.ship-agent.loadbalancer.server.port: "8080"
+
+networks:
+  proxy:
+    external: true
+```
+
+`./token` readable by uid 65532 (`openssl rand -hex 32 > token && chmod 400 token && chown 65532 token`).
+`BACKEND_STACKS_DIR` is a host path: the agent never reads the stacks itself, it hands their paths to the helper.
+
+## Limits
+
+- No rollback: a failed `up` leaves what compose left; deploy the previous version again.
+- No self-update: the agent never deploys its own container.
+- Public images only: the helper has no registry credentials.
+- Compose files and `.env` are never written; a deploy only pulls and recreates.

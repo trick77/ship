@@ -3,6 +3,9 @@
 The gate, pre-push hook and release for the trick77 and ipverse Go repos, as one versioned tool instead of
 scripts copied into every repo.
 
+Also here: `kit/` (base plumbing for the apps: httpx, sqlitex, auth, …) and `agent/`, the deploy agent of a docker
+host, image `ghcr.io/trick77/ship-agent` ([agent/README.md](agent/README.md)).
+
 GitHub must never be first to find a failure. `ship check` runs everything CI checks, locally; the pre-push hook
 runs it before every push; CI runs the same command on Dependabot's pull requests, which have no hook. Own ones are
 skipped there, the hook had them, and an outside contributor's: nothing checks it before the merge.
