@@ -47,8 +47,11 @@ func (r runner) postgres() (env []string, stop func(), err error) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return nil, stop, fmt.Errorf("postgres %s needs docker on PATH (or %s pointing at a server)", v, TestDSN)
 	}
-	// Loopback only, a free port: never reachable from the network, never clashing with a local server.
-	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ship", img)
+	// Loopback only, a free port: never reachable from the network, never clashing with a local server. The data is
+	// thrown away with the container, so nothing is synced: under parallel tests on Docker for Mac every commit and
+	// CREATE DATABASE waited on fsync (noergler store: 17 s at -parallel 4 with it, 0.9 s without).
+	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ship", img,
+		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
 	if err != nil {
 		return nil, stop, err
 	}
