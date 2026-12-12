@@ -57,6 +57,18 @@ func TestParse_whenUIAndImages_thenTheirDefaults(t *testing.T) {
 	}
 }
 
+func TestParse_whenImageAccepts_thenListedInOrder(t *testing.T) {
+	c, err := Parse([]byte("images:\n  - {}\n  - suffix: -agent\n    accept:\n      - id: CVE-2026-1\n        why: not called\n" +
+		"      - id: GHSA-abcd-efgh-ijkl\n        why: no fix released\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Accept{{ID: "CVE-2026-1", Why: "not called"}, {ID: "GHSA-abcd-efgh-ijkl", Why: "no fix released"}}
+	if len(c.Images[0].Accept) != 0 || !slices.Equal(c.Images[1].Accept, want) {
+		t.Fatalf("accept: %+v", c.Images)
+	}
+}
+
 func TestParse_whenRaceOff_thenOff(t *testing.T) {
 	c, err := Parse([]byte("go:\n  race: false\n  exclude: []\n"))
 	if err != nil {
@@ -116,22 +128,29 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		"go:\n  dir: /backend\n",
 		"go:\n  dir: ../backend\n",
 		"go:\n  dir: backend/../..\n",
-		"go:\n  modules: [.]\n",                        // go.dir itself
-		"go:\n  dir: backend\n  modules: [backend/]\n", // go.dir itself
-		"go:\n  modules: [kit, ./kit]\n",               // twice
-		"go:\n  testflags: [-race=false]\n",            // ship sets it
-		"go:\n  testflags: [--coverprofile=x]\n",       // ship sets it
-		"go:\n  testflags: [-c]\n",                     // a binary, no tests run
-		"go:\n  testflags: [-args]\n",                  // the rest goes to the test binary
-		"go:\n  testflags: [./pkg]\n",                  // not a flag: a package, cuts the list
-		"go:\n  testflags: [-test.coverprofile=x]\n",   // test. alias of a flag ship sets
-		"go:\n  testflags: [-test.timeout=1m]\n",       // test. aliases are refused, even of an allowed one
-		"go:\n  testflags: [-list=.]\n",                // lists tests, runs none
-		"go:\n  testflags: [-run=X]\n",                 // narrows which tests run
-		"go:\n  testflags: [-tags=foo]\n",              // a tag go test alone gets: the repo gated half tagged
-		"go:\n  testflags: [\"--\"]\n",                 // ends the flags: the rest is no flag at all
-		"go:\n  testflags: [\"-\"]\n",                  // no name
-		"go:\n  testflags: [-timeout, 20m]\n",          // value not attached with =
+		"go:\n  modules: [.]\n",                                          // go.dir itself
+		"go:\n  dir: backend\n  modules: [backend/]\n",                   // go.dir itself
+		"go:\n  modules: [kit, ./kit]\n",                                 // twice
+		"go:\n  testflags: [-race=false]\n",                              // ship sets it
+		"go:\n  testflags: [--coverprofile=x]\n",                         // ship sets it
+		"go:\n  testflags: [-c]\n",                                       // a binary, no tests run
+		"go:\n  testflags: [-args]\n",                                    // the rest goes to the test binary
+		"go:\n  testflags: [./pkg]\n",                                    // not a flag: a package, cuts the list
+		"go:\n  testflags: [-test.coverprofile=x]\n",                     // test. alias of a flag ship sets
+		"go:\n  testflags: [-test.timeout=1m]\n",                         // test. aliases are refused, even of an allowed one
+		"go:\n  testflags: [-list=.]\n",                                  // lists tests, runs none
+		"go:\n  testflags: [-run=X]\n",                                   // narrows which tests run
+		"go:\n  testflags: [-tags=foo]\n",                                // a tag go test alone gets: the repo gated half tagged
+		"go:\n  testflags: [\"--\"]\n",                                   // ends the flags: the rest is no flag at all
+		"go:\n  testflags: [\"-\"]\n",                                    // no name
+		"go:\n  testflags: [-timeout, 20m]\n",                            // value not attached with =
+		"images:\n  - accept:\n      - id: CVE-1\n",                      // no why
+		"images:\n  - accept:\n      - id: CVE-1\n        why: \" \"\n",  // blank why
+		"images:\n  - accept:\n      - why: x\n",                         // no id
+		"images:\n  - accept:\n      - id: CVE 1\n        why: x\n",      // a second line in the ignore file
+		"images:\n  - accept:\n      - id: \"-CVE-1\"\n        why: x\n", // not a vulnerability id
+		"images:\n  - accept:\n      - id: CVE-1\n        why: x\n      - id: CVE-1\n        why: y\n", // twice
+		"images:\n  - accept:\n      - id: CVE-1\n        why: x\n        until: 2027\n",               // unknown key
 	} {
 		if _, err := Parse([]byte(in)); err == nil {
 			t.Errorf("%q: no error", in)

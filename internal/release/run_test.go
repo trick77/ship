@@ -274,8 +274,9 @@ func TestRun_whenLocalOnlyTag_thenIgnored(t *testing.T) {
 }
 
 // fakeTools puts docker, gh and cosign scripts first on PATH: each logs its arguments; docker buildx writes a digest
-// to its --metadata-file. A call whose "<tool> <args>" starts with failOn exits 1. It poses as a GitHub-hosted
-// runner: images build nowhere else.
+// to its --metadata-file; a trivy ignore file mounted in is copied next to the log (the release removes its own).
+// A call whose "<tool> <args>" starts with failOn exits 1. It poses as a GitHub-hosted runner: images build
+// nowhere else.
 func fakeTools(t *testing.T, failOn string) (log string) {
 	t.Helper()
 	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
@@ -285,6 +286,7 @@ func fakeTools(t *testing.T, failOn string) (log string) {
 		script := fmt.Sprintf("#!/bin/sh\necho %s \"$@\" >> %s\n", name, log) +
 			"prev=\nfor a in \"$@\"; do\n" +
 			"  if [ \"$prev\" = --metadata-file ]; then echo '{\"containerimage.digest\":\"sha256:feed\"}' > \"$a\"; fi\n" +
+			"  case \"$a\" in *:/ship/trivyignore:ro) f=${a%:/ship/trivyignore:ro}; cp \"$f\" " + bin + "/\"$(basename \"$f\")\" ;; esac\n" +
 			"  prev=$a\ndone\n"
 		if failOn != "" {
 			script += fmt.Sprintf("case \"%s $*\" in %q*) exit 1 ;; esac\n", name, failOn)
@@ -344,6 +346,82 @@ func TestRun_whenAllSucceeds_thenScannedSignedNoDelete(t *testing.T) {
 	sign2, rel := strings.Index(calls, "cosign sign --yes ghcr.io/o/r-x@sha256:feed"), strings.Index(calls, "gh release create")
 	if scan2 < 0 || sign1 < scan2 || sign2 < sign1 || rel < sign2 {
 		t.Fatalf("want scans < signatures < release:\n%s", calls)
+	}
+}
+
+const acceptYAML = "images:\n  - {}\n  - suffix: -agent\n    accept:\n      - id: CVE-2026-1\n        why: not called\n" +
+	"      - id: GHSA-abcd-efgh-ijkl\n        why: no fix released\n"
+
+// trivyLine is the printed or logged trivy call scanning ref.
+func trivyLine(t *testing.T, out, ref string) string {
+	t.Helper()
+	for l := range strings.Lines(out) {
+		if strings.Contains(l, "aquasecurity/trivy") && strings.HasSuffix(strings.TrimSpace(l), " "+ref) {
+			return strings.TrimSpace(l)
+		}
+	}
+	t.Fatalf("no trivy call for %s in:\n%s", ref, out)
+	return ""
+}
+
+func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
+	work := clone(t)
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	t.Setenv("RUNNER_ENVIRONMENT", "")
+	c, err := config.Parse([]byte(acceptYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := trivyLine(t, out, "ghcr.io/o/r-agent@<digest>")
+	if !regexp.MustCompile(` -v \S+/1\.trivyignore:/ship/trivyignore:ro ghcr\.io/aquasecurity/trivy:`).MatchString(agent) ||
+		!strings.HasSuffix(agent, " --ignore-unfixed --ignorefile /ship/trivyignore --platform linux/amd64 ghcr.io/o/r-agent@<digest>") {
+		t.Errorf("accepting image's scan: %s", agent)
+	}
+	plain := trivyLine(t, out, "ghcr.io/o/r@<digest>")
+	if want := "+ docker " + strings.Join(trivyArgs("ghcr.io/o/r@<digest>", "linux/amd64", ""), " "); plain != want ||
+		!strings.HasSuffix(plain, " ghcr.io/aquasecurity/trivy:"+pins.Trivy+" image --scanners vuln --no-progress --exit-code 1 "+
+			"--severity HIGH,CRITICAL --ignore-unfixed --platform linux/amd64 ghcr.io/o/r@<digest>") {
+		t.Errorf("other image's scan changed:\n got %s\nwant %s", plain, want)
+	}
+	for _, want := range []string{
+		"ship: ghcr.io/o/r-agent: scan accepts CVE-2026-1: not called\n",
+		"ship: ghcr.io/o/r-agent: scan accepts GHSA-abcd-efgh-ijkl: no fix released\n",
+	} {
+		if !strings.Contains(out, want) || strings.Index(out, want) > strings.Index(out, agent) {
+			t.Errorf("want %q before the agent's scan in:\n%s", want, out)
+		}
+	}
+}
+
+func TestRun_whenImageAccepts_thenIgnoreFileHoldsTheIDs(t *testing.T) {
+	work := clone(t)
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	log := fakeTools(t, "")
+	c, err := config.Parse([]byte(acceptYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) }); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	calls := string(b)
+	if plain := trivyLine(t, calls, "ghcr.io/o/r@sha256:feed"); strings.Contains(plain, "trivyignore") {
+		t.Errorf("image without accept got an ignore file: %s", plain)
+	}
+	if agent := trivyLine(t, calls, "ghcr.io/o/r-agent@sha256:feed"); !strings.Contains(agent, "--ignorefile /ship/trivyignore") {
+		t.Errorf("accepting image's scan: %s", agent)
+	}
+	got, err := os.ReadFile(filepath.Join(filepath.Dir(log), "1.trivyignore"))
+	if err != nil || string(got) != "CVE-2026-1\nGHSA-abcd-efgh-ijkl\n" {
+		t.Fatalf("ignore file: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(log), "0.trivyignore")); err == nil {
+		t.Error("ignore file written for the image without accept")
 	}
 }
 

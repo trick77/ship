@@ -59,16 +59,24 @@ func digestRef(name, metaFile string, dry bool) (string, error) {
 // scans one): HIGH and CRITICAL with a fix available fail.
 // The image comes from ghcr, which the runner is logged in to already (no anonymous Docker Hub pull limit). The
 // runner's docker login (ghcr, a private package) is mounted read-only: the container has none of its own.
-// A named volume keeps the vulnerability DB across the images of one release.
-func trivyArgs(ref, platform string) []string {
+// A named volume keeps the vulnerability DB across the images of one release. ignoreFile (host path, "" for none)
+// lists the ids the image's ship.yaml accept lets through.
+func trivyArgs(ref, platform, ignoreFile string) []string {
 	args := []string{"run", "--rm", "-v", "ship-trivy-cache:/root/.cache/trivy"}
 	if home, err := os.UserHomeDir(); err == nil {
 		if cfg := filepath.Join(home, ".docker", "config.json"); fileExists(cfg) {
 			args = append(args, "-v", cfg+":/root/.docker/config.json:ro")
 		}
 	}
-	return append(args, "ghcr.io/aquasecurity/trivy:"+pins.Trivy, "image", "--scanners", "vuln", "--no-progress", "--exit-code", "1",
-		"--severity", "HIGH,CRITICAL", "--ignore-unfixed", "--platform", platform, ref)
+	if ignoreFile != "" {
+		args = append(args, "-v", ignoreFile+":/ship/trivyignore:ro")
+	}
+	args = append(args, "ghcr.io/aquasecurity/trivy:"+pins.Trivy, "image", "--scanners", "vuln", "--no-progress", "--exit-code", "1",
+		"--severity", "HIGH,CRITICAL", "--ignore-unfixed")
+	if ignoreFile != "" {
+		args = append(args, "--ignorefile", "/ship/trivyignore")
+	}
+	return append(args, "--platform", platform, ref)
 }
 
 func fileExists(p string) bool {
