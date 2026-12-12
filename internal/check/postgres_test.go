@@ -49,7 +49,7 @@ func TestPostgres_whenStarted_thenDSNAndRemovedOnce(t *testing.T) {
 	stop()
 	stop()
 	calls := readLog(t, log)
-	if !strings.Contains(calls, "run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=ship postgres:17-alpine\n") ||
+	if !strings.Contains(calls, "run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=ship postgres:17-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off\n") ||
 		!strings.Contains(calls, "exec cid1 pg_isready -q -h 127.0.0.1 -U postgres\n") ||
 		strings.Count(calls, "rm -f cid1\n") != 1 {
 		t.Fatalf("calls:\n%s", calls)
@@ -76,7 +76,7 @@ func TestPostgres_whenCompose_thenServiceImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop()
-	if calls := readLog(t, log); !strings.Contains(calls, "POSTGRES_PASSWORD=ship timescale/timescaledb:2.29.1-pg17\n") {
+	if calls := readLog(t, log); !strings.Contains(calls, "POSTGRES_PASSWORD=ship timescale/timescaledb:2.29.1-pg17 -c fsync=off") {
 		t.Fatalf("calls:\n%s", calls)
 	}
 }
