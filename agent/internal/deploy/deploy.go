@@ -1,0 +1,403 @@
+// Package deploy updates one running compose service to the image its compose file names. Every compose call runs
+// in a short-lived helper container: the agent itself cannot read the stack directory.
+package deploy
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/ship/agent/internal/docker"
+	"github.com/trick77/ship/agent/internal/inventory"
+)
+
+// State is where a run stands.
+type State string
+
+// States of a run, in the order a successful run passes them.
+const (
+	Queued   State = "queued"
+	Pulling  State = "pulling"
+	Starting State = "starting"
+	Done     State = "done"
+	Failed   State = "failed"
+)
+
+func (s State) terminal() bool { return s == Done || s == Failed }
+
+// Snapshot is the image a service runs at one point of a run.
+type Snapshot struct {
+	ImageID string `json:"image_id,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+// Deploy is one run.
+type Deploy struct {
+	ID            string     `json:"id"`
+	Project       string     `json:"project"`
+	Service       string     `json:"service"`
+	ExpectVersion string     `json:"expect_version,omitempty"`
+	State         State      `json:"state"`
+	Error         string     `json:"error,omitempty"`
+	Before        Snapshot   `json:"before"`
+	After         Snapshot   `json:"after"`
+	Log           string     `json:"log,omitempty"` // tail of the helper output, at most 8 KiB
+	QueuedAt      time.Time  `json:"queued_at"`
+	EndedAt       *time.Time `json:"ended_at,omitempty"`
+}
+
+// Request asks for a run.
+type Request struct {
+	Project, Service, ExpectVersion string
+	By                              string // who asked, for the audit line only
+}
+
+// ErrUnknown is a request for a service the host does not run.
+var ErrUnknown = errors.New("deploy: no such service")
+
+// ErrBusy is a request for a project that has a run in progress.
+var ErrBusy = errors.New("deploy: a run for this project is in progress")
+
+// NotDeployableError is a request for a service the agent may not deploy.
+type NotDeployableError struct{ Reason string } // Reason is an inventory.Reason* value
+
+func (e *NotDeployableError) Error() string { return "deploy: service not deployable: " + e.Reason }
+
+// Finder looks up one compose service; inventory.Reader implements it.
+type Finder interface {
+	Find(ctx context.Context, project, service string) (inventory.Target, bool, error)
+}
+
+// Options configure a Runner.
+type Options struct {
+	Docker      docker.Runner
+	Inventory   Finder
+	HelperImage string        // image id or ref of the agent's own image
+	Socket      string        // host path of the docker socket, default /var/run/docker.sock
+	WaitTimeout time.Duration // for `up --wait`, default 2m
+	PullTimeout time.Duration // default 10m
+	Log         *slog.Logger  // nil → slog.Default()
+}
+
+const (
+	ringSize     = 50
+	logTail      = 8 << 10
+	versionLabel = "org.opencontainers.image.version"
+)
+
+// Runner runs deploys, one per compose project at a time, and keeps the last ones.
+type Runner struct {
+	o   Options
+	ctx context.Context
+	wg  sync.WaitGroup
+
+	mu   sync.Mutex
+	ring []*Deploy // oldest first
+}
+
+// New returns a Runner. ctx bounds every run; cancelling it stops running helpers.
+func New(ctx context.Context, o Options) *Runner {
+	if o.Socket == "" {
+		o.Socket = "/var/run/docker.sock"
+	}
+	if o.WaitTimeout <= 0 {
+		o.WaitTimeout = 2 * time.Minute
+	}
+	if o.PullTimeout <= 0 {
+		o.PullTimeout = 10 * time.Minute
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	return &Runner{o: o, ctx: ctx}
+}
+
+// Start validates req, registers a queued run and starts it in its own goroutine.
+func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
+	t, ok, err := r.o.Inventory.Find(ctx, req.Project, req.Service)
+	if err != nil {
+		return Deploy{}, fmt.Errorf("deploy: find %s/%s: %w", req.Project, req.Service, err)
+	}
+	if !ok {
+		return Deploy{}, ErrUnknown
+	}
+	if !t.Deployable {
+		return Deploy{}, &NotDeployableError{Reason: t.Reason}
+	}
+	id, err := newID()
+	if err != nil {
+		return Deploy{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.ring {
+		if d.Project == t.Project && !d.State.terminal() {
+			return Deploy{}, ErrBusy
+		}
+	}
+	d := &Deploy{
+		ID:            id,
+		Project:       t.Project,
+		Service:       t.Service,
+		ExpectVersion: req.ExpectVersion,
+		State:         Queued,
+		Before:        snapshot(t),
+		QueuedAt:      time.Now(),
+	}
+	r.add(d)
+	r.wg.Add(1)
+	go r.run(d, t, req)
+	return copyOf(d), nil
+}
+
+// Get returns the run with id, if the ring still holds it.
+func (r *Runner) Get(id string) (Deploy, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.ring {
+		if d.ID == id {
+			return copyOf(d), true
+		}
+	}
+	return Deploy{}, false
+}
+
+// Last returns the newest run for project/service still in the ring.
+func (r *Runner) Last(project, service string) (Deploy, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.ring) - 1; i >= 0; i-- {
+		if d := r.ring[i]; d.Project == project && d.Service == service {
+			return copyOf(d), true
+		}
+	}
+	return Deploy{}, false
+}
+
+// Wait returns when no run is in flight.
+func (r *Runner) Wait() { r.wg.Wait() }
+
+// add appends d, dropping the oldest finished run when the ring is full. Running ones stay even past ringSize.
+func (r *Runner) add(d *Deploy) {
+	if len(r.ring) >= ringSize {
+		for i, old := range r.ring {
+			if old.State.terminal() {
+				r.ring = append(r.ring[:i], r.ring[i+1:]...)
+				break
+			}
+		}
+	}
+	r.ring = append(r.ring, d)
+}
+
+func (r *Runner) set(d *Deploy, f func(*Deploy)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f(d)
+}
+
+func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
+	defer r.wg.Done()
+	var out tail
+	after, err := r.steps(d, t, req, &out)
+	now := time.Now()
+	var final Deploy
+	r.set(d, func(d *Deploy) {
+		d.EndedAt = &now
+		d.Log = out.String()
+		if err != nil {
+			d.State, d.Error = Failed, err.Error()
+		} else {
+			d.State, d.After = Done, after
+		}
+		final = copyOf(d)
+	})
+	r.o.Log.Info("deploy", "id", final.ID, "by", req.By, "project", final.Project, "service", final.Service,
+		"image", t.Image, "before", final.Before.ImageID, "after", final.After.ImageID, "version", final.After.Version,
+		"state", final.State, "error", final.Error)
+}
+
+func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (Snapshot, error) {
+	r.set(d, func(d *Deploy) { d.State = Pulling })
+	if err := r.helper(r.o.PullTimeout, t, out, "pull", t.Service); err != nil {
+		return Snapshot{}, fmt.Errorf("pull: %w", err)
+	}
+	got, err := r.pulledVersion(t.Image)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("inspect: %w", err)
+	}
+	if req.ExpectVersion != "" {
+		if got == "" || strings.TrimPrefix(got, "v") != strings.TrimPrefix(req.ExpectVersion, "v") {
+			msg := fmt.Sprintf("pulled version %q, expected %q", got, req.ExpectVersion)
+			if err := r.retag(t); err != nil {
+				msg += "; re-tag: " + err.Error()
+			}
+			return Snapshot{}, errors.New(msg)
+		}
+	}
+	r.set(d, func(d *Deploy) { d.State = Starting })
+	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
+	if err := r.helper(r.o.WaitTimeout+time.Minute, t, out,
+		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
+		return Snapshot{}, fmt.Errorf("up: %w", err)
+	}
+	now, ok, err := r.o.Inventory.Find(r.ctx, t.Project, t.Service)
+	switch {
+	case err != nil:
+		return Snapshot{}, fmt.Errorf("after: %w", err)
+	case !ok:
+		return Snapshot{}, errors.New("after: service gone")
+	}
+	return snapshot(now), nil
+}
+
+// pulledVersion reads the version label of the image ref now points at.
+func (r *Runner) pulledVersion(ref string) (string, error) {
+	b, err := r.o.Docker.Run(r.ctx, cliEnv(), "image", "inspect", ref)
+	if err != nil {
+		return "", short(r.ctx, err)
+	}
+	var imgs []struct {
+		ID     string `json:"Id"`
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	if err := json.Unmarshal(b, &imgs); err != nil {
+		return "", err
+	}
+	if len(imgs) == 0 {
+		return "", errors.New("no image")
+	}
+	return imgs[0].Config.Labels[versionLabel], nil
+}
+
+// retag points the ref back at the image the service runs, so a later `up` cannot pick up the rejected pull.
+func (r *Runner) retag(t inventory.Target) error {
+	if strings.Contains(t.Image, "@") || t.ImageID == "" {
+		return nil
+	}
+	_, err := r.o.Docker.Run(r.ctx, cliEnv(), "tag", t.ImageID, t.Image)
+	return short(r.ctx, err)
+}
+
+func (r *Runner) helper(timeout time.Duration, t inventory.Target, out *tail, compose ...string) error {
+	ctx, cancel := context.WithTimeout(r.ctx, timeout)
+	defer cancel()
+	stdout, err := r.o.Docker.Run(ctx, cliEnv(), helperArgs(r.o, t, compose...)...)
+	if e, ok := errors.AsType[*docker.ExitError](err); ok {
+		out.write(e.Stderr)
+	}
+	out.write(string(stdout))
+	return short(ctx, err)
+}
+
+// short turns a docker error into a one-line cause; the full output goes to the run's Log.
+func short(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if e, ok := errors.AsType[*docker.ExitError](err); ok {
+		s := strings.TrimSpace(e.Stderr)
+		if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		}
+		return fmt.Errorf("exit status %d: %s", e.Code, s)
+	}
+	return err
+}
+
+// helperArgs builds `docker run` for a helper that runs `docker compose <compose...>` on t's stack. Its env is set
+// here and nowhere else: compose interpolates ${VAR} from its process env ahead of .env.
+func helperArgs(o Options, t inventory.Target, compose ...string) []string {
+	args := []string{
+		"run", "--rm",
+		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
+		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
+		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
+		"-v", o.Socket + ":/var/run/docker.sock",
+		"-v", t.WorkingDir + ":" + t.WorkingDir + ":ro",
+		"--workdir", t.WorkingDir,
+		"--entrypoint", "/usr/local/bin/docker",
+		o.HelperImage,
+		"compose", "-p", t.Project, "--project-directory", t.WorkingDir,
+	}
+	for _, f := range t.ConfigFiles {
+		args = append(args, "-f", f)
+	}
+	for _, f := range t.EnvFiles {
+		args = append(args, "--env-file", f)
+	}
+	return append(args, compose...)
+}
+
+// cliEnv is the docker CLI's environment: enough to find its binary helpers, nothing of the agent's own config.
+func cliEnv() []string {
+	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+}
+
+func snapshot(t inventory.Target) Snapshot {
+	return Snapshot{ImageID: t.ImageID, Digest: t.Digest, Version: t.Version}
+}
+
+func copyOf(d *Deploy) Deploy {
+	c := *d
+	if d.EndedAt != nil {
+		e := *d.EndedAt
+		c.EndedAt = &e
+	}
+	return c
+}
+
+func newID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("deploy: id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// tail keeps the last logTail bytes of the helper output.
+type tail struct{ b []byte }
+
+func (t *tail) write(s string) {
+	if s == "" {
+		return
+	}
+	if len(t.b) > 0 && t.b[len(t.b)-1] != '\n' {
+		t.b = append(t.b, '\n')
+	}
+	t.b = append(t.b, s...)
+	if len(t.b) > 2*logTail {
+		t.b = append([]byte{}, t.b[len(t.b)-logTail-1:]...)
+	}
+}
+
+// String cuts at a line start where the tail holds one, so the log never opens mid-line.
+func (t *tail) String() string {
+	b := t.b
+	if len(b) <= logTail {
+		return string(b)
+	}
+	cut := len(b) - logTail
+	if b[cut-1] == '\n' {
+		return string(b[cut:])
+	}
+	b = b[cut:]
+	if i := strings.IndexByte(string(b), '\n'); i >= 0 && i < len(b)-1 {
+		b = b[i+1:]
+	}
+	return string(b)
+}
