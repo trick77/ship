@@ -511,15 +511,61 @@ func TestCancel(t *testing.T) {
 	}
 }
 
+func TestCancelRemovesHelper(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan struct{})
+	rmLive := make(chan bool, 1)
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["pull"] = func(ctx context.Context, _ []string) ([]byte, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, errors.New("signal: killed")
+	}
+	d.steps["rm"] = func(ctx context.Context, _ []string) ([]byte, error) {
+		rmLive <- ctx.Err() == nil
+		return nil, nil
+	}
+	r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
+	dep, err := r.Start(context.Background(), Request{Project: "p", Service: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recv(t, started)
+	cancel()
+	r.Wait()
+	name := "ship-deploy-" + dep.ID + "-pull"
+	if rm := d.called("rm"); !reflect.DeepEqual(rm, [][]string{{"rm", "-f", name}}) {
+		t.Fatalf("rm calls = %v", rm)
+	}
+	if !recv(t, rmLive) {
+		t.Fatal("rm ran with an ended context")
+	}
+	pull := d.called("pull")
+	if len(pull) != 1 || !slices.Equal(pull[0][:4], []string{"run", "--rm", "--name", name}) {
+		t.Fatalf("pull = %v", pull)
+	}
+}
+
+func TestNoRemoveOnSuccess(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app"})
+	if got.State != Done || len(d.called("rm")) != 0 {
+		t.Fatalf("got %+v, rm %v", got, d.called("rm"))
+	}
+	if up := d.called("up"); len(up) != 1 || up[0][3] != "ship-deploy-"+got.ID+"-up" {
+		t.Fatalf("up = %v", up)
+	}
+}
+
 func TestHelperArgs(t *testing.T) {
 	tg := inventory.Target{
 		Project: "web", WorkingDir: "/srv/stacks/web",
 		ConfigFiles: []string{"/srv/stacks/web/compose.yaml", "/srv/stacks/web/prod.yaml"},
 		EnvFiles:    []string{"/srv/stacks/web/.env"},
 	}
-	got := helperArgs(Options{Socket: "/run/docker.sock", HelperImage: "sha256:agent"}, tg, "pull", "app")
+	got := helperArgs(Options{Socket: "/run/docker.sock", HelperImage: "sha256:agent"}, tg, "ship-deploy-x-pull", "pull", "app")
 	want := []string{
-		"run", "--rm",
+		"run", "--rm", "--name", "ship-deploy-x-pull",
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
