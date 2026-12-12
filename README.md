@@ -87,6 +87,11 @@ The Go coverage report lives in the git dir (`.git/ship/`), never in the tree. W
 test runner's coverage output, `node_modules`, the tsbuildinfo, the embed dir but its `.gitkeep`) is `.gitignore`'s
 ship block, written by `ship init`.
 
+Every check run, passed or failed, leaves a record in the git dir: `.git/ship/runs/<start ns>.json` (per worktree;
+the newest 50 kept) with HEAD (and whether the work tree differed from it), each step reached and its outcome (`ship.yaml`'s steps by their own names), and the
+tests the run saw fail, read from go test's and vitest's output (`--- FAIL:`, a timeout's running tests, ` FAIL  file >
+test`). A tool that watches the gate takes them from there (Flow lists a project's flaky tests from them).
+
 ## Commands
 
 | | |
