@@ -97,6 +97,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      # The host's zone, from TIMEZONE in .env.
+      TZ: ${TIMEZONE:-UTC}
       BACKEND_STACKS_DIR: /srv/stacks
       BACKEND_DEPLOY_TOKEN_FILE: /run/secrets/token
     volumes:
@@ -139,12 +141,14 @@ networks:
 BACKEND_PUBLIC_FQDN=box.example.com
 DOCKER_GID=988
 PROXY_NETWORK=traefik
+TIMEZONE=Europe/Zurich
 ```
 
 `BACKEND_PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
 `DOCKER_GID`: the docker socket's group (`stat -c %g /var/run/docker.sock`).
 `PROXY_NETWORK`: Traefik's docker network, default `traefik`.
-Only compose reads these three, the agent never does; the token stays in the `token` file, not in `.env`, so it
+`TIMEZONE`: a TZ database name, the zone of the agent's log lines, default UTC.
+Only compose reads these four, the agent never does; the token stays in the `token` file, not in `.env`, so it
 does not show in `docker inspect`.
 
 `./token` readable by uid 65532.
