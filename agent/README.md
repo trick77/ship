@@ -33,7 +33,7 @@ digest), so no later `up` picks up the rejected pull. Stopping the agent fails a
 `up` already running is left to finish. Deploys are kept in memory only.
 
 `/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
-forwarding headers (`/agent -healthcheck` inside the container); anyone else gets 404.
+forwarding headers (`/agent -healthcheck` inside the container, the image's `HEALTHCHECK`); anyone else gets 404.
 
 ## Deployable
 

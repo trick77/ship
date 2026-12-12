@@ -19,4 +19,7 @@ COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 USER 65532:65532
 EXPOSE 8080
+# Same as the README's compose example, for a container started without one (docker run, an older compose file).
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=10s --start-interval=1s \
+  CMD ["/agent", "-healthcheck"]
 ENTRYPOINT ["/agent"]
