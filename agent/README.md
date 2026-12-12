@@ -113,6 +113,9 @@ services:
       traefik.http.routers.ship-agent.rule: Host(`deploy.example.com`)
       traefik.http.routers.ship-agent.entrypoints: websecure
       traefik.http.routers.ship-agent.tls: "true"
+      # A host name no certificate of Traefik's covers (no wildcard for it): name the ACME resolver that
+      # issues one, e.g. a TLS-challenge resolver. Leave it out on a covered name.
+      # traefik.http.routers.ship-agent.tls.certresolver: tlschallenge
       traefik.http.routers.ship-agent.middlewares: ship-agent-ratelimit
       # The agent has no rate limiter of its own.
       traefik.http.middlewares.ship-agent-ratelimit.ratelimit.average: "10"
