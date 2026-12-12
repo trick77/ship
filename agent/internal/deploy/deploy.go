@@ -228,7 +228,7 @@ func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 
 func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (Snapshot, error) {
 	r.set(d, func(d *Deploy) { d.State = Pulling })
-	if err := r.helper(r.o.PullTimeout, t, out, "pull", t.Service); err != nil {
+	if err := r.helper(r.o.PullTimeout, t, out, helperName(d, "pull"), "pull", t.Service); err != nil {
 		return Snapshot{}, fmt.Errorf("pull: %w", err)
 	}
 	got, err := r.pulledVersion(t.Image)
@@ -246,7 +246,7 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (S
 	}
 	r.set(d, func(d *Deploy) { d.State = Starting })
 	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
-	if err := r.helper(r.o.WaitTimeout+time.Minute, t, out,
+	if err := r.helper(r.o.WaitTimeout+time.Minute, t, out, helperName(d, "up"),
 		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
 		return Snapshot{}, fmt.Errorf("up: %w", err)
 	}
@@ -290,15 +290,26 @@ func (r *Runner) retag(t inventory.Target) error {
 	return short(r.ctx, err)
 }
 
-func (r *Runner) helper(timeout time.Duration, t inventory.Target, out *tail, compose ...string) error {
+func (r *Runner) helper(timeout time.Duration, t inventory.Target, out *tail, name string, compose ...string) error {
 	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
-	stdout, err := r.o.Docker.Run(ctx, cliEnv(), helperArgs(r.o, t, compose...)...)
+	stdout, err := r.o.Docker.Run(ctx, cliEnv(), helperArgs(r.o, t, name, compose...)...)
+	if ctx.Err() != nil {
+		// Killing the docker client leaves the helper running: --rm only fires when the container exits.
+		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		_, _ = r.o.Docker.Run(rmCtx, cliEnv(), "rm", "-f", name)
+		rmCancel()
+	}
 	if e, ok := errors.AsType[*docker.ExitError](err); ok {
 		out.write(e.Stderr)
 	}
 	out.write(string(stdout))
 	return short(ctx, err)
+}
+
+// helperName is unique per run and step, so a helper left behind by a cancel can be removed by name.
+func helperName(d *Deploy, step string) string {
+	return "ship-deploy-" + d.ID + "-" + step
 }
 
 // short turns a docker error into a one-line cause; the full output goes to the run's Log.
@@ -321,9 +332,9 @@ func short(ctx context.Context, err error) error {
 
 // helperArgs builds `docker run` for a helper that runs `docker compose <compose...>` on t's stack. Its env is set
 // here and nowhere else: compose interpolates ${VAR} from its process env ahead of .env.
-func helperArgs(o Options, t inventory.Target, compose ...string) []string {
+func helperArgs(o Options, t inventory.Target, name string, compose ...string) []string {
 	args := []string{
-		"run", "--rm",
+		"run", "--rm", "--name", name,
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
