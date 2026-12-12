@@ -99,7 +99,7 @@ services:
     environment:
       # The host's zone, from TIMEZONE in .env.
       TZ: ${TIMEZONE:-UTC}
-      BACKEND_STACKS_DIR: /srv/stacks
+      BACKEND_STACKS_DIR: ${BACKEND_STACKS_DIR:?set BACKEND_STACKS_DIR in .env}
       BACKEND_DEPLOY_TOKEN_FILE: /run/secrets/token
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -142,14 +142,17 @@ PUBLIC_FQDN=box.example.com
 DOCKER_GID=988
 PROXY_NETWORK=traefik
 TIMEZONE=Europe/Zurich
+BACKEND_STACKS_DIR=/srv/stacks
 ```
 
 `PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
 `DOCKER_GID`: the docker socket's group (`stat -c %g /var/run/docker.sock`).
 `PROXY_NETWORK`: Traefik's docker network, default `traefik`.
 `TIMEZONE`: a TZ database name, the zone of the agent's log lines, default UTC.
-Only compose reads these four, the agent never does; the token stays in the `token` file, not in `.env`, so it
-does not show in `docker inspect`.
+`BACKEND_STACKS_DIR`: the host directory your stacks live under, e.g. where their repos are checked out; no default,
+a service outside it is listed `outside_stacks`.
+Compose reads all five; the agent gets only `TIMEZONE` (as `TZ`) and `BACKEND_STACKS_DIR`, through `environment`. The token stays in the
+`token` file, not in `.env`, so it does not show in `docker inspect`.
 
 `./token` readable by uid 65532.
 First start and the check below, as root:
