@@ -114,7 +114,7 @@ services:
     networks: [proxy]
     labels:
       traefik.enable: "true"
-      traefik.http.routers.ship-agent.rule: Host(`${BACKEND_PUBLIC_FQDN:?set BACKEND_PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent/`)
+      traefik.http.routers.ship-agent.rule: Host(`${PUBLIC_FQDN:?set PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent/`)
       traefik.http.routers.ship-agent.priority: "1000"
       traefik.http.routers.ship-agent.entrypoints: websecure
       traefik.http.routers.ship-agent.tls: "true"
@@ -138,13 +138,13 @@ networks:
 `.env` next to it:
 
 ```dotenv
-BACKEND_PUBLIC_FQDN=box.example.com
+PUBLIC_FQDN=box.example.com
 DOCKER_GID=988
 PROXY_NETWORK=traefik
 TIMEZONE=Europe/Zurich
 ```
 
-`BACKEND_PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
+`PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
 `DOCKER_GID`: the docker socket's group (`stat -c %g /var/run/docker.sock`).
 `PROXY_NETWORK`: Traefik's docker network, default `traefik`.
 `TIMEZONE`: a TZ database name, the zone of the agent's log lines, default UTC.
@@ -161,7 +161,7 @@ First start and the check below, as root:
 The agent reads the token only at start: a new token needs the file replaced and
 `docker compose up -d --force-recreate`.
 
-Base URL for a client: `https://<BACKEND_PUBLIC_FQDN>/ship-agent`, without a trailing slash (the client appends
+Base URL for a client: `https://<PUBLIC_FQDN>/ship-agent`, without a trailing slash (the client appends
 `/v1/…`). Check:
 
 ```sh
