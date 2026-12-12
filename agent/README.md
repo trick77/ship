@@ -107,10 +107,13 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s
+      start_interval: 1s
     networks: [proxy]
     labels:
       traefik.enable: "true"
-      traefik.http.routers.ship-agent.rule: Host(`${BACKEND_PUBLIC_FQDN:?set BACKEND_PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent`)
+      traefik.http.routers.ship-agent.rule: Host(`${BACKEND_PUBLIC_FQDN:?set BACKEND_PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent/`)
+      traefik.http.routers.ship-agent.priority: "1000"
       traefik.http.routers.ship-agent.entrypoints: websecure
       traefik.http.routers.ship-agent.tls: "true"
       # A host name no certificate of Traefik's covers (no wildcard for it): name the ACME resolver that
@@ -144,21 +147,26 @@ PROXY_NETWORK=traefik
 Only compose reads these three, the agent never does; the token stays in the `token` file, not in `.env`, so it
 does not show in `docker inspect`.
 
-`./token` readable by uid 65532 (`openssl rand -hex 32 > token && chmod 400 token && chown 65532 token`).
-First start:
+`./token` readable by uid 65532.
+First start and the check below, as root:
 
 ```sh
-openssl rand -hex 32 > token && chmod 400 token && chown 65532 token && docker compose up -d
+[ -e token ] || { openssl rand -hex 32 > token && chmod 400 token && chown 65532 token; }; docker compose up -d --wait
 ```
 
-Base URL for a client: `https://<BACKEND_PUBLIC_FQDN>/ship-agent` (the client appends `/v1/…`). Check:
+The agent reads the token only at start: a new token needs the file replaced and
+`docker compose up -d --force-recreate`.
+
+Base URL for a client: `https://<BACKEND_PUBLIC_FQDN>/ship-agent`, without a trailing slash (the client appends
+`/v1/…`). Check:
 
 ```sh
 curl -s -H "Authorization: Bearer $(cat token)" https://box.example.com/ship-agent/v1/inventory
 ```
 
-If the host's name already routes to another service, Traefik prefers the longer rule: `/ship-agent/…` reaches the
-agent, the rest stays with that service. A host name of its own works too: drop `&& PathPrefix(...)` and the strip
+If the host's name already routes to another service, the explicit priority puts `/ship-agent/…` ahead of the
+host's other routers: it reaches the agent, the rest stays with that service. Traefik routes to the agent only
+once it is healthy; while the agent is unhealthy or stopped, that other service answers `/ship-agent/…`. A host name of its own works too: drop `&& PathPrefix(...)` and the strip
 middleware.
 
 `BACKEND_STACKS_DIR` is a host path: the agent never reads the stacks itself, it hands their paths to the helper.
