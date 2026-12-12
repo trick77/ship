@@ -3,7 +3,7 @@
 tag_prefix: v
 visibility: public
 go:
-  modules: [kit, kit/auth]
+  modules: [kit, kit/auth, agent]
 # ship is where the canon lives, not a consumer of it.
 allow:
   - rule: scaffold

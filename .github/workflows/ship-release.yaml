@@ -12,7 +12,7 @@ on:
       dir:
         description: The module, ship itself or a nested one.
         type: choice
-        options: [ship, kit, kit/auth]
+        options: [ship, kit, kit/auth, agent]
         default: ship
 
 jobs:
