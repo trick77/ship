@@ -166,6 +166,14 @@ type Image struct {
 	Containerfile string   `yaml:"containerfile"`
 	Context       string   `yaml:"context"`
 	Platforms     []string `yaml:"platforms"`
+	// Accept lists scan findings the release lets through for this image; a why is required.
+	Accept []Accept `yaml:"accept"`
+}
+
+// Accept is one scan finding the release scan of an image ignores.
+type Accept struct {
+	ID  string `yaml:"id"` // the id trivy reports: CVE-…, GHSA-…, GO-…
+	Why string `yaml:"why"`
 }
 
 // RaceOn reports whether go test runs with -race.
@@ -320,6 +328,22 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s: steps[%d] needs name and run", File, i)
 		}
 	}
+	for i, im := range c.Images {
+		seen := map[string]bool{}
+		for j, a := range im.Accept {
+			if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Why) == "" {
+				return fmt.Errorf("%s: images[%d].accept[%d] needs id and why", File, i, j)
+			}
+			// No whitespace: the id becomes a line of trivy's ignore file.
+			if !vulnID.MatchString(a.ID) {
+				return fmt.Errorf("%s: images[%d].accept[%d]: id %q is not a vulnerability id", File, i, j, a.ID)
+			}
+			if seen[a.ID] {
+				return fmt.Errorf("%s: images[%d].accept[%d]: id %q listed twice", File, i, j, a.ID)
+			}
+			seen[a.ID] = true
+		}
+	}
 	if c.Postgres != "" && !pgVersion.MatchString(c.Postgres) && !pgImage.MatchString(c.Postgres) &&
 		!pgCompose.MatchString(c.Postgres) {
 		return fmt.Errorf("%s: postgres: %q, want a version like \"17\", an image like "+
@@ -345,6 +369,7 @@ func (c *Config) validate() error {
 }
 
 var (
+	vulnID    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 	pgVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 	// pgImage is a tagged or digest-pinned image ref: an untagged one would be :latest, a moving target.
 	pgImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$`)

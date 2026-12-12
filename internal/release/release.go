@@ -292,10 +292,24 @@ func Run(root string, c *config.Config, o Options) error {
 	// or signature gives the number back; the pushed fixed tags stay until the rerun overwrites them, the moving
 	// ones never point there. trivy scans one platform of an index: every one built is scanned.
 	for i, ref := range refs {
+		ignoreFile := ""
+		if accept := c.Images[i].Accept; len(accept) > 0 {
+			ignoreFile = filepath.Join(meta, strconv.Itoa(i)+".trivyignore")
+			var ids strings.Builder
+			for _, a := range accept {
+				fmt.Printf("ship: %s: scan accepts %s: %s\n", names[i], a.ID, a.Why)
+				ids.WriteString(a.ID + "\n")
+			}
+			if !o.DryRun {
+				if err := os.WriteFile(ignoreFile, []byte(ids.String()), 0o644); err != nil { //nolint:gosec // trivy reads it
+					return unclaim(err)
+				}
+			}
+		}
 		for _, p := range platforms[i] {
-			if err := run(root, o.DryRun, "docker", trivyArgs(ref, p)...); err != nil {
-				return unclaim(fmt.Errorf("trivy %s %s (HIGH/CRITICAL with a fix: bump the base image or dependency): %w",
-					ref, p, err))
+			if err := run(root, o.DryRun, "docker", trivyArgs(ref, p, ignoreFile)...); err != nil {
+				return unclaim(fmt.Errorf("trivy %s %s (HIGH/CRITICAL with a fix: bump the base image or dependency, "+
+					"or accept it in ship.yaml with a why): %w", ref, p, err))
 			}
 		}
 	}
