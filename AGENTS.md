@@ -9,8 +9,8 @@ deliberately.
 - Release: automatic, CI on every master push (`release auto`: patch; docs/tests-only → none). Breaking
   `ship.yaml` or behavior change = minor: `Release: minor` + `Release-note: …` lines in the commit message, same
   PR (minor without note fails the run). Fallback by hand: `go run . release <bump>` or the Ship release workflow.
-- Nested modules `kit/`, `kit/auth/`: own tags `kit/vX.Y.Z`, `kit/auth/vX.Y.Z`, CI `release auto -dir <m>` per
-  module, only that module's commits (and their `Release:` lines) count; first auto run cuts v0.1.0. Module list =
+- Nested modules `kit/`, `kit/auth/`, `agent/`: own tags `<m>/vX.Y.Z`, CI `release auto -dir <m>` per module,
+  only that module's commits (and their `Release:` lines) count; first auto run cuts v0.1.0. Module list =
   ship.yaml `go.modules` (Parse cleans entries, `./kit/auth/` is `kit/auth`): CI's release matrix and
   ship-release's dispatch options are literals, a test keeps both equal to the cleaned list.
   kit is base plumbing only (httpx, sqlitex, auth, run, …); libraries shared by apps go to trick77/toolkit.

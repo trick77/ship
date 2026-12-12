@@ -1,0 +1,37 @@
+[
+  {
+    "Id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "RepoTags": ["ghcr.io/o/shop:latest"],
+    "RepoDigests": [
+      "ghcr.io/o/shop-mirror@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "ghcr.io/o/shop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "Created": "2026-11-30T20:00:00Z",
+    "Architecture": "amd64",
+    "Os": "linux",
+    "Config": {
+      "User": "65532:65532",
+      "Entrypoint": ["/app/shop"],
+      "Labels": {
+        "org.opencontainers.image.revision": "0123456789abcdef0123456789abcdef01234567",
+        "org.opencontainers.image.source": "https://github.com/o/shop",
+        "org.opencontainers.image.version": "1.4.2"
+      }
+    }
+  },
+  {
+    "Id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "RepoTags": ["registry.local:5000/team/db:16"],
+    "RepoDigests": [
+      "registry.local:5000/team/other@sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      "registry.local:5000/team/db@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "Created": "2026-11-29T08:00:00Z",
+    "Architecture": "amd64",
+    "Os": "linux",
+    "Config": {
+      "Entrypoint": ["docker-entrypoint.sh"],
+      "Labels": null
+    }
+  }
+]

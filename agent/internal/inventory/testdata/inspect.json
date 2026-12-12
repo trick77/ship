@@ -1,0 +1,191 @@
+[
+  {
+    "Id": "b2c4e6f8a0b2c4e6f8a0b2c4e6f8a0b2c4e6f8a0b2c4e6f8a0b2c4e6f8a0b2c4",
+    "Created": "2026-12-01T09:00:00.000000000Z",
+    "Path": "/app/shop",
+    "Args": [],
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 4242,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-12-01T09:00:02.123456789Z",
+      "FinishedAt": "0001-01-01T00:00:00Z",
+      "Health": {
+        "Status": "healthy",
+        "FailingStreak": 0,
+        "Log": []
+      }
+    },
+    "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "Name": "/shop-web-2",
+    "RestartCount": 0,
+    "Config": {
+      "Hostname": "b2c4e6f8a0b2",
+      "Domainname": "",
+      "User": "65532:65532",
+      "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+      "Cmd": null,
+      "Image": "ghcr.io/o/shop:latest",
+      "WorkingDir": "/",
+      "Entrypoint": ["/app/shop"],
+      "Labels": {
+        "com.docker.compose.config-hash": "9f2c",
+        "com.docker.compose.container-number": "2",
+        "com.docker.compose.depends_on": "",
+        "com.docker.compose.image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "com.docker.compose.oneoff": "False",
+        "com.docker.compose.project": "shop",
+        "com.docker.compose.project.config_files": "/srv/stacks/shop/compose.yaml",
+        "com.docker.compose.project.environment_file": "/srv/stacks/shop/.env",
+        "com.docker.compose.project.working_dir": "/srv/stacks/shop",
+        "com.docker.compose.service": "web",
+        "com.docker.compose.version": "2.40.0",
+        "ship.deploy": "true"
+      }
+    }
+  },
+  {
+    "Id": "a1b3c5d7e9f1a1b3c5d7e9f1a1b3c5d7e9f1a1b3c5d7e9f1a1b3c5d7e9f1a1b3",
+    "Created": "2026-12-01T09:00:00.000000000Z",
+    "Path": "/app/shop",
+    "Args": [],
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 4241,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-12-01T09:00:01.5Z",
+      "FinishedAt": "0001-01-01T00:00:00Z",
+      "Health": {
+        "Status": "healthy",
+        "FailingStreak": 0,
+        "Log": []
+      }
+    },
+    "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "Name": "/shop-web-1",
+    "RestartCount": 0,
+    "Config": {
+      "Hostname": "a1b3c5d7e9f1",
+      "Domainname": "",
+      "User": "65532:65532",
+      "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+      "Cmd": null,
+      "Image": "ghcr.io/o/shop:latest",
+      "WorkingDir": "/",
+      "Entrypoint": ["/app/shop"],
+      "Labels": {
+        "com.docker.compose.config-hash": "9f2c",
+        "com.docker.compose.container-number": "1",
+        "com.docker.compose.depends_on": "",
+        "com.docker.compose.image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "com.docker.compose.oneoff": "False",
+        "com.docker.compose.project": "shop",
+        "com.docker.compose.project.config_files": "/srv/stacks/shop/compose.yaml",
+        "com.docker.compose.project.environment_file": "/srv/stacks/shop/.env",
+        "com.docker.compose.project.working_dir": "/srv/stacks/shop",
+        "com.docker.compose.service": "web",
+        "com.docker.compose.version": "2.40.0",
+        "ship.deploy": "true"
+      }
+    }
+  },
+  {
+    "Id": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "Created": "2026-12-02T10:00:00.000000000Z",
+    "Path": "docker-entrypoint.sh",
+    "Args": ["postgres"],
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 5151,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-12-02T10:00:03Z",
+      "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "Name": "/data-db-1",
+    "RestartCount": 0,
+    "Config": {
+      "Hostname": "c3c3c3c3c3c3",
+      "Domainname": "",
+      "User": "",
+      "Env": ["PGDATA=/var/lib/postgresql/data"],
+      "Cmd": ["postgres"],
+      "Image": "registry.local:5000/team/db:16",
+      "WorkingDir": "",
+      "Entrypoint": ["docker-entrypoint.sh"],
+      "Labels": {
+        "com.docker.compose.config-hash": "77aa",
+        "com.docker.compose.container-number": "1",
+        "com.docker.compose.depends_on": "",
+        "com.docker.compose.image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "com.docker.compose.oneoff": "False",
+        "com.docker.compose.project": "data",
+        "com.docker.compose.project.config_files": "/srv/stacks/data/compose.yaml,/srv/stacks/data/compose.override.yaml",
+        "com.docker.compose.project.working_dir": "/srv/stacks/data",
+        "com.docker.compose.service": "db",
+        "com.docker.compose.version": "2.40.0",
+        "ship.deploy": "true"
+      }
+    }
+  },
+  {
+    "Id": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+    "Created": "2026-12-03T11:00:00.000000000Z",
+    "Path": "/app/shop",
+    "Args": ["migrate"],
+    "State": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-12-03T11:00:01Z",
+      "FinishedAt": "2026-12-03T11:00:04Z"
+    },
+    "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "Name": "/shop-web-run-0f3a9c",
+    "RestartCount": 0,
+    "Config": {
+      "Hostname": "d4d4d4d4d4d4",
+      "Domainname": "",
+      "User": "65532:65532",
+      "Env": [],
+      "Cmd": ["migrate"],
+      "Image": "ghcr.io/o/shop:latest",
+      "WorkingDir": "/",
+      "Entrypoint": ["/app/shop"],
+      "Labels": {
+        "com.docker.compose.container-number": "1",
+        "com.docker.compose.oneoff": "True",
+        "com.docker.compose.project": "shop",
+        "com.docker.compose.project.config_files": "/srv/stacks/shop/compose.yaml",
+        "com.docker.compose.project.working_dir": "/srv/stacks/shop",
+        "com.docker.compose.service": "migrate",
+        "com.docker.compose.version": "2.40.0",
+        "ship.deploy": "true"
+      }
+    }
+  }
+]
