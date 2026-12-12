@@ -92,7 +92,7 @@ services:
     restart: unless-stopped
     user: "65532:65532"
     # The docker socket's group: stat -c %g /var/run/docker.sock
-    group_add: ["${DOCKER_GID}"]
+    group_add: ["${DOCKER_GID:?set DOCKER_GID in .env}"]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -110,13 +110,15 @@ services:
     networks: [proxy]
     labels:
       traefik.enable: "true"
-      traefik.http.routers.ship-agent.rule: Host(`deploy.example.com`)
+      traefik.http.routers.ship-agent.rule: Host(`${BACKEND_PUBLIC_FQDN:?set BACKEND_PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent`)
       traefik.http.routers.ship-agent.entrypoints: websecure
       traefik.http.routers.ship-agent.tls: "true"
       # A host name no certificate of Traefik's covers (no wildcard for it): name the ACME resolver that
       # issues one, e.g. a TLS-challenge resolver. Leave it out on a covered name.
       # traefik.http.routers.ship-agent.tls.certresolver: tlschallenge
-      traefik.http.routers.ship-agent.middlewares: ship-agent-ratelimit
+      traefik.http.routers.ship-agent.middlewares: ship-agent-strip,ship-agent-ratelimit
+      # The agent serves /v1/…; Traefik strips the prefix.
+      traefik.http.middlewares.ship-agent-strip.stripprefix.prefixes: /ship-agent
       # The agent has no rate limiter of its own.
       traefik.http.middlewares.ship-agent-ratelimit.ratelimit.average: "10"
       traefik.http.middlewares.ship-agent-ratelimit.ratelimit.burst: "20"
@@ -124,10 +126,41 @@ services:
 
 networks:
   proxy:
+    name: ${PROXY_NETWORK:-traefik}
     external: true
 ```
 
+`.env` next to it:
+
+```dotenv
+BACKEND_PUBLIC_FQDN=box.example.com
+DOCKER_GID=988
+PROXY_NETWORK=traefik
+```
+
+`BACKEND_PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
+`DOCKER_GID`: the docker socket's group (`stat -c %g /var/run/docker.sock`).
+`PROXY_NETWORK`: Traefik's docker network, default `traefik`.
+Only compose reads these three, the agent never does; the token stays in the `token` file, not in `.env`, so it
+does not show in `docker inspect`.
+
 `./token` readable by uid 65532 (`openssl rand -hex 32 > token && chmod 400 token && chown 65532 token`).
+First start:
+
+```sh
+openssl rand -hex 32 > token && chmod 400 token && chown 65532 token && docker compose up -d
+```
+
+Base URL for a client: `https://<BACKEND_PUBLIC_FQDN>/ship-agent` (the client appends `/v1/…`). Check:
+
+```sh
+curl -s -H "Authorization: Bearer $(cat token)" https://box.example.com/ship-agent/v1/inventory
+```
+
+If the host's name already routes to another service, Traefik prefers the longer rule: `/ship-agent/…` reaches the
+agent, the rest stays with that service. A host name of its own works too: drop `&& PathPrefix(...)` and the strip
+middleware.
+
 `BACKEND_STACKS_DIR` is a host path: the agent never reads the stacks itself, it hands their paths to the helper.
 
 ## Limits
