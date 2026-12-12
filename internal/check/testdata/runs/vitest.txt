@@ -1,0 +1,58 @@
+
+ RUN  v4.1.12 /tmp/vt
+
+ ❯ b.test.ts (0 test)
+ ❯ a.test.ts (3 tests | 2 failed) 9ms
+       × fails here 7ms
+   × top fails 1ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  b.test.ts [ b.test.ts ]
+Error: Cannot find module './missing' imported from /tmp/vt/b.test.ts
+ ❯ b.test.ts:1:1
+      1| import { nope } from "./missing";
+       | ^
+      2| it("x", () => nope());
+      3|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  a.test.ts > outer > inner > fails here
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ a.test.ts:2:88
+      1| import { describe, it, expect } from "vitest";
+      2| describe("outer", () => { describe("inner", () => { it("fails here", (…
+       |                                                                                        ^
+      3| it("top fails", () => { throw new Error("x"); });
+      4|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  a.test.ts > top fails
+Error: x
+ ❯ a.test.ts:3:31
+      1| import { describe, it, expect } from "vitest";
+      2| describe("outer", () => { describe("inner", () => { it("fails here", (…
+      3| it("top fails", () => { throw new Error("x"); });
+       |                               ^
+      4|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 1 passed (3)
+   Start at  13:08:28
+   Duration  215ms (transform 30ms, setup 0ms, import 37ms, tests 9ms, environment 0ms)
+

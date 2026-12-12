@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -43,7 +44,7 @@ const repoSteps = "repo steps"
 // pre-push hook's, refs/heads/<name>), none by hand.
 func Run(root string, c *config.Config, pushing ...string) error {
 	start := time.Now()
-	r := runner{root: root, c: c, pushing: pushing}
+	r := runner{root: root, c: c, pushing: pushing, fails: &failures{}}
 	// The postgres container lives from its step to the end of go test, and never past check, failed or not.
 	var pgEnv []string
 	stopPG := func() {}
@@ -98,15 +99,39 @@ func Run(root string, c *config.Config, pushing ...string) error {
 		{"ui test", r.uiTest},
 		{"coverage", func() error { return r.gates() }},
 	}
+	rec := Record{Started: start, Result: "fail"}
+	rec.Head, _ = gitx.Git(root, "rev-parse", "HEAD")
+	// Before any step: the UI build and the tests write files of their own. No optional locks: a git command another
+	// process runs in this worktree meanwhile must not find index.lock taken.
+	status, err := gitx.Git(root, "--no-optional-locks", "status", "--porcelain")
+	rec.Dirty = err != nil || status != ""
+	if c.HasGo(root) {
+		for _, m := range r.modules() {
+			if p, err := modulePath(filepath.Join(root, m, "go.mod")); err == nil {
+				r.fails.modules = append(r.fails.modules, p)
+			}
+		}
+	}
+	defer func() {
+		rec.Ended, rec.Failed = time.Now(), r.fails.all()
+		writeRecord(root, rec)
+	}()
 	for _, s := range steps {
 		if r.docs && s.name != repoSteps {
+			rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "skipped"})
 			continue
 		}
 		fmt.Printf("== %s ==\n", s.name)
-		if err := s.fn(); err != nil {
+		r.fails.setStep(s.name)
+		err := s.fn()
+		rec.Steps = append(rec.Steps, r.fails.takeSubs()...)
+		if err != nil {
+			rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "fail"})
 			return fmt.Errorf("%s: %w", s.name, err)
 		}
+		rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "pass"})
 	}
+	rec.Result = "pass"
 	fmt.Printf("ship: check passed in %s\n", time.Since(start).Round(time.Second))
 	return nil
 }
@@ -135,6 +160,8 @@ type runner struct {
 	noBase bool
 	// docs: the branch changes docs alone, set by the docs only step; only the repo steps run after it.
 	docs bool
+	// fails reads the failed tests from the commands' output for the run's Record; nil outside Run.
+	fails *failures
 }
 
 // fetch fetches origin/<base> and reports whether there is no base yet: the fetch failed, origin answers ls-remote,
@@ -273,17 +300,50 @@ func (r runner) goDir() string { return filepath.Join(r.root, r.c.Go.Dir) }
 func (r runner) sh(dir, command string) error {
 	cmd := exec.Command("sh", "-c", command) //nolint:gosec // runs the repo's own ship.yaml commands, by design
 	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, nil
+	cmd.Stdin = nil
 	cmd.Env = gitx.CleanEnv()
-	return cmd.Run()
+	return r.stream(cmd)
 }
 
 func (r runner) run(dir string, env []string, name string, args ...string) error {
 	cmd := exec.Command(name, args...) //nolint:gosec // go and git with ship's own arguments
 	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = gitx.CleanEnv(env...)
-	return cmd.Run()
+	return r.stream(cmd)
+}
+
+// pipeGrace is how long a command's output pipes stay open after it exited: a process it left running in the
+// background (a mock server a step started) holds them, and the gate must not wait for it.
+const pipeGrace = 2 * time.Second
+
+// stream runs cmd with its output on ship's, read for failed tests on the way (Run's record). Through a pipe the
+// command no longer sees a terminal: on one, FORCE_COLOR keeps vitest's and npm's colors (the reader drops them).
+// stdout and stderr are copied apart, so lines of the two may come in another order than the command wrote them.
+func (r runner) stream(cmd *exec.Cmd) error {
+	if r.fails == nil {
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd.Run()
+	}
+	if terminal(os.Stdout) && !slices.ContainsFunc(cmd.Env, func(v string) bool {
+		return strings.HasPrefix(v, "FORCE_COLOR=") || strings.HasPrefix(v, "NO_COLOR=")
+	}) {
+		cmd.Env = append(cmd.Env, "FORCE_COLOR=1")
+	}
+	out, errw := &lineWriter{fn: r.fails.line}, &lineWriter{fn: r.fails.line}
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, out), io.MultiWriter(os.Stderr, errw)
+	cmd.WaitDelay = pipeGrace
+	err := cmd.Run()
+	out.flush()
+	errw.flush()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil // the command itself exited 0; a leftover still held the pipes
+	}
+	return err
+}
+
+func terminal(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 // goIn runs go in the module at dir (repo-relative).
@@ -637,7 +697,14 @@ func (r runner) extra() error {
 	}
 	for _, s := range r.c.Steps {
 		fmt.Printf("-- %s --\n", s.Name)
-		if err := r.sh(filepath.Join(r.root, s.Dir), s.Run); err != nil {
+		if r.fails != nil {
+			r.fails.setStep(s.Name)
+		}
+		err := r.sh(filepath.Join(r.root, s.Dir), s.Run)
+		if r.fails != nil {
+			r.fails.sub(s.Name, err)
+		}
+		if err != nil {
 			return fmt.Errorf("%s: %w", s.Name, err)
 		}
 	}
