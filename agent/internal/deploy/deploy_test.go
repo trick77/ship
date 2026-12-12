@@ -464,6 +464,156 @@ func TestBusy(t *testing.T) {
 	}
 }
 
+// blockedPull makes the one expected pull wait for release; started closes when it began.
+func blockedPull(d *fakeDocker, started, release chan struct{}) {
+	d.steps["pull"] = do(func(_ context.Context, _ []string) error {
+		close(started)
+		<-release
+		return nil
+	})
+}
+
+func TestRequestIDWhileRunning(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	d := &fakeDocker{steps: happySteps()}
+	blockedPull(d, started, release)
+	r := newRunner(t, d, newFinder(), nil)
+	req := Request{Project: "p", Service: "app", RequestID: "req-1"}
+	first, err := r.Start(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RequestID != "req-1" || first.Replayed {
+		t.Fatalf("first = %+v", first)
+	}
+	waittest.Done(t, "pull", started)
+	again, err := r.Start(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != first.ID || !again.Replayed || again.State != Pulling {
+		t.Fatalf("again = %+v", again)
+	}
+	close(release)
+	r.Wait()
+	if n := len(d.called("pull")); n != 1 {
+		t.Fatalf("pull calls = %d", n)
+	}
+	if got, _ := r.Get(first.ID); got.Replayed {
+		t.Fatal("stored run marked replayed")
+	}
+}
+
+func TestRequestIDAfterEnd(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	f := newFinder()
+	r := newRunner(t, d, f, nil)
+	req := Request{Project: "p", Service: "app", RequestID: "req-1"}
+	first := run(t, r, req)
+	again, err := r.Start(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Wait()
+	if again.ID != first.ID || again.State != Done || !again.Replayed {
+		t.Fatalf("again = %+v", again)
+	}
+	if n := len(d.called("config")); n != 1 {
+		t.Fatalf("config calls = %d", n)
+	}
+	f.mu.Lock()
+	finds := f.seen["p"]
+	f.mu.Unlock()
+	if finds != 2 { // the run's before and after, none for the repeat
+		t.Fatalf("finds = %d", finds)
+	}
+	if n := len(r.ring); n != 1 {
+		t.Fatalf("ring holds %d", n)
+	}
+}
+
+func TestRequestIDOtherTarget(t *testing.T) {
+	r := newRunner(t, &fakeDocker{steps: happySteps()}, newFinder(), nil)
+	run(t, r, Request{Project: "p", Service: "app", RequestID: "req-1"})
+	for _, req := range []Request{
+		{Project: "q", Service: "app", RequestID: "req-1"},
+		{Project: "p", Service: "web", RequestID: "req-1"},
+	} {
+		if _, err := r.Start(context.Background(), req); !errors.Is(err, ErrRequestReused) {
+			t.Fatalf("%+v: %v", req, err)
+		}
+	}
+	if n := len(r.ring); n != 1 {
+		t.Fatalf("ring holds %d", n)
+	}
+}
+
+func TestNoRequestIDStaysBusy(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	d := &fakeDocker{steps: happySteps()}
+	blockedPull(d, started, release)
+	r := newRunner(t, d, newFinder(), nil)
+	if _, err := r.Start(context.Background(), Request{Project: "p", Service: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Done(t, "pull", started)
+	if _, err := r.Start(context.Background(), Request{Project: "p", Service: "app"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second start: %v", err)
+	}
+	close(release)
+	r.Wait()
+}
+
+// gateFinder holds every Find until release closes, after announcing itself on arrived.
+type gateFinder struct {
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (g gateFinder) Find(_ context.Context, p, _ string) (inventory.Target, bool, error) {
+	g.arrived <- struct{}{}
+	<-g.release
+	return target(p), true, nil
+}
+
+func TestRequestIDConcurrent(t *testing.T) {
+	g := gateFinder{arrived: make(chan struct{}, 2), release: make(chan struct{})}
+	d := &fakeDocker{steps: happySteps()}
+	r := newRunner(t, d, g, nil)
+	req := Request{Project: "p", Service: "app", RequestID: "req-1"}
+	type result struct {
+		d   Deploy
+		err error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			dep, err := r.Start(context.Background(), req)
+			results <- result{dep, err}
+		}()
+	}
+	// Both past the first check, both inside Find: only the second check under the registering lock can join them.
+	waittest.Recv(t, "first Find", g.arrived)
+	waittest.Recv(t, "second Find", g.arrived)
+	close(g.release)
+	a := waittest.Recv(t, "first start", results)
+	b := waittest.Recv(t, "second start", results)
+	// The run's own after-Find passes the gate too: release stays closed.
+	r.Wait()
+	if a.err != nil || b.err != nil {
+		t.Fatalf("errors = %v, %v", a.err, b.err)
+	}
+	if a.d.ID != b.d.ID || a.d.Replayed == b.d.Replayed {
+		t.Fatalf("starts = %+v, %+v", a.d, b.d)
+	}
+	if n := len(r.ring); n != 1 {
+		t.Fatalf("ring holds %d", n)
+	}
+	if n := len(d.called("pull")); n != 1 {
+		t.Fatalf("pull calls = %d", n)
+	}
+}
+
 func TestStartRejects(t *testing.T) {
 	r := newRunner(t, &fakeDocker{}, newFinder(), nil)
 	if _, err := r.Start(context.Background(), Request{Project: "p", Service: "nope"}); !errors.Is(err, ErrUnknown) {

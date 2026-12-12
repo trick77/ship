@@ -43,6 +43,7 @@ type Snapshot struct {
 // Deploy is one run.
 type Deploy struct {
 	ID            string     `json:"id"`
+	RequestID     string     `json:"request_id,omitempty"`
 	Project       string     `json:"project"`
 	Service       string     `json:"service"`
 	ExpectVersion string     `json:"expect_version,omitempty"`
@@ -53,12 +54,16 @@ type Deploy struct {
 	Log           string     `json:"log,omitempty"` // tail of the helper output, at most 8 KiB
 	QueuedAt      time.Time  `json:"queued_at"`
 	EndedAt       *time.Time `json:"ended_at,omitempty"`
+	// Replayed marks a Start answered with the run an earlier request with the same RequestID started.
+	Replayed bool `json:"-"`
 }
 
 // Request asks for a run.
 type Request struct {
 	Project, Service, ExpectVersion string
-	By                              string // who asked, for the audit line only
+	// RequestID, when set, makes Start idempotent: a repeat while the ring holds the run gets that run back.
+	RequestID string
+	By        string // who asked, for the audit line only
 }
 
 // ErrUnknown is a request for a service the host does not run.
@@ -66,6 +71,9 @@ var ErrUnknown = errors.New("deploy: no such service")
 
 // ErrBusy is a request for a project that has a run in progress.
 var ErrBusy = errors.New("deploy: a run for this project is in progress")
+
+// ErrRequestReused is a request whose RequestID names a run of another project or service.
+var ErrRequestReused = errors.New("deploy: request id was used for another target")
 
 // NotDeployableError is a request for a service the agent may not deploy.
 type NotDeployableError struct{ Reason string } // Reason is an inventory.Reason* value
@@ -123,8 +131,15 @@ func New(ctx context.Context, o Options) *Runner {
 	return &Runner{o: o, ctx: ctx}
 }
 
-// Start validates req, registers a queued run and starts it in its own goroutine.
+// Start validates req, registers a queued run and starts it in its own goroutine. A req whose RequestID names a run
+// still in the ring gets that run back, Replayed set, and starts nothing.
 func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
+	r.mu.Lock()
+	prev, ok, err := r.replay(req)
+	r.mu.Unlock()
+	if ok || err != nil {
+		return prev, err
+	}
 	t, ok, err := r.o.Inventory.Find(ctx, req.Project, req.Service)
 	if err != nil {
 		return Deploy{}, fmt.Errorf("deploy: find %s/%s: %w", req.Project, req.Service, err)
@@ -141,6 +156,10 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Again under the lock that registers: a twin request may have registered while Find ran.
+	if prev, ok, err := r.replay(req); ok || err != nil {
+		return prev, err
+	}
 	for _, d := range r.ring {
 		if d.Project == t.Project && !d.State.terminal() {
 			return Deploy{}, ErrBusy
@@ -148,6 +167,7 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	}
 	d := &Deploy{
 		ID:            id,
+		RequestID:     req.RequestID,
 		Project:       t.Project,
 		Service:       t.Service,
 		ExpectVersion: req.ExpectVersion,
@@ -159,6 +179,25 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	r.wg.Add(1)
 	go r.run(d, t, req)
 	return copyOf(d), nil
+}
+
+// replay finds the run req.RequestID started, if the ring still holds it. r.mu is held.
+func (r *Runner) replay(req Request) (Deploy, bool, error) {
+	if req.RequestID == "" {
+		return Deploy{}, false, nil
+	}
+	for _, d := range r.ring {
+		if d.RequestID != req.RequestID {
+			continue
+		}
+		if d.Project != req.Project || d.Service != req.Service {
+			return Deploy{}, false, ErrRequestReused
+		}
+		c := copyOf(d)
+		c.Replayed = true
+		return c, true, nil
+	}
+	return Deploy{}, false, nil
 }
 
 // Get returns the run with id, if the ring still holds it.

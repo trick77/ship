@@ -120,6 +120,22 @@ type startRequest struct {
 	Project       string `json:"project"`
 	Service       string `json:"service"`
 	ExpectVersion string `json:"expect_version"`
+	RequestID     string `json:"request_id"`
+}
+
+const requestIDLimit = 128
+
+// validRequestID: empty, or at most requestIDLimit bytes of printable ASCII without spaces.
+func validRequestID(id string) bool {
+	if len(id) > requestIDLimit {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] <= ' ' || id[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
@@ -131,8 +147,12 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "project and service are required")
 		return
 	}
+	if !validRequestID(req.RequestID) {
+		httpx.WriteError(w, http.StatusBadRequest, "request_id must be at most 128 bytes of printable ASCII without spaces")
+		return
+	}
 	d, err := s.o.Deploys.Start(r.Context(), deploy.Request{
-		Project: req.Project, Service: req.Service, ExpectVersion: req.ExpectVersion,
+		Project: req.Project, Service: req.Service, ExpectVersion: req.ExpectVersion, RequestID: req.RequestID,
 		By: httpx.ClientIP(r, trustedHops),
 	})
 	if nd, ok := errors.AsType[*deploy.NotDeployableError](err); ok {
@@ -140,10 +160,14 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case err == nil && d.Replayed:
+		httpx.WriteJSON(w, http.StatusOK, d)
 	case err == nil:
 		httpx.WriteJSON(w, http.StatusAccepted, d)
 	case errors.Is(err, deploy.ErrUnknown):
 		httpx.WriteError(w, http.StatusNotFound, "no such service")
+	case errors.Is(err, deploy.ErrRequestReused):
+		httpx.WriteError(w, http.StatusConflict, "request_id was used for another target")
 	case errors.Is(err, deploy.ErrBusy):
 		httpx.WriteError(w, http.StatusConflict, "a deploy of this project is in progress")
 	default:
