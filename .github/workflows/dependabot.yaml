@@ -11,14 +11,21 @@ name: Dependabot
 #     permissions: { contents: write, pull-requests: write, issues: write }
 #
 # The weekly Dependabot round costs nothing by hand: a routine bump lands by itself once the gate passed and GitHub
-# can merge it. A conflict (another bump landed first) assigns nobody: Dependabot rebases or closes the PR itself,
-# its push gates again. Majors, red gates, bumps without update metadata and other failed merges are assigned to
-# trick77 instead, the worklist (github.com/pulls/assigned). Major: the head commit's updated-dependencies block
-# (Dependabot's own) says semver-major, lacks an update-type (docker tags, security updates) for several dependencies
-# or for one whose PR title's from/to differ in the leading number (or do not parse), is missing, or the branch is a
-# *-major group's. No dispatch after the merge: CI has no push trigger and a merge never starts a release (private
-# repos release on the owner's word only). The caller's !cancelled(): a red gate still assigns, a run superseded by a
-# newer push does not.
+# can merge it. Majors, red gates, bumps without update metadata and failed merges are assigned to trick77 instead,
+# the worklist (github.com/pulls/assigned). Major: the head commit's updated-dependencies block (Dependabot's own)
+# says semver-major, lacks an update-type (docker tags, security updates) for several dependencies or for one whose PR
+# title's from/to differ in the leading number (or do not parse), is missing, or the branch is a *-major group's.
+#
+# Base moved since the gate (another bump of the round landed first): the bump lands only when no file it touches
+# changed there, the same rule as for the owner's own PRs (a break across disjoint files is the accepted risk). A
+# shared file with a conflict waits for Dependabot, which rebases a conflicted PR by itself and its push gates again;
+# a shared file without one is assigned. `@dependabot rebase` is no way out: Dependabot refuses it from GITHUB_TOKEN
+# ("only users with push access", ship #99) and rebases at its next scheduled run only, a week later here. A conflict
+# at the merge assigns nobody either.
+#
+# No dispatch after the merge: CI has no push trigger and a merge never starts a release (private repos release on
+# the owner's word only). The caller's !cancelled(): a red gate still assigns, a run superseded by a newer push does
+# not.
 on:
   workflow_call:
     inputs:
@@ -47,11 +54,14 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
           REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           TITLE: ${{ github.event.pull_request.title }}
           CHECK: ${{ inputs.check }}
         run: |
-          state="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state --jq .state)"
-          [ "$state" = OPEN ] || exit 0
+          # A run for an older head leaves the PR to the newer head's run.
+          head="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid \
+            --jq '[.state, .headRefOid] | join(" ")')"
+          [ "$head" = "OPEN $SHA" ] || exit 0
           assign() {
             if gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-assignee trick77; then
               echo "::notice::assigned to trick77: $1"
@@ -87,20 +97,73 @@ jobs:
             assign "$why"
             exit 0
           fi
-          if ! gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$SHA"; then
-            # Right after a sibling landed GitHub still recomputes mergeability: UNKNOWN is no answer yet.
-            for _ in 1 2 3 4 5 6; do
+          # Right after a sibling landed GitHub still recomputes mergeability: UNKNOWN is no answer yet. Asked every
+          # 5s, 30s at most (a guess, unmeasured: usually a few seconds).
+          settle() {
+            for i in 1 2 3 4 5 6 7; do
               now="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,mergeable,headRefOid \
                 --jq '[.state, .mergeable, .headRefOid] | join(" ")')"
-              [ "$now" = "OPEN UNKNOWN $SHA" ] || break
+              [ "$now" = "OPEN UNKNOWN $SHA" ] && [ "$i" -lt 7 ] || break
               sleep 5
             done
+          }
+          # After a failed merge or with a shared file: a conflict waits for Dependabot's rebase, a moved head or a
+          # closed PR for nothing, the rest goes to the worklist.
+          decide() {
             case "$now" in
               "OPEN CONFLICTING $SHA") echo "::notice::conflict: Dependabot rebases, its push gates again" ;;
-              "OPEN "*" $SHA") assign "merge failed" ;;
+              "OPEN UNKNOWN $SHA") assign "$1, mergeability still unknown after 30s" ;;
+              "OPEN "*" $SHA") assign "$1" ;;
               *) echo "::notice::not merged: PR closed or head moved, a newer run decides" ;;
             esac
-          fi
+          }
+          # GITHUB_SHA is the merge commit the gate checked: its first parent is the base it was gated against. Gone
+          # (GitHub drops a conflicted PR's merge ref): treated as sharing every file.
+          gated="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha' || true)"
+          mine="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')"
+          tip() { gh api "repos/$GITHUB_REPOSITORY/branches/$BASE_REF" --jq .commit.sha; }
+          # This PR's files that also changed on the base since the gate, space-separated; empty: none.
+          shared() {
+            if [ -z "$gated" ]; then
+              echo "all (the gated merge commit is gone)"
+              return
+            fi
+            [ "$gated" != "$1" ] || return 0
+            # compare lists 300 files at most; more, or a base not ahead of the gated one (rewritten), shares all.
+            moved="$(gh api "repos/$GITHUB_REPOSITORY/compare/$gated...$1" --jq \
+              'if .status == "ahead" and ((.files // []) | length) < 300 then (.files // [])[].filename else "*" end')"
+            if [ "$moved" = "*" ]; then
+              echo "all (base rewritten or 300+ files moved)"
+              return
+            fi
+            printf '%s\n' "$moved" | grep -Fx -f <(printf '%s\n' "$mine" | grep .) | paste -sd ' ' - || true
+          }
+          # Another try when the base moved between its check and the merge (a sibling landed: checked too, nothing
+          # serializes the siblings' jobs; a second or so stays open), or when a merge refused while mergeability
+          # was unknown reads MERGEABLE.
+          for _ in 1 2 3; do
+            now='' reason="merge failed"
+            base="$(tip)"
+            both="$(shared "$base")"
+            if [ -n "$both" ]; then
+              settle
+              decide "$BASE_REF moved since the gate, shared: $both"
+              exit 0
+            fi
+            [ "$gated" = "$base" ] ||
+              echo "::notice::$BASE_REF moved since the gate ($gated → $base), no file of this PR among it"
+            if [ "$(tip)" != "$base" ]; then
+              reason="$BASE_REF kept moving"
+              continue
+            fi
+            if gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$SHA"; then
+              exit 0
+            fi
+            settle
+            [ "$now" = "OPEN MERGEABLE $SHA" ] || break
+          done
+          [ -n "$now" ] || settle
+          decide "$reason"
       # Any error above (gh api, a failed assign) still leaves the PR on the worklist.
       - if: failure()
         env:
