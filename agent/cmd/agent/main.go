@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -58,12 +59,8 @@ func serve() error {
 	}
 	helper := cfg.HelperImage
 	if helper == "" {
-		out, err := cli.Run(ctx, env, "inspect", "--format", "{{.Image}}", host)
-		if err != nil {
+		if helper, err = ownImage(ctx, cli, env, host, log); err != nil {
 			return fmt.Errorf("read the agent's own image (or set BACKEND_HELPER_IMAGE): %w", err)
-		}
-		if helper = strings.TrimSpace(string(out.Stdout)); helper == "" {
-			return errors.New("read the agent's own image (or set BACKEND_HELPER_IMAGE): docker printed none")
 		}
 	}
 
@@ -83,6 +80,57 @@ func serve() error {
 	err = httpx.Serve(ctx, httpx.NewServer(cfg.Addr, h), 30*time.Second)
 	runner.Wait()
 	return err
+}
+
+// ownImage is the image helpers run: the agent's own, as a ref the daemon can pull again, repo@digest from its
+// RepoDigests (the same image exactly). Nothing on the host keeps an image a helper needs: no container runs it
+// between deploys, a prune or a newer pull of the agent's tag drops it, and an image id cannot be pulled back (every
+// deploy then failed at config with "No such image"). An image no registry knows (built on the host) has no digest:
+// its id, never its tag: a tag may name another image by now, or pull a stranger's from Docker Hub, and the helper
+// runs as root with the docker socket.
+func ownImage(ctx context.Context, cli docker.Runner, env []string, container string, log *slog.Logger) (string, error) {
+	out, err := cli.Run(ctx, env, "inspect", "--format", "{{.Image}} {{.Config.Image}}", container)
+	if err != nil {
+		return "", err
+	}
+	f := strings.Fields(string(out.Stdout))
+	if len(f) == 0 {
+		return "", errors.New("docker printed none")
+	}
+	id, repo := f[0], ""
+	// Started from an id: Config.Image names no repo, any digest of the image will do.
+	if len(f) > 1 && f[1] != id && !strings.HasPrefix(f[1], "sha256:") {
+		repo = repoOf(f[1])
+	}
+	out, err = cli.Run(ctx, env, "image", "inspect", "--format", "{{json .RepoDigests}}", id)
+	var digests []string
+	if err == nil {
+		err = json.Unmarshal(out.Stdout, &digests)
+	}
+	if err != nil {
+		log.Warn("agent image's digests unread, helpers run it by id: a prune then breaks deploys", "image", id,
+			"error", err)
+		return id, nil
+	}
+	for _, d := range digests {
+		if r, _, ok := strings.Cut(d, "@"); ok && (repo == "" || repoOf(r) == repo) {
+			return d, nil
+		}
+	}
+	return id, nil
+}
+
+// repoOf is ref's repository without tag or digest, in Docker's familiar form: docker.io/library/x and x are one
+// repo (RepoDigests and a compose file's image: may write it either way).
+func repoOf(ref string) string {
+	ref, _, _ = strings.Cut(ref, "@")
+	if i := strings.LastIndexByte(ref, ':'); i > strings.LastIndexByte(ref, '/') {
+		ref = ref[:i]
+	}
+	for _, p := range []string{"docker.io/", "index.docker.io/"} {
+		ref = strings.TrimPrefix(ref, p)
+	}
+	return strings.TrimPrefix(ref, "library/")
 }
 
 // daemonName is the docker host's name for the inventory: inside a container os.Hostname() is the container id.

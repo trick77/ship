@@ -218,6 +218,53 @@ func TestHappyPath(t *testing.T) {
 	}
 }
 
+// The helper's image gone from the host is pulled back by its digest before config, under the pull's timeout; one
+// still there is not pulled; a failed pull fails the deploy before any helper runs.
+func TestHelperImagePulledBack(t *testing.T) {
+	const helper = "ghcr.io/x/agent@sha256:aa"
+	for _, tc := range []struct {
+		name      string
+		present   bool
+		pullErr   error
+		wantPull  bool
+		wantState State
+	}{
+		{"gone", false, nil, true, Done},
+		{"present", true, nil, false, Done},
+		{"pull fails", false, &docker.ExitError{Code: 1, Stderr: "denied"}, true, Failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDocker{steps: happySteps()}
+			id := d.steps["id"]
+			d.steps["id"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if args[len(args)-1] == helper && !tc.present {
+					return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
+				}
+				return id(ctx, args)
+			}
+			pull := d.steps["pull"]
+			d.steps["pull"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if args[0] == "pull" {
+					return reply("", tc.pullErr)(ctx, args)
+				}
+				return pull(ctx, args)
+			}
+			r := New(t.Context(), Options{Docker: d, Inventory: newFinder(), HelperImage: helper,
+				Log: slog.New(slog.DiscardHandler)})
+			got := run(t, r, Request{Project: "p", Service: "app"})
+			pulled := slices.ContainsFunc(d.called("pull"), func(a []string) bool {
+				return slices.Equal(a, []string{"pull", "--quiet", helper})
+			})
+			if pulled != tc.wantPull || got.State != tc.wantState {
+				t.Fatalf("pulled %v, %+v", pulled, got)
+			}
+			if tc.pullErr != nil && (got.Error != "helper image: exit status 1: denied" || len(d.called("config")) != 0) {
+				t.Fatalf("got %+v, config %v", got, d.called("config"))
+			}
+		})
+	}
+}
+
 func TestPullFails(t *testing.T) {
 	d := &fakeDocker{steps: happySteps()}
 	d.steps["pull"] = reply("", &docker.ExitError{Code: 1, Stderr: "progress\nmanifest unknown"})
@@ -885,6 +932,7 @@ func TestHelperArgs(t *testing.T) {
 		"-v", "/srv/stacks/web:/srv/stacks/web:ro",
 		"--workdir", "/srv/stacks/web",
 		"--entrypoint", "/usr/local/bin/docker",
+		"--pull", "missing",
 		"sha256:agent",
 		"compose", "-p", "web", "--project-directory", "/srv/stacks/web",
 		"-f", "/srv/stacks/web/compose.yaml", "-f", "/srv/stacks/web/prod.yaml",

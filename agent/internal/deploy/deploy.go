@@ -89,7 +89,7 @@ type Finder interface {
 type Options struct {
 	Docker      docker.Runner
 	Inventory   Finder
-	HelperImage string        // image id or ref of the agent's own image
+	HelperImage string        // a pullable ref of the agent's own image (repo@digest); pulled when gone
 	Socket      string        // host path of the docker socket, default /var/run/docker.sock
 	WaitTimeout time.Duration // for `up --wait`, default 2m
 	PullTimeout time.Duration // default 10m
@@ -270,6 +270,9 @@ func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 // steps runs the deploy and returns the image ref compose resolved for the service (empty when that failed).
 func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (string, Snapshot, error) {
 	r.set(d, func(d *Deploy) { d.State = Pulling })
+	if err := r.helperPresent(out); err != nil {
+		return "", Snapshot{}, fmt.Errorf("helper image: %w", err)
+	}
 	// The ref compose pulls and starts is what the compose file names now, not what the running container was
 	// created from: `image: app:${TAG}` follows a changed .env.
 	ref, err := r.resolve(d, t, out)
@@ -316,6 +319,21 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 		return ref, Snapshot{}, errors.New("after: service gone")
 	}
 	return ref, snapshot(now), nil
+}
+
+// helperPresent pulls the helper's image back when the host lost it, under PullTimeout: left to the config helper's
+// `--pull missing`, the pull of the whole agent image would run inside configTimeout. Only a repo@digest is pulled:
+// a tag could name another image by now, an id cannot be pulled.
+func (r *Runner) helperPresent(out *tail) error {
+	if !strings.Contains(r.o.HelperImage, "@") || r.imageID(r.o.HelperImage) != "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
+	defer cancel()
+	o, err := r.o.Docker.Run(ctx, cliEnv(), "pull", "--quiet", r.o.HelperImage)
+	out.write(string(o.Stderr))
+	out.write(string(o.Stdout))
+	return short(ctx, err)
 }
 
 // resolve asks compose which image ref it will pull and start for the service.
@@ -426,6 +444,8 @@ func helperArgs(o Options, t inventory.Target, name string, compose ...string) [
 		"-v", t.WorkingDir + ":" + t.WorkingDir + ":ro",
 		"--workdir", t.WorkingDir,
 		"--entrypoint", "/usr/local/bin/docker",
+		// Nothing keeps the helper's image on the host between deploys: the daemon pulls it back.
+		"--pull", "missing",
 		o.HelperImage,
 		"compose", "-p", t.Project, "--project-directory", t.WorkingDir,
 	}
