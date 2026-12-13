@@ -153,6 +153,51 @@ func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 	}
 }
 
+// The consumers' dependabot job (reusable, every consumer @master) merges to master with no human: only Dependabot's
+// own pushes outside a fork, only the head the gate checked, only once nothing asked for the worklist. A broader if
+// or a lost guard merges a human's PR in every repo at once.
+func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
+	b, err := os.ReadFile(".github/workflows/dependabot.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Jobs struct {
+			Dependabot struct {
+				If    string `yaml:"if"`
+				Steps []struct {
+					Run string `yaml:"run"`
+				} `yaml:"steps"`
+			} `yaml:"dependabot"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatal(err)
+	}
+	j := w.Jobs.Dependabot
+	for _, want := range []string{"!github.event.repository.fork", "github.event_name == 'pull_request'",
+		"github.actor == 'dependabot[bot]'", "github.event.pull_request.user.login == 'dependabot[bot]'"} {
+		if !strings.Contains(j.If, want+" ") && !strings.HasSuffix(j.If, want) {
+			t.Errorf("if %q lacks %s", j.If, want)
+		}
+	}
+	if strings.Contains(j.If, "||") {
+		t.Errorf("if %q: an || widens it", j.If)
+	}
+	var run string
+	for _, s := range j.Steps {
+		run += s.Run + "\n"
+	}
+	for _, want := range []string{`--match-head-commit "$SHA"`, `[ "$CHECK" = success ] || why=`} {
+		if !strings.Contains(run, want) {
+			t.Errorf("steps lack %s", want)
+		}
+	}
+	if m, g := strings.Index(run, "gh pr merge"), strings.Index(run, `if [ -n "$why" ]; then`); g < 0 || m < g {
+		t.Error("gh pr merge runs before the worklist check")
+	}
+}
+
 // CI's Go is go.mod's major.minor at its newest patch, never setup-go's exact go.mod version: a pinned 1.x.0 misses the
 // stdlib fixes govulncheck demands. check.yaml, release.yaml and vuln.yaml each carry the step; this keeps them one.
 // Each workflow's step is run as the runner does (bash -e) on go.mod shapes: the higher of go and toolchain lines.
