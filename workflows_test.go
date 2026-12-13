@@ -188,13 +188,21 @@ func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
 	for _, s := range j.Steps {
 		run += s.Run + "\n"
 	}
-	for _, want := range []string{`--match-head-commit "$SHA"`, `[ "$CHECK" = success ] || why=`} {
+	for _, want := range []string{`--match-head-commit "$SHA"`, `[ "$CHECK" = success ] || why=`,
+		`commits/$GITHUB_SHA" --jq '.parents[0].sha'`, `both="$(shared "$base")"`, `compare/$gated...$1`,
+		`pulls/$PR/files`, `[ "$(tip)" != "$base" ]`} {
 		if !strings.Contains(run, want) {
 			t.Errorf("steps lack %s", want)
 		}
 	}
-	if m, g := strings.Index(run, "gh pr merge"), strings.Index(run, `if [ -n "$why" ]; then`); g < 0 || m < g {
+	m := strings.Index(run, "gh pr merge")
+	why := strings.Index(run, `if [ -n "$why" ]; then`)
+	g := strings.Index(run, `both="$(shared "$base")"`)
+	if why < 0 || m < why {
 		t.Error("gh pr merge runs before the worklist check")
+	}
+	if g < 0 || m < g || g < why {
+		t.Error("the base guard must sit between the worklist check and gh pr merge")
 	}
 }
 
