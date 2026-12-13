@@ -23,6 +23,65 @@ func (f *fakeDocker) Run(_ context.Context, _ []string, args ...string) (docker.
 	return docker.Output{Stdout: []byte(f.out)}, f.err
 }
 
+// scripted answers each docker call by its first two args.
+type scripted map[string]docker.Output
+
+func (s scripted) Run(_ context.Context, _ []string, args ...string) (docker.Output, error) {
+	o, ok := s[args[0]+" "+args[1]]
+	if !ok {
+		return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
+	}
+	return o, nil
+}
+
+func TestOwnImage(t *testing.T) {
+	out := func(s string) docker.Output { return docker.Output{Stdout: []byte(s)} }
+	const id = "sha256:6a586b8d"
+	cases := []struct {
+		name string
+		d    scripted
+		want string
+	}{
+		{"its repo's digest", scripted{
+			"inspect --format": out(id + " ghcr.io/trick77/ship-agent:latest\n"),
+			"image inspect":    out(`["mirror.local/ship-agent@sha256:aa","ghcr.io/trick77/ship-agent@sha256:bb"]`),
+		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
+		{"registry with a port", scripted{
+			"inspect --format": out(id + " reg.local:5000/agent\n"),
+			"image inspect":    out(`["reg.local:5000/agent@sha256:cc"]`),
+		}, "reg.local:5000/agent@sha256:cc"},
+		{"docker.io written out", scripted{
+			"inspect --format": out(id + " docker.io/library/agent:latest\n"),
+			"image inspect":    out(`["agent@sha256:dd"]`),
+		}, "agent@sha256:dd"},
+		// A tag may name another image by now: never the tag.
+		{"built on the host: its id", scripted{
+			"inspect --format": out(id + " agent:dev\n"),
+			"image inspect":    out(`[]`),
+		}, id},
+		{"started from the id: any digest", scripted{
+			"inspect --format": out(id + " " + id + "\n"),
+			"image inspect":    out(`["ghcr.io/trick77/ship-agent@sha256:bb"]`),
+		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
+		{"digests unread: its id", scripted{"inspect --format": out(id + " ghcr.io/x/agent:1\n")}, id},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			got, err := ownImage(context.Background(), tc.d, nil, "host", slog.New(slog.NewTextHandler(&buf, nil)))
+			if err != nil || got != tc.want {
+				t.Fatalf("ownImage = %q, %v; want %q", got, err, tc.want)
+			}
+			if warned := strings.Contains(buf.String(), "level=WARN"); warned != (tc.name == "digests unread: its id") {
+				t.Fatalf("log %q", buf.String())
+			}
+		})
+	}
+	if _, err := ownImage(context.Background(), scripted{}, nil, "host", slog.Default()); err == nil {
+		t.Fatal("no container: no error")
+	}
+}
+
 func TestDaemonName(t *testing.T) {
 	const id = "3f2a9c1b7d4e" // what os.Hostname() is inside a container
 	cases := []struct {

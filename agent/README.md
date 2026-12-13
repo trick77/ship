@@ -67,7 +67,7 @@ The label must be set in the compose file; a `ship.deploy` label baked into an i
 | `BACKEND_ADDR` | `:8080` | listen address |
 | `BACKEND_DOCKER_SOCKET` | `/var/run/docker.sock` | host path of the docker socket, mounted into the helper |
 | `BACKEND_WAIT_TIMEOUT` | `2m` | `compose up --wait` timeout |
-| `BACKEND_HELPER_IMAGE` | the agent's own image | image the helper runs |
+| `BACKEND_HELPER_IMAGE` | the agent's own image | image the helper runs; a ref the daemon can pull, not an id |
 | `LOG_LEVEL` | info | |
 
 ## Helper container
@@ -77,6 +77,12 @@ read it, and compose must. So each compose call (`config`, `pull`, `up`) runs in
 from the agent's own image: `docker compose` as root with only `DAC_READ_SEARCH` (read any file, write none),
 `--read-only`, `--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted
 read-only at its host path.
+
+The helper's image is named `repo@digest` (the agent's own, read at start): no container keeps it between deploys,
+so a prune or a newer pull of the agent's tag may drop it. A deploy pulls it back first, under the pull timeout. An
+id could not be pulled; every deploy failed at `config` with `No such image` until the agent was recreated. An
+image with no registry digest (built on the host) still runs by id, never by its tag: a tag may name another image
+by then, and the helper runs as root with the socket.
 
 The helper gets none of the agent's environment. Compose interpolates `${VAR}` from its own process env before
 `.env`, so a stack must take its variables from its files (`.env`, `env_file:`), not from a shell environment
