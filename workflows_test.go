@@ -104,52 +104,49 @@ func TestCheck_whenPullRequest_thenDependabotsAlone(t *testing.T) {
 	}
 }
 
-// The dependabot job merges to master with no human: only after the gate, only Dependabot's own pushes, only the head
-// and the master the gate checked. A broader if or a lost guard merges a human's or a fork's PR, or an unchecked tree.
+// ship's own dependabot job is the consumers' dependabot.yaml at the commit under test (its guards: the test below),
+// only after a green gate (no !cancelled(): a red one is seen here), majors merged too; a merge dispatches CI on
+// master, whose release job runs on that. A lost needs or a broader if merges an ungated or a human's PR.
 func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 	b, err := os.ReadFile(".github/workflows/ci.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	type job struct {
+		Needs []string          `yaml:"needs"`
+		If    string            `yaml:"if"`
+		Uses  string            `yaml:"uses"`
+		With  map[string]any    `yaml:"with"`
+		Perms map[string]string `yaml:"permissions"`
+	}
 	var w struct {
-		Jobs struct {
-			Dependabot struct {
-				Needs []string `yaml:"needs"`
-				If    string   `yaml:"if"`
-				Steps []struct {
-					Run string `yaml:"run"`
-				} `yaml:"steps"`
-			} `yaml:"dependabot"`
-		} `yaml:"jobs"`
+		Jobs map[string]job `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
-	j := w.Jobs.Dependabot
+	j := w.Jobs["dependabot"]
 	if !slices.Equal(j.Needs, []string{"check"}) {
 		t.Errorf("needs %v, want [check]", j.Needs)
 	}
-	for _, want := range []string{"github.event_name == 'pull_request'", "github.actor == 'dependabot[bot]'",
-		"github.event.pull_request.user.login == 'dependabot[bot]'"} {
-		if !strings.Contains(j.If, want+" ") && !strings.HasSuffix(j.If, want) {
-			t.Errorf("if %q lacks %s", j.If, want)
+	if j.Uses != "./.github/workflows/dependabot.yaml" {
+		t.Errorf("uses %q, want the consumers' dependabot.yaml at the commit under test", j.Uses)
+	}
+	want := "github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'"
+	if j.If != want {
+		t.Errorf("if %q, want %q", j.If, want)
+	}
+	if j.With["majors"] != true || j.With["check"] != "${{ needs.check.result }}" {
+		t.Errorf("with %v, want majors: true and check's result", j.With)
+	}
+	for _, p := range []string{"contents", "pull-requests", "issues"} {
+		if j.Perms[p] != "write" {
+			t.Errorf("permissions %v lack %s: write", j.Perms, p)
 		}
 	}
-	if strings.Contains(j.If, "||") {
-		t.Errorf("if %q: an || widens it", j.If)
-	}
-	var run string
-	for _, s := range j.Steps {
-		run += s.Run + "\n"
-	}
-	for _, want := range []string{`--match-head-commit "$SHA"`, `commits/$GITHUB_SHA" --jq '.parents[0].sha'`,
-		`[ "$gated" != "$master" ]`, "@dependabot rebase"} {
-		if !strings.Contains(run, want) {
-			t.Errorf("steps lack %s", want)
-		}
-	}
-	if m, g := strings.Index(run, "gh pr merge"), strings.Index(run, `[ "$gated" != "$master" ]`); g < 0 || m < g {
-		t.Error("gh pr merge runs before the master guard")
+	d := w.Jobs["dispatch"]
+	if !slices.Equal(d.Needs, []string{"dependabot"}) || d.If != "needs.dependabot.outputs.merged == 'true'" {
+		t.Errorf("dispatch needs %v if %q, want after a merge only", d.Needs, d.If)
 	}
 }
 
@@ -162,6 +159,15 @@ func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	var w struct {
+		On struct {
+			WorkflowCall struct {
+				Inputs struct {
+					Majors struct {
+						Default *bool `yaml:"default"`
+					} `yaml:"majors"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
 		Jobs struct {
 			Dependabot struct {
 				If    string `yaml:"if"`
@@ -173,6 +179,10 @@ func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
+	}
+	// Consumers call it without majors: a default of true merges every consumer's majors unseen.
+	if d := w.On.WorkflowCall.Inputs.Majors.Default; d == nil || *d {
+		t.Error("input majors must default to false")
 	}
 	j := w.Jobs.Dependabot
 	for _, want := range []string{"!github.event.repository.fork", "github.event_name == 'pull_request'",
@@ -190,7 +200,8 @@ func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
 	}
 	for _, want := range []string{`--match-head-commit "$SHA"`, `[ "$CHECK" = success ] || why=`,
 		`commits/$GITHUB_SHA" --jq '.parents[0].sha'`, `both="$(shared "$base")"`, `compare/$gated...$1`,
-		`pulls/$PR/files`, `[ "$(tip)" != "$base" ]`} {
+		`pulls/$PR/files`, `[ "$(tip)" != "$base" ]`, "--add-assignee trick77", `[[ "$gated" =~ ^[0-9a-f]{40}$ ]]`,
+		"previous_filename", `[ "$MAJORS" = true ] ||`, `if [ "$MAJORS" = true ]; then`} {
 		if !strings.Contains(run, want) {
 			t.Errorf("steps lack %s", want)
 		}
