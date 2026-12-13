@@ -39,11 +39,12 @@ jobs:
 [[- end ]]
 
   # The weekly Dependabot round costs nothing by hand: a routine bump lands by itself once the gate passed and GitHub
-  # can merge it (a conflict: Dependabot rebases, its push gates again). Majors, red gates, bumps without update
-  # metadata and failed merges are assigned to trick77 instead, the worklist (github.com/pulls/assigned). Major: the
-  # head commit's updated-dependencies block (Dependabot's own) says semver-major, lacks an update-type (docker tags,
-  # security updates) for several dependencies or for one whose PR title's from/to differ in the leading number (or
-  # do not parse), is missing, or the branch is a *-major group's. No dispatch after the merge:
+  # can merge it. A conflict (another bump landed first) assigns nobody: Dependabot rebases or closes the
+  # PR itself, its push gates again. Majors, red gates, bumps without update metadata and other failed merges are
+  # assigned to trick77 instead, the worklist (github.com/pulls/assigned). Major: the head commit's
+  # updated-dependencies block (Dependabot's own) says semver-major, lacks an update-type (docker tags, security
+  # updates) for several dependencies or for one whose PR title's from/to differ in the leading number (or do not
+  # parse), is missing, or the branch is a *-major group's. No dispatch after the merge:
   # CI has no push trigger and a merge never starts a release (private repos release on the owner's word only).
   # !cancelled(): a red gate still assigns, a run superseded by a newer push does not.
   dependabot:
@@ -104,7 +105,18 @@ jobs:
             exit 0
           fi
           if ! gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$SHA"; then
-            assign "merge failed"
+            # Right after a sibling landed GitHub still recomputes mergeability: UNKNOWN is no answer yet.
+            for _ in 1 2 3 4 5 6; do
+              now="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,mergeable,headRefOid \
+                --jq '[.state, .mergeable, .headRefOid] | join(" ")')"
+              [ "$now" = "OPEN UNKNOWN $SHA" ] || break
+              sleep 5
+            done
+            case "$now" in
+              "OPEN CONFLICTING $SHA") echo "::notice::conflict: Dependabot rebases, its push gates again" ;;
+              "OPEN "*" $SHA") assign "merge failed" ;;
+              *) echo "::notice::not merged: PR closed or head moved, a newer run decides" ;;
+            esac
           fi
       # Any error above (gh api, a failed assign) still leaves the PR on the worklist.
       - if: failure()
