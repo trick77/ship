@@ -305,6 +305,9 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		{"caller gone", appShip + allowScaffold(scaffold.Release), func(r *repo) {
 			r.edit(scaffold.Release, "trick77/ship/.github/workflows/release.yaml", "./x.yaml")
 		}, []string{"FAIL workflows: no job calls trick77/ship/.github/workflows/release.yaml@master"}},
+		{"dependabot caller gone", appShip + allowScaffold(scaffold.CI), func(r *repo) {
+			r.edit(scaffold.CI, "trick77/ship/.github/workflows/dependabot.yaml", "./x.yaml")
+		}, []string{"FAIL workflows: no job calls trick77/ship/.github/workflows/dependabot.yaml@master"}},
 		{"release perms and bumps", appShip + allowScaffold(scaffold.Release), func(r *repo) {
 			r.edit(scaffold.Release, "      packages: write\n", "")
 			r.edit(scaffold.Release, ", auto]", "]")

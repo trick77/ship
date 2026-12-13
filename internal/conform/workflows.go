@@ -63,7 +63,8 @@ func (w *workflow) caller(name string) (job, bool) {
 // The vuln caller (govulncheck) only with Go: without, a leftover one is a finding (init writes none, removes none).
 func (e *env) workflows() result {
 	var fs []finding
-	callers := []struct{ file, name string }{{scaffold.CI, "check.yaml"}, {scaffold.Release, "release.yaml"}}
+	callers := []struct{ file, name string }{{scaffold.CI, "check.yaml"}, {scaffold.CI, "dependabot.yaml"},
+		{scaffold.Release, "release.yaml"}}
 	switch {
 	case e.c.HasGo(e.root):
 		callers = append(callers, struct{ file, name string }{scaffold.Vuln, "vuln.yaml"})
