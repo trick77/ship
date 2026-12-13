@@ -23,9 +23,11 @@ name: Dependabot
 # ("only users with push access", ship #99) and rebases at its next scheduled run only, a week later here. A conflict
 # at the merge assigns nobody either.
 #
-# No dispatch after the merge: CI has no push trigger and a merge never starts a release (private repos release on
-# the owner's word only). The caller's !cancelled(): a red gate still assigns, a run superseded by a newer push does
-# not.
+# Consumers: no dispatch after the merge, CI has no push trigger and a merge never starts a release (private repos
+# release on the owner's word only); the caller's !cancelled(): a red gate still assigns, a run superseded by a newer
+# push does not. ship itself differs: majors: true (no major assigned), no !cancelled() (a red gate is seen there),
+# a dispatch on output merged (its master run releases). Its disjoint-file risk is larger (consumers run its master),
+# accepted by the owner: that dispatched master run catches a break within minutes.
 on:
   workflow_call:
     inputs:
@@ -33,12 +35,22 @@ on:
         description: The check job's result (needs.check.result).
         type: string
         required: true
+      majors:
+        description: Merge majors too, assign none for being one (ship itself, an unmerged bump is a stale ship).
+        type: boolean
+        default: false
+    outputs:
+      merged:
+        description: "'true' once the PR is merged, by this run or an earlier one."
+        value: ${{ jobs.dependabot.outputs.merged }}
 
 permissions:
   contents: read
 
 jobs:
   dependabot:
+    outputs:
+      merged: ${{ steps.land.outputs.merged }}
     if: >-
       !github.event.repository.fork && github.event_name == 'pull_request' &&
       github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
@@ -49,7 +61,8 @@ jobs:
       pull-requests: write
       issues: write
     steps:
-      - env:
+      - id: land
+        env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
@@ -57,11 +70,17 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           TITLE: ${{ github.event.pull_request.title }}
           CHECK: ${{ inputs.check }}
+          MAJORS: ${{ inputs.majors }}
         run: |
-          # A run for an older head leaves the PR to the newer head's run.
-          head="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid \
-            --jq '[.state, .headRefOid] | join(" ")')"
-          [ "$head" = "OPEN $SHA" ] || exit 0
+          # A run for an older head leaves the PR to the newer head's run; a re-run finds it merged by this job (a
+          # merge by hand started its own push run: no second one).
+          head="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid,mergedBy \
+            --jq '[.state, .headRefOid, (.mergedBy.login // "")] | join(" ")')"
+          if [ "$head" = "MERGED $SHA app/github-actions" ]; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$head" = "OPEN $SHA " ] || exit 0
           assign() {
             if gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-assignee trick77; then
               echo "::notice::assigned to trick77: $1"
@@ -72,12 +91,15 @@ jobs:
           }
           why=
           [ "$CHECK" = success ] || why="gate ${CHECK:-unknown}"
-          case "${REF//-non-major-/}" in *-major-*) why="${why:+$why, }major group" ;; esac
+          [ "$MAJORS" = true ] ||
+            case "${REF//-non-major-/}" in *-major-*) why="${why:+$why, }major group" ;; esac
           msg="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA" --jq .commit.message)"
           deps="$(printf '%s\n' "$msg" | sed -n '/^updated-dependencies:/,/^\.\.\./p')"
           names="$(printf '%s\n' "$deps" | grep -c -- '- dependency-name:' || true)"
           types="$(printf '%s\n' "$deps" | grep -c 'update-type:' || true)"
-          if [ "$names" -eq 0 ]; then
+          if [ "$MAJORS" = true ]; then
+            [ "$names" -gt 0 ] || why="${why:+$why, }no updated-dependencies"
+          elif [ "$names" -eq 0 ]; then
             why="${why:+$why, }no updated-dependencies"
           elif grep -q 'update-type: version-update:semver-major' <<<"$deps"; then
             why="${why:+$why, }semver-major"
@@ -119,8 +141,12 @@ jobs:
           }
           # GITHUB_SHA is the merge commit the gate checked: its first parent is the base it was gated against. Gone
           # (GitHub drops a conflicted PR's merge ref): treated as sharing every file.
+          # (gh prints the error body on stdout: only a sha counts; its stderr stays in the log.)
           gated="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha' || true)"
-          mine="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')"
+          [[ "$gated" =~ ^[0-9a-f]{40}$ ]] || gated=''
+          # A rename counts under both names, on either side.
+          mine="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')"
           tip() { gh api "repos/$GITHUB_REPOSITORY/branches/$BASE_REF" --jq .commit.sha; }
           # This PR's files that also changed on the base since the gate, space-separated; empty: none.
           shared() {
@@ -130,8 +156,9 @@ jobs:
             fi
             [ "$gated" != "$1" ] || return 0
             # compare lists 300 files at most; more, or a base not ahead of the gated one (rewritten), shares all.
-            moved="$(gh api "repos/$GITHUB_REPOSITORY/compare/$gated...$1" --jq \
-              'if .status == "ahead" and ((.files // []) | length) < 300 then (.files // [])[].filename else "*" end')"
+            moved="$(gh api "repos/$GITHUB_REPOSITORY/compare/$gated...$1" --jq '
+              if .status == "ahead" and ((.files // []) | length) < 300
+              then (.files // [])[] | .filename, (.previous_filename // empty) else "*" end')"
             if [ "$moved" = "*" ]; then
               echo "all (base rewritten or 300+ files moved)"
               return
@@ -157,6 +184,7 @@ jobs:
               continue
             fi
             if gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$SHA"; then
+              echo "merged=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             settle
