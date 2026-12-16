@@ -78,10 +78,16 @@ jobs:
           fi
       # Emulation for non-amd64 platforms (images.platforms, e.g. linux/arm64): a RUN step in a foreign-arch stage
       # cannot execute on the amd64 runner without it. Before buildx, so its builder sees the binfmt handlers.
+      # Both helper images come from Google's mirror of Docker Hub: an anonymous pull from Docker Hub is counted per
+      # address, and the hosted runners share theirs (429 on auth.docker.io failed every release for an evening).
       - if: steps.shape.outputs.images == 'true'
         uses: docker/setup-qemu-action@v4
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
       - if: steps.shape.outputs.images == 'true'
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - if: steps.shape.outputs.images == 'true'
         uses: docker/login-action@v4
         with:
