@@ -3,7 +3,7 @@ package pins
 
 const (
 	// Golangci is golangci-lint's default version (ship.yaml lint overrides it), built by go run.
-	Golangci = "v2.15.0"
+	Golangci = "v2.16.0"
 	// Govulncheck is the govulncheck version check runs, built by go run.
 	Govulncheck = "v1.11.0"
 	// Trivy is the ghcr.io/aquasecurity/trivy image tag release scans pushed images with.
