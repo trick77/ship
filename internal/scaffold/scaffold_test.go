@@ -228,56 +228,53 @@ func TestFiles_whenPublicLibrary_thenCallersOnly(t *testing.T) {
 	}
 }
 
-const releaseBumpJob = `
-  # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so a landed go.mod or go.sum bump
-  # dispatches the Release workflow itself. A re-run after a failed dispatch finds the PR merged and dispatches again;
-  # !cancelled(): its check may be red by then, the merge had a green one.
-  release-bump:
-    needs: [dependabot]
-    if: >-
-      !cancelled() && needs.dependabot.outputs.merged == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      pull-requests: read
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        # The lookup on its own line: in a pipe or an if its failure would read as no match, a release skipped unseen.
-        run: |
-          files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')"
-          if ! grep -qE '(^|/)go\.(mod|sum)$' <<< "$files"; then
-            echo "::notice::no go.mod or go.sum in this bump: no release"
-            exit 0
-          fi
-          gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
-`
-
 // Off (the tests above hold its bytes) or on, the rest of ci.yaml is the same: the job is appended, nothing else moves.
 func TestFiles_whenDependabotRelease_thenJobAppended(t *testing.T) {
-	for s, want := range map[string]string{
-		"dependabot:\n  release: false\n": publicLibCI,
-		"dependabot:\n  release: true\n":  publicLibCI + releaseBumpJob,
-	} {
+	ci := func(s string) string {
+		t.Helper()
 		files, err := Files(t.TempDir(), parse(t, s), Facts{Visibility: "public"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ci := string(byPath(t, files, CI).Want); ci != want {
-			t.Errorf("%q, ci.yaml:\n%s", s, ci)
+		return string(byPath(t, files, CI).Want)
+	}
+	if got := ci("dependabot:\n  release: false\n"); got != publicLibCI {
+		t.Errorf("off, ci.yaml:\n%s", got)
+	}
+	on := ci("dependabot:\n  release: true\n")
+	job, ok := strings.CutPrefix(on, publicLibCI+"\n  # ship.yaml dependabot.release: ")
+	if !ok || !strings.HasSuffix(on, "failed\"\n") {
+		t.Fatalf("on, ci.yaml:\n%s", on)
+	}
+	for _, s := range []string{"    needs: [dependabot]\n    if: >-\n      !cancelled() && needs.dependabot.outputs.merged == 'true'\n",
+		"    permissions:\n      actions: write\n      contents: read\n      pull-requests: write\n    steps:\n",
+		"          TAG_PREFIX: \"\"\n          GO_MOD: \"go.mod\"\n          GO_SUM: \"go.sum\"\n"} {
+		if !strings.Contains(job, s) {
+			t.Errorf("job lacks %q:\n%s", s, job)
 		}
+	}
+	for _, run := range strings.Split(job, "run: |\n")[1:] {
+		if script, _, _ := strings.Cut(run, "\n      - "); strings.Contains(script, "${{") {
+			t.Errorf("an expression inside a script:\n%s", script)
+		}
+	}
+	// go.dir's own two files, never a nested module's.
+	if got := ci("tag_prefix: v\ngo:\n  dir: backend\n  modules: [kit]\ndependabot:\n  release: true\n"); !strings.Contains(got,
+		"          TAG_PREFIX: \"v\"\n          GO_MOD: \"backend/go.mod\"\n          GO_SUM: \"backend/go.sum\"\n") {
+		t.Errorf("go.dir, ci.yaml:\n%s", got)
 	}
 	if _, err := Files(t.TempDir(), parse(t, "dependabot:\n  release: true\n"), Facts{Visibility: "private"}); err == nil {
 		t.Error("private accepted")
 	}
 }
 
-// The job's script as the runner runs it (bash -e), gh stubbed: a go.mod or go.sum anywhere dispatches, anything else
-// does not, a failed lookup or dispatch is a red job.
-func TestReleaseBump_whenRun_thenDispatchedOnGoFilesOnly(t *testing.T) {
+// The job's scripts as the runner runs them (bash -e), gh stubbed but for its --jq: what is unreleased decides, against
+// the repo's own last release; a failed lookup or dispatch is a red job, which assigns the PR.
+func TestReleaseBump_whenRun_thenDispatchedOnUnreleasedGoBump(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("no jq to run the job's --jq filters")
+	}
 	files, err := Files(t.TempDir(), parse(t, "dependabot:\n  release: true\n"), Facts{Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +282,7 @@ func TestReleaseBump_whenRun_thenDispatchedOnGoFilesOnly(t *testing.T) {
 	var w struct {
 		Jobs map[string]struct {
 			Steps []struct {
+				If  string `yaml:"if"`
 				Run string `yaml:"run"`
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
@@ -293,40 +291,105 @@ func TestReleaseBump_whenRun_thenDispatchedOnGoFilesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	steps := w.Jobs["release-bump"].Steps
-	if len(steps) != 1 {
-		t.Fatalf("%d steps, want 1", len(steps))
+	if len(steps) != 2 || steps[0].If != "" || steps[1].If != "failure()" {
+		t.Fatalf("steps %+v, want the dispatch and its failure()", steps)
 	}
-	const dispatch = "workflow run release.yaml --repo o/r --ref main -f bump=auto\n"
+	// The stub logs its arguments without the filter, answers releases and compare from the case through --jq, and
+	// fails the call whose arguments contain FAIL (an API error's body lands on stdout, as gh's does).
+	const stub = `#!/bin/sh
+filter= prev= args=
+for a in "$@"; do
+  [ "$prev" != --jq ] || filter="$a"
+  { [ "$a" = --jq ] || [ "$prev" = --jq ]; } || args="$args $a"
+  prev="$a"
+done
+echo "${args# }" >> "$LOG"
+[ -z "$FAIL" ] || case "$args" in *"$FAIL"*) echo '{"message":"Server Error"}'; exit 1 ;; esac
+case "$args" in
+  *"/releases") printf '%s' "$RELEASES" | "$JQ" -r "$filter" ;;
+  *"/compare/"*) printf '%s' "$COMPARE" | "$JQ" -r "$filter" ;;
+esac
+`
+	run := func(t *testing.T, script string, env ...string) (log, out string, err error) {
+		t.Helper()
+		dir := t.TempDir()
+		write(t, dir, "gh", stub)
+		if err := os.Chmod(filepath.Join(dir, "gh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-e", "-c", script)
+		cmd.Env = append(append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "JQ="+jq,
+			"LOG="+filepath.Join(dir, "log"), "GITHUB_REPOSITORY=o/r", "BASE_REF=main", "FAIL="), env...)
+		b, err := cmd.CombinedOutput()
+		l, _ := os.ReadFile(filepath.Join(dir, "log"))
+		return string(l), string(b), err
+	}
+	releases := func(tags ...string) string {
+		var s []string
+		for _, tag := range tags {
+			s = append(s, `{"tag_name":"`+tag+`","draft":false}`)
+		}
+		return "[" + strings.Join(s, ",") + "]"
+	}
+	compare := func(status string, files ...string) string {
+		var s []string
+		for _, f := range files {
+			s = append(s, `{"filename":"`+f+`"}`)
+		}
+		return `{"status":"` + status + `","files":[` + strings.Join(s, ",") + `]}`
+	}
+	many := make([]string, 300)
+	for i := range many {
+		many[i] = "a.go"
+	}
+	// Newest first, as GitHub lists them: a nested module's, a draft, a foreign tag; 1.10.0 beats 1.9.0.
+	mixed := `[{"tag_name":"kit/v9.0.0","draft":false},{"tag_name":"v2.0.0","draft":true},{"tag_name":"nightly","draft":false},` +
+		`{"tag_name":"v1.9.0","draft":false},{"tag_name":"v1.10.0","draft":false},{"tag_name":"3.0.0","draft":false}]`
+	const list, dispatch = "api --paginate repos/o/r/releases\n", "workflow run release.yaml --repo o/r --ref main -f bump=auto\n"
 	for _, tc := range []struct {
-		name, files, fail string
-		dispatched, ok    bool
+		name, prefix, mod, releases, compare, fail string
+		// last is the release compared with, "" when it never gets there.
+		last           string
+		dispatched, ok bool
 	}{
-		{"root go.mod", "README.md\ngo.mod", "", true, true},
-		{"nested go.sum", "backend/go.sum", "", true, true},
-		{"other files", ".github/workflows/x.yaml\ncargo.mod\ngo.mod.bak\ngo.work.sum", "", false, true},
-		{"lookup fails", "go.mod", "api", false, false},
-		{"dispatch fails", "go.mod", "workflow", true, false},
+		{"go.mod changed", "v", "go.mod", releases("v1.0.0"), compare("ahead", "README.md", "go.mod"), "", "v1.0.0", true, true},
+		{"go.sum changed, no prefix", "", "go.mod", releases("1.0.0"), compare("ahead", "go.sum"), "", "1.0.0", true, true},
+		{"go.dir's", "v", "backend/go.mod", releases("v1.0.0"), compare("ahead", "backend/go.mod"), "", "v1.0.0", true, true},
+		// This PR bumped an action; the Go bump merged before it was skipped by release auto, still unreleased.
+		{"earlier skipped Go bump", "v", "go.mod", releases("v1.0.0"), compare("ahead", "go.mod", "go.sum", ".github/workflows/x.yaml"), "", "v1.0.0", true, true},
+		{"not changed", "v", "go.mod", releases("v1.0.0"), compare("ahead", ".github/workflows/x.yaml", "go.mod.bak", "cargo.mod"), "", "v1.0.0", false, true},
+		{"nested module's only", "v", "go.mod", releases("v1.0.0"), compare("ahead", "kit/go.mod", "kit/go.sum"), "", "v1.0.0", false, true},
+		{"released tip", "v", "go.mod", releases("v1.0.0"), compare("identical"), "", "v1.0.0", false, true},
+		{"300 files", "v", "go.mod", releases("v1.0.0"), compare("ahead", many...), "", "v1.0.0", true, true},
+		{"base rewritten", "v", "go.mod", releases("v1.0.0"), compare("diverged"), "", "v1.0.0", true, true},
+		{"the repo's highest release", "v", "go.mod", mixed, compare("identical"), "", "v1.10.0", false, true},
+		{"no release yet", "v", "go.mod", releases(), "", "", "", false, true},
+		{"nested releases only", "v", "go.mod", releases("kit/v0.1.0"), "", "", "", false, true},
+		{"releases lookup fails", "v", "go.mod", releases("v1.0.0"), "", "/releases", "", false, false},
+		{"compare fails", "v", "go.mod", releases("v1.0.0"), compare("ahead", "go.mod"), "/compare/", "v1.0.0", false, false},
+		{"dispatch fails", "v", "go.mod", releases("v1.0.0"), compare("ahead", "go.mod"), "workflow run", "v1.0.0", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			write(t, dir, "gh", "#!/bin/sh\n[ \"$1\" = api ] || echo \"$*\" >> \"$LOG\"\n"+
-				"[ \"$1\" != api ] || printf '%s\\n' \"$FILES\"\n[ \"$1\" != \"$FAIL\" ]\n")
-			if err := os.Chmod(filepath.Join(dir, "gh"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			log := filepath.Join(dir, "log")
-			cmd := exec.Command("bash", "-e", "-c", steps[0].Run)
-			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "LOG="+log,
-				"FILES="+tc.files, "FAIL="+tc.fail, "GITHUB_REPOSITORY=o/r", "PR=7", "BASE_REF=main")
-			out, err := cmd.CombinedOutput()
+			log, out, err := run(t, steps[0].Run, "TAG_PREFIX="+tc.prefix, "GO_MOD="+tc.mod,
+				"GO_SUM="+strings.TrimSuffix(tc.mod, "mod")+"sum", "RELEASES="+tc.releases, "COMPARE="+tc.compare, "FAIL="+tc.fail)
 			if (err == nil) != tc.ok {
 				t.Errorf("%v, want ok %v\n%s", err, tc.ok, out)
 			}
-			got, _ := os.ReadFile(log)
-			if want := map[bool]string{true: dispatch}[tc.dispatched]; string(got) != want {
-				t.Errorf("gh got %q, want %q\n%s", got, want, out)
+			want := list
+			if tc.last != "" {
+				want += "api repos/o/r/compare/" + tc.last + "...main\n"
+			}
+			if tc.dispatched {
+				want += dispatch
+			}
+			if log != want {
+				t.Errorf("gh got:\n%swant:\n%s\n%s", log, want, out)
 			}
 		})
+	}
+	const assign = "api -X POST repos/o/r/issues/7/assignees -f assignees[]=trick77\n"
+	if log, out, err := run(t, steps[1].Run, "PR=7"); err != nil || log != assign {
+		t.Errorf("assign: %v, gh got %q\n%s", err, log, out)
 	}
 }
 

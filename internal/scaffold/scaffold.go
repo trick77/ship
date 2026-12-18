@@ -98,8 +98,10 @@ type data struct {
 	DockerDirs, GoModules []string
 	// Ignore is ship.yaml's dependabot.ignore by ecosystem.
 	Ignore map[string][]config.Ignore
-	// ReleaseOnBump is ship.yaml's dependabot.release.
-	ReleaseOnBump bool
+	// ReleaseOnBump is ship.yaml's dependabot.release; GoMod and GoSum are go.dir's, repo-relative, the files it
+	// compares with the last release (TagPrefix).
+	ReleaseOnBump           bool
+	GoMod, GoSum, TagPrefix string
 }
 
 // Files renders every file ship owns in root. A file whose facts are missing (no origin, no visibility) carries
@@ -110,7 +112,8 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 		Branches: "[" + c.Base + "]", GoDir: c.Go.Dir, GoDirSet: c.Go.Dir != ".",
 		GoDirAbs: abs(c.Go.Dir), DependabotOnly: DependabotOnly, NodeVersion: f.NodeVersion, DockerDirs: f.DockerDirs,
 		Compose: f.Compose, Ignore: map[string][]config.Ignore{}, TypescriptCap: pins.TypescriptCap,
-		Go: c.HasGo(root),
+		Go: c.HasGo(root), GoMod: path.Join(c.Go.Dir, "go.mod"), GoSum: path.Join(c.Go.Dir, "go.sum"),
+		TagPrefix: c.TagPrefix,
 	}
 	var err error
 	if d.ReleaseOnBump, err = c.ReleaseOnBump(root, f.Visibility); err != nil {

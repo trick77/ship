@@ -55,9 +55,11 @@ jobs:
       issues: write
 [[- if .ReleaseOnBump ]]
 
-  # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so a landed go.mod or go.sum bump
-  # dispatches the Release workflow itself. A re-run after a failed dispatch finds the PR merged and dispatches again;
-  # !cancelled(): its check may be red by then, the merge had a green one.
+  # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so the Release workflow is dispatched
+  # here while go.dir's go.mod or go.sum differ from the last release. Asked after every merged bump, not of this PR's
+  # files: release auto skips a commit master has moved past, the next bump's job then picks it up. The release holds
+  # a tree no gate ran on when the base had moved: the disjoint-file merge's accepted risk extends to it.
+  # !cancelled(): a re-run after a failed dispatch may have a red check, the merge had a green one.
   release-bump:
     needs: [dependabot]
     if: >-
@@ -66,18 +68,43 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
-      pull-requests: read
+      contents: read
+      pull-requests: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-        # The lookup on its own line: in a pipe or an if its failure would read as no match, a release skipped unseen.
+          TAG_PREFIX: [[ quote .TagPrefix ]]
+          GO_MOD: [[ quote .GoMod ]]
+          GO_SUM: [[ quote .GoSum ]]
+        # Each lookup an assignment of its own: in a pipe its failure would read as nothing to release.
         run: |
-          files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')"
-          if ! grep -qE '(^|/)go\.(mod|sum)$' <<< "$files"; then
-            echo "::notice::no go.mod or go.sum in this bump: no release"
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')"
+          # The repo's own releases only (tag_prefix, then X.Y.Z): a nested module's are kit/vX.Y.Z.
+          last="$(awk '{ p = ENVIRON["TAG_PREFIX"]; v = substr($0, length(p) + 1) }
+            substr($0, 1, length(p)) == p && v ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ { print v }' <<< "$tags" |
+            sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+          if [ -z "$last" ]; then
+            echo "::notice::no release yet: the first one is cut by hand"
+            exit 0
+          fi
+          last="$TAG_PREFIX$last"
+          # compare lists 300 files at most; more, or a base not ahead of the tag, counts as changed: release auto
+          # decides.
+          changed="$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$BASE_REF" --jq '
+            if (.status == "ahead" or .status == "identical") and ((.files // []) | length) < 300
+            then (.files // [])[].filename else "*" end')"
+          if [ "$changed" != "*" ] && ! grep -qxF -e "$GO_MOD" -e "$GO_SUM" <<< "$changed"; then
+            echo "::notice::$GO_MOD and $GO_SUM unchanged since $last: no release"
             exit 0
           fi
           gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
+      # The PR is merged, so not on github.com/pulls/assigned's default list (open ones): the assignment notifies.
+      - if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/assignees" -f 'assignees[]=trick77' > /dev/null
+          echo "::notice::assigned to trick77: the release dispatch failed"
 [[- end ]]
