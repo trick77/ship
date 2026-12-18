@@ -7,9 +7,29 @@ import (
 	"unicode"
 )
 
-// Dependabot is what ship's dependabot.yaml cannot know of the repo: versions it must never be offered.
+// Dependabot is what ship's dependabot.yaml cannot know of the repo: versions it must never be offered, and whether a
+// landed bump releases.
 type Dependabot struct {
 	Ignore []Ignore `yaml:"ignore"`
+	// Release dispatches the repo's Release workflow (bump auto) once a bump touching a go.mod or go.sum auto-merged:
+	// that merge (GITHUB_TOKEN) starts no push run. Public Go repos only, see ReleaseOnBump.
+	Release bool `yaml:"release"`
+}
+
+const errPrivateRelease = "dependabot.release: a private repo releases on the owner's word only"
+
+// ReleaseOnBump is dependabot.release against what ship.yaml alone does not say: the visibility GitHub answered when
+// visibility: is unset, and whether the repo has Go (the job keys on go.mod and go.sum, without Go it never fires).
+func (c *Config) ReleaseOnBump(root, visibility string) (bool, error) {
+	switch {
+	case !c.Dependabot.Release:
+		return false, nil
+	case visibility == "private":
+		return false, fmt.Errorf("%s: %s", File, errPrivateRelease)
+	case !c.HasGo(root):
+		return false, fmt.Errorf("%s: dependabot.release: no Go, it releases on go.mod and go.sum bumps only", File)
+	}
+	return true, nil
 }
 
 // Ignore keeps one dependency out of an ecosystem's updates, every directory of it. Why is required and lands in
@@ -26,6 +46,9 @@ type Ignore struct {
 var Ecosystems = []string{"gomod", "npm", "docker", "docker-compose", "github-actions"}
 
 func (c *Config) validateDependabot() error {
+	if c.Dependabot.Release && c.Visibility == "private" {
+		return fmt.Errorf("%s: %s", File, errPrivateRelease)
+	}
 	for i, ig := range c.Dependabot.Ignore {
 		if !slices.Contains(Ecosystems, ig.Ecosystem) {
 			return fmt.Errorf("%s: dependabot.ignore[%d]: ecosystem %q, want one of %s", File, i, ig.Ecosystem,
