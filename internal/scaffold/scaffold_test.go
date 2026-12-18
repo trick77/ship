@@ -3,9 +3,12 @@ package scaffold
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
@@ -222,6 +225,108 @@ func TestFiles_whenPublicLibrary_thenCallersOnly(t *testing.T) {
 	if dep := string(byPath(t, files, Dependabot).Want); strings.Contains(dep, "npm") || strings.Contains(dep, "docker") ||
 		!strings.Contains(dep, "directory: /\n") {
 		t.Errorf("dependabot:\n%s", dep)
+	}
+}
+
+const releaseBumpJob = `
+  # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so a landed go.mod or go.sum bump
+  # dispatches the Release workflow itself. A re-run after a failed dispatch finds the PR merged and dispatches again;
+  # !cancelled(): its check may be red by then, the merge had a green one.
+  release-bump:
+    needs: [dependabot]
+    if: >-
+      !cancelled() && needs.dependabot.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # The lookup on its own line: in a pipe or an if its failure would read as no match, a release skipped unseen.
+        run: |
+          files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')"
+          if ! grep -qE '(^|/)go\.(mod|sum)$' <<< "$files"; then
+            echo "::notice::no go.mod or go.sum in this bump: no release"
+            exit 0
+          fi
+          gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
+`
+
+// Off (the tests above hold its bytes) or on, the rest of ci.yaml is the same: the job is appended, nothing else moves.
+func TestFiles_whenDependabotRelease_thenJobAppended(t *testing.T) {
+	for s, want := range map[string]string{
+		"dependabot:\n  release: false\n": publicLibCI,
+		"dependabot:\n  release: true\n":  publicLibCI + releaseBumpJob,
+	} {
+		files, err := Files(t.TempDir(), parse(t, s), Facts{Visibility: "public"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ci := string(byPath(t, files, CI).Want); ci != want {
+			t.Errorf("%q, ci.yaml:\n%s", s, ci)
+		}
+	}
+	if _, err := Files(t.TempDir(), parse(t, "dependabot:\n  release: true\n"), Facts{Visibility: "private"}); err == nil {
+		t.Error("private accepted")
+	}
+}
+
+// The job's script as the runner runs it (bash -e), gh stubbed: a go.mod or go.sum anywhere dispatches, anything else
+// does not, a failed lookup or dispatch is a red job.
+func TestReleaseBump_whenRun_thenDispatchedOnGoFilesOnly(t *testing.T) {
+	files, err := Files(t.TempDir(), parse(t, "dependabot:\n  release: true\n"), Facts{Visibility: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(byPath(t, files, CI).Want, &w); err != nil {
+		t.Fatal(err)
+	}
+	steps := w.Jobs["release-bump"].Steps
+	if len(steps) != 1 {
+		t.Fatalf("%d steps, want 1", len(steps))
+	}
+	const dispatch = "workflow run release.yaml --repo o/r --ref main -f bump=auto\n"
+	for _, tc := range []struct {
+		name, files, fail string
+		dispatched, ok    bool
+	}{
+		{"root go.mod", "README.md\ngo.mod", "", true, true},
+		{"nested go.sum", "backend/go.sum", "", true, true},
+		{"other files", ".github/workflows/x.yaml\ncargo.mod\ngo.mod.bak\ngo.work.sum", "", false, true},
+		{"lookup fails", "go.mod", "api", false, false},
+		{"dispatch fails", "go.mod", "workflow", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "gh", "#!/bin/sh\n[ \"$1\" = api ] || echo \"$*\" >> \"$LOG\"\n"+
+				"[ \"$1\" != api ] || printf '%s\\n' \"$FILES\"\n[ \"$1\" != \"$FAIL\" ]\n")
+			if err := os.Chmod(filepath.Join(dir, "gh"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			log := filepath.Join(dir, "log")
+			cmd := exec.Command("bash", "-e", "-c", steps[0].Run)
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "LOG="+log,
+				"FILES="+tc.files, "FAIL="+tc.fail, "GITHUB_REPOSITORY=o/r", "PR=7", "BASE_REF=main")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.ok {
+				t.Errorf("%v, want ok %v\n%s", err, tc.ok, out)
+			}
+			got, _ := os.ReadFile(log)
+			if want := map[bool]string{true: dispatch}[tc.dispatched]; string(got) != want {
+				t.Errorf("gh got %q, want %q\n%s", got, want, out)
+			}
+		})
 	}
 }
 

@@ -2,7 +2,10 @@ package config
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/trick77/ship/internal/gitx"
 )
 
 func TestParse_whenDependabotIgnore_thenListed(t *testing.T) {
@@ -16,6 +19,56 @@ func TestParse_whenDependabotIgnore_thenListed(t *testing.T) {
 	if len(ig) != 2 || ig[0].Ecosystem != "gomod" || ig[0].Versions != nil ||
 		!slices.Equal(ig[1].Versions, []string{">=12.1.0"}) || ig[1].Why != "drops a diagram type" {
 		t.Errorf("ignore %+v", ig)
+	}
+}
+
+func TestParse_whenDependabotRelease_thenOptInAndNeverPrivate(t *testing.T) {
+	for s, want := range map[string]bool{
+		"":                                false,
+		"dependabot:\n  release: false\n": false,
+		"dependabot:\n  release: true\n":  true,
+		"visibility: public\ndependabot:\n  release: true\n":   true,
+		"visibility: private\ndependabot:\n  release: false\n": false,
+	} {
+		c, err := Parse([]byte(s))
+		if err != nil {
+			t.Fatalf("%q: %v", s, err)
+		}
+		if c.Dependabot.Release != want {
+			t.Errorf("%q: release %v, want %v", s, c.Dependabot.Release, want)
+		}
+	}
+	_, err := Parse([]byte("visibility: private\ndependabot:\n  release: true\n"))
+	if err == nil || !strings.Contains(err.Error(), "a private repo releases on the owner's word only") {
+		t.Errorf("private: %v", err)
+	}
+}
+
+// What Parse cannot see: GitHub's visibility when ship.yaml names none, and a repo of UI alone.
+func TestReleaseOnBump_whenPrivateOrNoGo_thenError(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := gitx.Git(dir, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		yaml, visibility string
+		want             bool
+		err              string
+	}{
+		{"dependabot:\n  release: true\n", "public", true, ""},
+		{"dependabot:\n  release: true\n", "private", false, "private repo"},
+		{"ui: {}\ndependabot:\n  release: true\n", "public", false, "no Go"},
+		{"ui: {}\ngo: {}\ndependabot:\n  release: true\n", "public", true, ""},
+		{"ui: {}\n", "private", false, ""},
+	} {
+		c, err := Parse([]byte(tc.yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.ReleaseOnBump(dir, tc.visibility)
+		if got != tc.want || (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%q %s: %v, %v; want %v, %q", tc.yaml, tc.visibility, got, err, tc.want, tc.err)
+		}
 	}
 }
 

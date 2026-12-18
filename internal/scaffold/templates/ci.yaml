@@ -53,3 +53,31 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+[[- if .ReleaseOnBump ]]
+
+  # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so a landed go.mod or go.sum bump
+  # dispatches the Release workflow itself. A re-run after a failed dispatch finds the PR merged and dispatches again;
+  # !cancelled(): its check may be red by then, the merge had a green one.
+  release-bump:
+    needs: [dependabot]
+    if: >-
+      !cancelled() && needs.dependabot.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        # The lookup on its own line: in a pipe or an if its failure would read as no match, a release skipped unseen.
+        run: |
+          files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')"
+          if ! grep -qE '(^|/)go\.(mod|sum)$' <<< "$files"; then
+            echo "::notice::no go.mod or go.sum in this bump: no release"
+            exit 0
+          fi
+          gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
+[[- end ]]

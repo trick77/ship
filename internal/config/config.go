@@ -60,7 +60,7 @@ type Config struct {
 	Visibility string `yaml:"visibility"`
 	// Allow excuses conform rules, each with its why.
 	Allow []Allow `yaml:"allow"`
-	// Dependabot adds the repo's ignores to ship's dependabot.yaml.
+	// Dependabot adds the repo's ignores to ship's dependabot.yaml and opts into a release on a landed Go bump.
 	Dependabot Dependabot `yaml:"dependabot"`
 	// goKey: ship.yaml names go: (HasGo).
 	goKey bool

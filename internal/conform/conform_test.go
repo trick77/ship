@@ -761,6 +761,36 @@ func TestRun_whenLibrary_thenAppRulesSkipped(t *testing.T) {
 	}
 }
 
+// dependabot.release: init writes the extra job and every rule takes it; private by GitHub's word alone fails.
+func TestRun_whenDependabotRelease_thenPublicOnly(t *testing.T) {
+	r := newRepo(t, map[string]string{"go.mod": "module example.com/lib\n\ngo 1.27.1\n", "lib.go": "package lib\n",
+		"AGENTS.md": agentsMD})
+	const ship = "dependabot:\n  release: true\n"
+	const private = "ship.yaml: dependabot.release: a private repo releases on the owner's word only"
+	if err := Init(r.dir, r.config(ship), r.opts, false); err == nil || err.Error() != private {
+		t.Errorf("private init: %v", err)
+	}
+	if out, err := r.run(ship); err == nil || !strings.Contains(out, "FAIL scaffold: "+private) {
+		t.Errorf("private: %v\n%s", err, out)
+	}
+	r.opts.Getenv = fakeEnv(map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_EVENT_PATH": r.event(false)})
+	if err := Init(r.dir, r.config(ship), r.opts, false); err != nil {
+		t.Fatal(err)
+	}
+	if ci := r.read(scaffold.CI); !strings.Contains(ci, "\n  release-bump:\n") {
+		t.Errorf("init wrote no release-bump job:\n%s", ci)
+	}
+	out, err := r.run(ship)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, s := range []string{"ok scaffold", "ok workflows", "ok visibility", "ok dependabot"} {
+		if !strings.Contains(out, s+"\n") {
+			t.Errorf("no %q in:\n%s", s, out)
+		}
+	}
+}
+
 // A repo of UI alone at the root (no go:, no go.mod): the Go rules skip, no vuln caller or gomod entry is wanted,
 // and vite's coverage lands at the root's coverage/ui. A go.mod anywhere is a Go repo that forgot go:.
 func TestRun_whenUIOnlyAtRoot_thenGoRulesSkipped(t *testing.T) {
