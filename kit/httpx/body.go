@@ -33,6 +33,11 @@ type DecodeOptions struct {
 	// AllowEmpty accepts an empty body and leaves dst as it was: a route where a bare POST means the default. A body
 	// that is there must still parse.
 	AllowEmpty bool
+	// Strict refuses an object with a field dst does not declare, at any depth, as a body that does not parse: a
+	// client's typo fails instead of silently meaning the default. The 400 does not name the field. It binds struct
+	// fields only, a map takes every key and a type with its own UnmarshalJSON decides for itself; names match
+	// case-insensitively, as encoding/json has it.
+	Strict bool
 }
 
 // DecodeJSON reads at most limit bytes of JSON from r into dst. It answers 413 for a body over the limit and 400 for
@@ -53,6 +58,9 @@ func DecodeJSONWith(w http.ResponseWriter, r *http.Request, dst any, limit int64
 	}
 	r.Body = http.MaxBytesReader(base(w), r.Body, limit)
 	dec := json.NewDecoder(r.Body)
+	if o.Strict {
+		dec.DisallowUnknownFields()
+	}
 	err := dec.Decode(dst)
 	if invalid := (*json.InvalidUnmarshalError)(nil); errors.As(err, &invalid) {
 		// dst is not a non-nil pointer: the handler's bug, which a 400 would pass off as the client's.
