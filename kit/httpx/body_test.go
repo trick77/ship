@@ -64,6 +64,54 @@ func TestDecodeJSON(t *testing.T) {
 	}
 }
 
+func TestDecodeJSONStrict(t *testing.T) {
+	type body struct {
+		URL  string `json:"url"`
+		Opts struct {
+			Depth int `json:"depth"`
+		} `json:"opts"`
+	}
+	strict := DecodeOptions{Strict: true}
+	tests := []struct {
+		name    string
+		body    string
+		opts    DecodeOptions
+		wantMsg string // "" = accepted
+	}{
+		{name: "known fields", body: `{"url":"x","opts":{"depth":2}}`, opts: strict},
+		{name: "unknown field", body: `{"url":"x","sneaky":"hunter2"}`, opts: strict, wantMsg: "malformed request"},
+		{name: "unknown nested field", body: `{"url":"x","opts":{"depth":2,"sneaky":"hunter2"}}`, opts: strict,
+			wantMsg: "malformed request"},
+		{name: "own message", body: `{"sneaky":"hunter2"}`, opts: DecodeOptions{Strict: true, BadRequest: "url is required"},
+			wantMsg: "url is required"},
+		{name: "unknown field by default", body: `{"url":"x","sneaky":"hunter2"}`},
+		{name: "empty allowed", body: ``, opts: DecodeOptions{Strict: true, AllowEmpty: true}},
+		{name: "unknown field with empty allowed", body: `{"sneaky":"hunter2"}`,
+			opts: DecodeOptions{Strict: true, AllowEmpty: true}, wantMsg: "malformed request"},
+		{name: "empty", body: ``, opts: strict, wantMsg: "malformed request"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body))
+			ok := DecodeJSONWith(rec, r, &body{}, 1<<10, tt.opts)
+			if ok != (tt.wantMsg == "") {
+				t.Fatalf("ok = %v, answer %q", ok, rec.Body)
+			}
+			if ok {
+				if rec.Body.Len() != 0 {
+					t.Errorf("accepted, but wrote %q", rec.Body)
+				}
+				return
+			}
+			// The whole body, so neither the field's name nor its value can be in it.
+			if want := `{"error":"` + tt.wantMsg + `"}` + "\n"; rec.Code != 400 || rec.Body.String() != want {
+				t.Errorf("answer = %d %q, want 400 %q", rec.Code, rec.Body, want)
+			}
+		})
+	}
+}
+
 // The 413 has to reach net/http's own response through the wrappers, or the connection is not closed after it.
 func TestDecodeJSONClosesConnectionBehindWrappers(t *testing.T) {
 	h := Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
