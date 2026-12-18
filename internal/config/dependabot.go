@@ -11,8 +11,9 @@ import (
 // landed bump releases.
 type Dependabot struct {
 	Ignore []Ignore `yaml:"ignore"`
-	// Release dispatches the repo's Release workflow (bump auto) once a bump touching a go.mod or go.sum auto-merged:
-	// that merge (GITHUB_TOKEN) starts no push run. Public Go repos only, see ReleaseOnBump.
+	// Release dispatches the repo's Release workflow (bump auto) after an auto-merged bump, when go.dir's go.mod or
+	// go.sum changed since the last release: that merge (GITHUB_TOKEN) starts no push run. Public Go repos only, see
+	// ReleaseOnBump.
 	Release bool `yaml:"release"`
 }
 

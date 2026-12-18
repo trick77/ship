@@ -118,6 +118,53 @@ func shipTagged(t *testing.T, msg string) (work string, git func(...string)) {
 	return work, git
 }
 
+// A second dispatch for a released commit is green, auto alone; a tag without its finished release stays the error.
+func TestRun_whenHeadTagged_thenAutoSkipsOnlyPublished(t *testing.T) {
+	const images = "images:\n  - {}\n"
+	for _, tc := range []struct {
+		name, bump, yaml, gh string
+		skipped              bool
+	}{
+		{"published", Auto, "", "echo false", true},
+		{"draft", Auto, "", "echo true", false},
+		{"no release or lookup failed", Auto, "", "echo 'release not found' >&2; exit 1", false},
+		// The moving tags come after the release: it does not prove an image release complete.
+		{"images", Auto, images, "echo false", false},
+		{"patch", "patch", "", "echo false", false},
+		{"minor", "minor", "", "echo false", false},
+		{"major", "major", "", "echo false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, _ := shipTagged(t, "lib: add")
+			log := fakeTools(t, "")
+			script := "#!/bin/sh\necho gh \"$@\" >> " + log + "\n" + tc.gh + "\n"
+			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "gh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c, err := config.Parse([]byte("tag_prefix: v\n" + tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := capture(t, func() error { return Run(work, c, Options{Bump: tc.bump}) })
+			if tc.skipped {
+				if err != nil || !strings.Contains(out, "SKIPPED: HEAD") || !strings.Contains(out, "already released as v1.1.0") {
+					t.Errorf("%v\n%s", err, out)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "already tagged v1.1.0") {
+				t.Errorf("%v\n%s", err, out)
+			}
+			calls, _ := os.ReadFile(log)
+			want := ""
+			if tc.bump == Auto && tc.yaml == "" {
+				want = "gh release view v1.1.0 --repo o/r --json isDraft --jq .isDraft\n"
+			}
+			if string(calls) != want {
+				t.Errorf("calls %q, want %q", calls, want)
+			}
+		})
+	}
+}
+
 func TestRunAuto_whenShippedFileMovedIntoTestdata_thenReleased(t *testing.T) {
 	work, git := shipTagged(t, "lib: add")
 	if err := os.Mkdir(filepath.Join(work, "testdata"), 0o755); err != nil {

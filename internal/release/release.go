@@ -160,6 +160,11 @@ func Run(root string, c *config.Config, o Options) error {
 	// rerun would otherwise move on to the next version and leave this one half done for good.
 	if v := Latest(atHead, c.TagPrefix); v != (Version{}) {
 		t := c.TagPrefix + v.String()
+		// Two dispatches for one commit (dependabot.release, two bumps landing together): the second has nothing left
+		// to do. Never with images: their moving tags come after the GitHub release, which so proves nothing.
+		if o.Bump == Auto && len(c.Images) == 0 && published(root, t) {
+			return skipped("HEAD %s is already released as %s", shortSHA(head), t)
+		}
 		return fmt.Errorf("HEAD is already tagged %s on origin: nothing new to release. If that release is "+
 			"incomplete: with its images pushed, finish it (gh release create %s, then docker buildx imagetools "+
 			"create the moving tags); without them (a killed build), give the number back and rerun: "+
@@ -365,6 +370,18 @@ func Run(root string, c *config.Config, o Options) error {
 	}
 	fmt.Printf("ship: released %s\n", tag)
 	return nil
+}
+
+// published reports whether tag has its GitHub release, no draft. A failed lookup is a no: the caller's error stands.
+func published(root, tag string) bool {
+	repo, err := repoSlug(root)
+	if err != nil {
+		return false
+	}
+	cmd := exec.Command("gh", "release", "view", tag, "--repo", repo, "--json", "isDraft", "--jq", ".isDraft") //nolint:gosec // gh with ship's own arguments
+	cmd.Dir, cmd.Stderr = root, os.Stderr
+	out, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(out)) == "false"
 }
 
 // remoteTags lists origin's tag names, those pointing at head and each tag's commit (an annotated tag via its

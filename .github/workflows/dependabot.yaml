@@ -25,10 +25,11 @@ name: Dependabot
 #
 # Consumers: no dispatch after the merge, CI has no push trigger and a merge never starts a release (private repos
 # release on the owner's word only), but for a public Go repo with ship.yaml dependabot.release: its CI dispatches the
-# Release workflow on output merged when the bump touched a go.mod or go.sum; the caller's !cancelled(): a red gate
-# still assigns (seen: flow's red runs of 2026-12-13), a run superseded by a newer push does not. ship itself differs: majors: true (no major assigned), no !cancelled() (a red gate is seen there),
-# a dispatch on output merged (its master run releases). Its disjoint-file risk is larger (consumers run its master),
-# accepted by the owner: that dispatched master run catches a break within minutes.
+# Release workflow on output merged when go.dir's go.mod or go.sum changed since the last release; the caller's
+# !cancelled(): a red gate still assigns, a run superseded by a newer push does not. ship itself differs: majors: true
+# (no major assigned), no !cancelled() (a red gate is seen there), a dispatch on output merged (its master run
+# releases). Its disjoint-file risk is larger (consumers run its master), accepted by the owner: that dispatched master
+# run catches a break within minutes.
 on:
   workflow_call:
     inputs:

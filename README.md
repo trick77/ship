@@ -65,7 +65,7 @@ dependabot:           # ignores for ship's dependabot.yaml: under every entry of
   ignore:             # an ecosystem the file has no entry for fails init and conform
     - { ecosystem: npm, dependency: mermaid, versions: [">=12.1.0"], why: drops a diagram type }
     - { ecosystem: gomod, dependency: example.com/pair, why: bumped by hand with its twin }   # no versions: all
-  release: false      # true: an auto-merged go.mod/go.sum bump releases (auto); public Go repos only
+  release: false      # true: an auto-merged bump of go.dir's go.mod/go.sum releases (auto); public Go repos only
 ```
 
 A platform other than amd64 builds under QEMU on the amd64 runner: every `RUN` in its stages is emulated, several
@@ -234,10 +234,13 @@ The CI caller's `dependabot` job squash-merges a routine Dependabot PR once the 
 and assigns the rest to trick77 (semver-major in the head commit's `updated-dependencies`, no update-type there and
 the PR title's from/to differing in the leading number or several dependencies, no block at all, a `*-major` group, a
 red gate, a failed merge). The merge starts no release, unless ship.yaml says `dependabot: { release: true }`: a
-`release-bump` job then dispatches the repo's `release.yaml` with `bump=auto` on the base branch when the PR changed a
-`go.mod` or `go.sum` at any depth (a GITHUB_TOKEN merge starts no push run, a push trigger there never fires). That
-releases the repo, never a nested module (`-dir`). Off by default; an error in a private repo (it releases on the
-owner's word only) and in one without Go.
+`release-bump` job then dispatches the repo's `release.yaml` with `bump=auto` on the base branch (a GITHUB_TOKEN merge
+starts no push run, a push trigger there never fires). It runs after every merged bump and asks what is unreleased, not
+what this PR changed: go.dir's own `go.mod` or `go.sum` differ between the repo's last release and the base's tip, so
+the next merged bump picks up one whose release was skipped (the base moved on before it ran). No release yet: none is
+dispatched, the first is cut by hand. A nested module's bump (`go.modules`) releases nothing. A failed job assigns the
+PR to trick77. The accepted risk of merging across disjoint files extends to that release: no gate ran on the combined
+tree. Off by default; an error in a private repo (it releases on the owner's word only) and in one without Go.
 `ship init -diff` prints the difference, writes nothing, exits 1 when anything differs.
 A `scaffold` allow naming a `path` keeps that existing file out of `ship init`/`-fix` (canon updates stop reaching
 it until the allow goes; `-diff` lists it by name, never counted); conform still reports it as allowed.
