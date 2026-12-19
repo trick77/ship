@@ -238,8 +238,9 @@ red gate, a failed merge). The merge starts no release, unless ship.yaml says `d
 starts no push run, a push trigger there never fires). It runs after every bump that job merged and asks what is
 unreleased, not what this PR changed: a Dependabot commit since the repo's last release touched go.dir's own `go.mod`
 or `go.sum`, so the next merged bump picks up one whose release was skipped (the base moved on before it ran). The
-release holds everything since the last tag, but a `go.mod` change by hand alone starts none, nor does a bump merged by
-hand (a major): release it by hand. No release yet: none is dispatched, the first is cut by hand. A nested module's
+release holds everything since the last tag, but a `go.mod` change by hand alone starts none. A bump merged by hand (a
+major) starts none at once: release it by hand, or the next bump that job merges does, with `auto`. So does one
+reverted before its release: the commit still counts. No release yet: none is dispatched, the first is cut by hand. A nested module's
 bump (`go.modules`) releases nothing. A failed job assigns the PR to trick77, a failed Release run does not. The accepted risk of merging across disjoint files extends to that release: no gate ran on the combined
 tree. Off by default; an error in a private repo (it releases on the owner's word only) and in one without Go.
 `ship init -diff` prints the difference, writes nothing, exits 1 when anything differs.
