@@ -235,11 +235,12 @@ and assigns the rest to trick77 (semver-major in the head commit's `updated-depe
 the PR title's from/to differing in the leading number or several dependencies, no block at all, a `*-major` group, a
 red gate, a failed merge). The merge starts no release, unless ship.yaml says `dependabot: { release: true }`: a
 `release-bump` job then dispatches the repo's `release.yaml` with `bump=auto` on the base branch (a GITHUB_TOKEN merge
-starts no push run, a push trigger there never fires). It runs after every merged bump and asks what is unreleased, not
-what this PR changed: go.dir's own `go.mod` or `go.sum` differ between the repo's last release and the base's tip, so
-the next merged bump picks up one whose release was skipped (the base moved on before it ran). No release yet: none is
-dispatched, the first is cut by hand. A nested module's bump (`go.modules`) releases nothing. A failed job assigns the
-PR to trick77. The accepted risk of merging across disjoint files extends to that release: no gate ran on the combined
+starts no push run, a push trigger there never fires). It runs after every bump that job merged and asks what is
+unreleased, not what this PR changed: a Dependabot commit since the repo's last release touched go.dir's own `go.mod`
+or `go.sum`, so the next merged bump picks up one whose release was skipped (the base moved on before it ran). The
+release holds everything since the last tag, but a `go.mod` change by hand alone starts none, nor does a bump merged by
+hand (a major): release it by hand. No release yet: none is dispatched, the first is cut by hand. A nested module's
+bump (`go.modules`) releases nothing. A failed job assigns the PR to trick77, a failed Release run does not. The accepted risk of merging across disjoint files extends to that release: no gate ran on the combined
 tree. Off by default; an error in a private repo (it releases on the owner's word only) and in one without Go.
 `ship init -diff` prints the difference, writes nothing, exits 1 when anything differs.
 A `scaffold` allow naming a `path` keeps that existing file out of `ship init`/`-fix` (canon updates stop reaching
