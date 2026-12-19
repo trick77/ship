@@ -99,7 +99,7 @@ type data struct {
 	// Ignore is ship.yaml's dependabot.ignore by ecosystem.
 	Ignore map[string][]config.Ignore
 	// ReleaseOnBump is ship.yaml's dependabot.release; GoMod and GoSum are go.dir's, repo-relative, the files it
-	// compares with the last release (TagPrefix).
+	// looks for in Dependabot's commits since the last release (TagPrefix).
 	ReleaseOnBump           bool
 	GoMod, GoSum, TagPrefix string
 }

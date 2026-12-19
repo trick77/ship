@@ -2,6 +2,7 @@ package scaffold
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -294,8 +295,8 @@ func TestReleaseBump_whenRun_thenDispatchedOnUnreleasedGoBump(t *testing.T) {
 	if len(steps) != 2 || steps[0].If != "" || steps[1].If != "failure()" {
 		t.Fatalf("steps %+v, want the dispatch and its failure()", steps)
 	}
-	// The stub logs its arguments without the filter, answers releases and compare from the case through --jq, and
-	// fails the call whose arguments contain FAIL (an API error's body lands on stdout, as gh's does).
+	// The stub logs its arguments without the filter, answers releases, compare and commits from the case through --jq,
+	// and fails the call whose arguments contain FAIL (an API error's body lands on stdout, as gh's does).
 	const stub = `#!/bin/sh
 filter= prev= args=
 for a in "$@"; do
@@ -308,6 +309,7 @@ echo "${args# }" >> "$LOG"
 case "$args" in
   *"/releases") printf '%s' "$RELEASES" | "$JQ" -r "$filter" ;;
   *"/compare/"*) printf '%s' "$COMPARE" | "$JQ" -r "$filter" ;;
+  *"/commits/"*) printf '%s' "$COMPARE" | "$JQ" ".commits[] | select(.sha == \"${args##*/}\")" | "$JQ" -r "$filter" ;;
 esac
 `
 	run := func(t *testing.T, script string, env ...string) (log, out string, err error) {
@@ -331,43 +333,51 @@ esac
 		}
 		return "[" + strings.Join(s, ",") + "]"
 	}
-	compare := func(status string, files ...string) string {
+	// Each commit is "author file...", its sha c0, c1...; author "-" is one GitHub knows no account for.
+	compare := func(commits ...string) string {
 		var s []string
-		for _, f := range files {
-			s = append(s, `{"filename":"`+f+`"}`)
+		for i, c := range commits {
+			f := strings.Fields(c)
+			author := `{"login":"` + f[0] + `"}`
+			if f[0] == "-" {
+				author = "null"
+			}
+			s = append(s, fmt.Sprintf(`{"sha":"c%d","author":%s,"files":[{"filename":"%s"}]}`, i, author,
+				strings.Join(f[1:], `"},{"filename":"`)))
 		}
-		return `{"status":"` + status + `","files":[` + strings.Join(s, ",") + `]}`
+		return `{"commits":[` + strings.Join(s, ",") + `]}`
 	}
-	many := make([]string, 300)
-	for i := range many {
-		many[i] = "a.go"
-	}
+	const bot = "dependabot[bot] "
 	// Newest first, as GitHub lists them: a nested module's, a draft, a foreign tag; 1.10.0 beats 1.9.0.
 	mixed := `[{"tag_name":"kit/v9.0.0","draft":false},{"tag_name":"v2.0.0","draft":true},{"tag_name":"nightly","draft":false},` +
 		`{"tag_name":"v1.9.0","draft":false},{"tag_name":"v1.10.0","draft":false},{"tag_name":"3.0.0","draft":false}]`
 	const list, dispatch = "api --paginate repos/o/r/releases\n", "workflow run release.yaml --repo o/r --ref main -f bump=auto\n"
 	for _, tc := range []struct {
 		name, prefix, mod, releases, compare, fail string
-		// last is the release compared with, "" when it never gets there.
-		last           string
+		// last is the release compared with, "" when it never gets there; looked are the commits whose files it read.
+		last, looked   string
 		dispatched, ok bool
 	}{
-		{"go.mod changed", "v", "go.mod", releases("v1.0.0"), compare("ahead", "README.md", "go.mod"), "", "v1.0.0", true, true},
-		{"go.sum changed, no prefix", "", "go.mod", releases("1.0.0"), compare("ahead", "go.sum"), "", "1.0.0", true, true},
-		{"go.dir's", "v", "backend/go.mod", releases("v1.0.0"), compare("ahead", "backend/go.mod"), "", "v1.0.0", true, true},
+		{"go.mod bumped", "v", "go.mod", releases("v1.0.0"), compare(bot + "README.md go.mod"), "", "v1.0.0", "c0", true, true},
+		{"go.sum bumped, no prefix", "", "go.mod", releases("1.0.0"), compare(bot + "go.sum"), "", "1.0.0", "c0", true, true},
+		{"go.dir's", "v", "backend/go.mod", releases("v1.0.0"), compare(bot + "backend/go.mod"), "", "v1.0.0", "c0", true, true},
 		// This PR bumped an action; the Go bump merged before it was skipped by release auto, still unreleased.
-		{"earlier skipped Go bump", "v", "go.mod", releases("v1.0.0"), compare("ahead", "go.mod", "go.sum", ".github/workflows/x.yaml"), "", "v1.0.0", true, true},
-		{"not changed", "v", "go.mod", releases("v1.0.0"), compare("ahead", ".github/workflows/x.yaml", "go.mod.bak", "cargo.mod"), "", "v1.0.0", false, true},
-		{"nested module's only", "v", "go.mod", releases("v1.0.0"), compare("ahead", "kit/go.mod", "kit/go.sum"), "", "v1.0.0", false, true},
-		{"released tip", "v", "go.mod", releases("v1.0.0"), compare("identical"), "", "v1.0.0", false, true},
-		{"300 files", "v", "go.mod", releases("v1.0.0"), compare("ahead", many...), "", "v1.0.0", true, true},
-		{"base rewritten", "v", "go.mod", releases("v1.0.0"), compare("diverged"), "", "v1.0.0", true, true},
-		{"the repo's highest release", "v", "go.mod", mixed, compare("identical"), "", "v1.10.0", false, true},
-		{"no release yet", "v", "go.mod", releases(), "", "", "", false, true},
-		{"nested releases only", "v", "go.mod", releases("kit/v0.1.0"), "", "", "", false, true},
-		{"releases lookup fails", "v", "go.mod", releases("v1.0.0"), "", "/releases", "", false, false},
-		{"compare fails", "v", "go.mod", releases("v1.0.0"), compare("ahead", "go.mod"), "/compare/", "v1.0.0", false, false},
-		{"dispatch fails", "v", "go.mod", releases("v1.0.0"), compare("ahead", "go.mod"), "workflow run", "v1.0.0", true, false},
+		{"earlier skipped Go bump", "v", "go.mod", releases("v1.0.0"),
+			compare("trick77 a.go", bot+"go.mod go.sum", bot+".github/workflows/x.yaml"), "", "v1.0.0", "c1", true, true},
+		{"Go bump is the last commit", "v", "go.mod", releases("v1.0.0"), compare(bot+"x.yaml", bot+"go.mod"), "", "v1.0.0", "c0 c1", true, true},
+		// A dependency added by hand waits for its release by hand, whatever Dependabot merges meanwhile.
+		{"go.mod changed by hand", "v", "go.mod", releases("v1.0.0"),
+			compare("trick77 go.mod go.sum", "- go.mod", bot+".github/workflows/x.yaml"), "", "v1.0.0", "c2", false, true},
+		{"not bumped", "v", "go.mod", releases("v1.0.0"), compare(bot + "go.mod.bak cargo.mod"), "", "v1.0.0", "c0", false, true},
+		{"nested module's only", "v", "go.mod", releases("v1.0.0"), compare(bot + "kit/go.mod kit/go.sum"), "", "v1.0.0", "c0", false, true},
+		{"released tip", "v", "go.mod", releases("v1.0.0"), compare(), "", "v1.0.0", "", false, true},
+		{"the repo's highest release", "v", "go.mod", mixed, compare(), "", "v1.10.0", "", false, true},
+		{"no release yet", "v", "go.mod", releases(), "", "", "", "", false, true},
+		{"nested releases only", "v", "go.mod", releases("kit/v0.1.0"), "", "", "", "", false, true},
+		{"releases lookup fails", "v", "go.mod", releases("v1.0.0"), "", "/releases", "", "", false, false},
+		{"compare fails", "v", "go.mod", releases("v1.0.0"), compare(bot + "go.mod"), "/compare/", "v1.0.0", "", false, false},
+		{"commit lookup fails", "v", "go.mod", releases("v1.0.0"), compare(bot + "go.mod"), "/commits/", "v1.0.0", "c0", false, false},
+		{"dispatch fails", "v", "go.mod", releases("v1.0.0"), compare(bot + "go.mod"), "workflow run", "v1.0.0", "c0", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log, out, err := run(t, steps[0].Run, "TAG_PREFIX="+tc.prefix, "GO_MOD="+tc.mod,
@@ -377,7 +387,10 @@ esac
 			}
 			want := list
 			if tc.last != "" {
-				want += "api repos/o/r/compare/" + tc.last + "...main\n"
+				want += "api --paginate repos/o/r/compare/" + tc.last + "...main?per_page=100\n"
+			}
+			for _, sha := range strings.Fields(tc.looked) {
+				want += "api --paginate repos/o/r/commits/" + sha + "\n"
 			}
 			if tc.dispatched {
 				want += dispatch

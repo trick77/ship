@@ -56,9 +56,10 @@ jobs:
 [[- if .ReleaseOnBump ]]
 
   # ship.yaml dependabot.release: the merge (GITHUB_TOKEN) starts no push run, so the Release workflow is dispatched
-  # here while go.dir's go.mod or go.sum differ from the last release. Asked after every merged bump, not of this PR's
-  # files: release auto skips a commit master has moved past, the next bump's job then picks it up. The release holds
-  # a tree no gate ran on when the base had moved: the disjoint-file merge's accepted risk extends to it.
+  # here while a Dependabot commit since the last release touched go.dir's go.mod or go.sum (a change by hand there
+  # waits for its release by hand). Asked after every merged bump, not of this PR's files: release auto skips a commit
+  # master has moved past, the next bump's job then picks it up. The release holds a tree no gate ran on when the base
+  # had moved: the disjoint-file merge's accepted risk extends to it.
   # !cancelled(): a re-run after a failed dispatch may have a red check, the merge had a green one.
   release-bump:
     needs: [dependabot]
@@ -89,16 +90,16 @@ jobs:
             exit 0
           fi
           last="$TAG_PREFIX$last"
-          # compare lists 300 files at most; more, or a base not ahead of the tag, counts as changed: release auto
-          # decides.
-          changed="$(gh api "repos/$GITHUB_REPOSITORY/compare/$last...$BASE_REF" --jq '
-            if (.status == "ahead" or .status == "identical") and ((.files // []) | length) < 300
-            then (.files // [])[].filename else "*" end')"
-          if [ "$changed" != "*" ] && ! grep -qxF -e "$GO_MOD" -e "$GO_SUM" <<< "$changed"; then
-            echo "::notice::$GO_MOD and $GO_SUM unchanged since $last: no release"
-            exit 0
-          fi
-          gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
+          bumps="$(gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$last...$BASE_REF?per_page=100" \
+            --jq '.commits[] | select(.author.login == "dependabot[bot]") | .sha')"
+          for sha in $bumps; do
+            files="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha" --jq '.files[].filename')"
+            if grep -qxF -e "$GO_MOD" -e "$GO_SUM" <<< "$files"; then
+              gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$BASE_REF" -f bump=auto
+              exit 0
+            fi
+          done
+          echo "::notice::no Dependabot bump of $GO_MOD or $GO_SUM since $last: no release"
       # The PR is merged, so not on github.com/pulls/assigned's default list (open ones): the assignment notifies.
       - if: failure()
         env:
