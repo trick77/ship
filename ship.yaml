@@ -8,10 +8,11 @@ go:
 images:
   - suffix: -agent
     containerfile: agent/Containerfile
-    accept:
-      - id: CVE-2026-78661
-        path: usr/local/libexec/docker/cli-plugins/docker-compose
-        why: golang.org/x/net/html in the docker-compose plugin copied from docker:cli; compose has no release with x/net 0.62 yet and the plugin does not call the html package (govulncheck -mode binary)
+    vendored:
+      - path: usr/local/bin/docker
+        why: copied from docker:cli, fixes come with Docker's next build; talks to the local docker socket
+      - path: usr/local/libexec/docker/cli-plugins/docker-compose
+        why: copied from docker:cli, fixes come with Docker's next build; runs without network, against the local docker socket
 # ship is where the canon lives, not a consumer of it.
 allow:
   - rule: scaffold

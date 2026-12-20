@@ -321,10 +321,25 @@ func Run(root string, c *config.Config, o Options) error {
 				}
 			}
 		}
+		var vendored []string
+		for _, v := range c.Images[i].Vendored {
+			vendored = append(vendored, v.Path)
+			why := strings.TrimSpace(v.Why)
+			fmt.Printf("ship: %s: scan findings only warn in vendored %s: %s\n", names[i], v.Path, why)
+			accepted = append(accepted, fmt.Sprintf("Vendored in %s, scan findings only warn: %s: %s", names[i], v.Path, why))
+		}
 		for _, p := range platforms[i] {
-			if err := run(root, o.DryRun, "docker", trivyArgs(ref, p, ignoreFile)...); err != nil {
+			if err := run(root, o.DryRun, "docker", trivyArgs(ref, p, trivyScan{ignoreFile: ignoreFile, skip: vendored})...); err != nil {
 				return unclaim(fmt.Errorf("trivy %s %s failed (a HIGH/CRITICAL with a fix listed above: bump the base "+
 					"image or dependency, or accept it in ship.yaml with a why): %w", ref, p, err))
+			}
+			if len(vendored) == 0 {
+				continue
+			}
+			// The rest of the image just passed: what this scan lists sits in the vendored files.
+			fmt.Printf("ship: %s %s: findings in vendored files, warnings only:\n", names[i], p)
+			if err := run(root, o.DryRun, "docker", trivyArgs(ref, p, trivyScan{ignoreFile: ignoreFile, warn: true})...); err != nil {
+				fmt.Printf("ship: warning: vendored files of %s %s not scanned: %v\n", names[i], p, err)
 			}
 		}
 	}

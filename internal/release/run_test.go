@@ -384,7 +384,7 @@ func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
 		t.Errorf("accepting image's scan: %s", agent)
 	}
 	plain := trivyLine(t, out, "ghcr.io/o/r@<digest>")
-	if want := "+ docker " + strings.Join(trivyArgs("ghcr.io/o/r@<digest>", "linux/amd64", ""), " "); plain != want ||
+	if want := "+ docker " + strings.Join(trivyArgs("ghcr.io/o/r@<digest>", "linux/amd64", trivyScan{}), " "); plain != want ||
 		!strings.HasSuffix(plain, " ghcr.io/aquasecurity/trivy:"+pins.Trivy+" image --scanners vuln --no-progress --exit-code 1 "+
 			"--severity HIGH,CRITICAL --ignore-unfixed --platform linux/amd64 ghcr.io/o/r@<digest>") {
 		t.Errorf("other image's scan changed:\n got %s\nwant %s", plain, want)
@@ -447,6 +447,73 @@ func TestRun_whenImageAccepts_thenIgnoreFileHoldsThem(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(log), "0.trivyignore.yaml")); err == nil {
 		t.Error("ignore file written for the image without accept")
+	}
+}
+
+const vendoredYAML = "images:\n  - {}\n  - suffix: -agent\n    vendored:\n" +
+	"      - { path: usr/local/bin/x, why: copied from upstream }\n"
+
+// The scan that can fail leaves the vendored file out; a second one lists its findings.
+func TestRun_whenImageVendors_thenFileOnlyWarns(t *testing.T) {
+	work := clone(t)
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	log := fakeTools(t, "")
+	c, err := config.Parse([]byte(vendoredYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) }); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	calls := string(b)
+	gate := strings.Index(calls, "--exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --skip-files usr/local/bin/x "+
+		"--platform linux/amd64 ghcr.io/o/r-agent@sha256:feed")
+	warn := strings.Index(calls, "--exit-code 0 --severity HIGH,CRITICAL --ignore-unfixed "+
+		"--platform linux/amd64 ghcr.io/o/r-agent@sha256:feed")
+	if gate < 0 || warn < gate {
+		t.Fatalf("want the failing scan without the file, then the warning one:\n%s", calls)
+	}
+	if plain := trivyLine(t, calls, "ghcr.io/o/r@sha256:feed"); strings.Contains(plain, "--skip-files") ||
+		strings.Count(calls, "aquasecurity/trivy") != 3 {
+		t.Errorf("other image's scan changed:\n%s", calls)
+	}
+	if !strings.Contains(calls, "Vendored in ghcr.io/o/r-agent, scan findings only warn: usr/local/bin/x: copied from upstream") {
+		t.Errorf("want the file in the release notes:\n%s", calls)
+	}
+}
+
+// Only the scan without the vendored files decides: the warning one failing (a registry hiccup) still releases, the
+// deciding one failing does not.
+func TestRun_whenVendoringImageScanFails_thenOnlyTheGateStops(t *testing.T) {
+	for exit, released := range map[string]bool{"0": true, "1": false} {
+		t.Run("exit-code "+exit, func(t *testing.T) {
+			work := clone(t)
+			t.Setenv("GITHUB_REPOSITORY", "o/r")
+			log := fakeTools(t, "")
+			docker := filepath.Join(filepath.Dir(log), "docker")
+			b, err := os.ReadFile(docker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := strings.TrimSuffix(string(b), "exit 0\n") +
+				"case \"$*\" in *'--exit-code " + exit + " '*r-agent@*) exit 1 ;; esac\nexit 0\n"
+			if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c, err := config.Parse([]byte(vendoredYAML))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
+			if (err == nil) != released {
+				t.Fatalf("err = %v, want released %v", err, released)
+			}
+			calls, _ := os.ReadFile(log)
+			if strings.Contains(string(calls), "release create") != released || strings.Contains(out, "not scanned") != released {
+				t.Fatalf("want released %v:\n%s\n%s", released, calls, out)
+			}
+		})
 	}
 }
 
