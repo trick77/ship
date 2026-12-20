@@ -66,6 +66,7 @@ dependabot:           # ignores for ship's dependabot.yaml: under every entry of
     - { ecosystem: npm, dependency: mermaid, versions: [">=12.1.0"], why: drops a diagram type }
     - { ecosystem: gomod, dependency: example.com/pair, why: bumped by hand with its twin }   # no versions: all
   release: false      # true: an auto-merged bump of go.dir's go.mod/go.sum releases (auto); public Go repos only
+  day: tuesday        # weekday of the weekly run; omit it: derived from the repo name
 ```
 
 A platform other than amd64 builds under QEMU on the amd64 runner: every `RUN` in its stages is emulated, several
@@ -229,7 +230,9 @@ the block ignoring the embed dir itself (`backend/web/dist/`) would keep `.gitke
 `ship init` refuses it, drop the line.
 The CI caller's `node-version` is the Containerfile's `node:N` builder major (26 without one): Dependabot moves the
 builder, `ship init` moves CI after it. Dependabot updates kit and toolkit each in its own group (v0.x: a minor may break),
-both skip the 7-day cooldown (schedule stays weekly).
+both skip the 7-day cooldown (schedule stays weekly). The weekday is per repo, hashed from the repo name, so a problem
+shared by all repos does not hit them all on the same day; a renamed repo gets another day (`ship init`).
+`dependabot.day` overrides, and without a GitHub origin it is required.
 The CI caller's `dependabot` job squash-merges a routine Dependabot PR once the gate passed and GitHub can merge it,
 and assigns the rest to trick77 (semver-major in the head commit's `updated-dependencies`, no update-type there and
 the PR title's from/to differing in the leading number or several dependencies, no block at all, a `*-major` group, a

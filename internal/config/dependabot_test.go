@@ -44,6 +44,26 @@ func TestParse_whenDependabotRelease_thenOptInAndNeverPrivate(t *testing.T) {
 	}
 }
 
+func TestParse_whenDependabotDay_thenOneOfWeekdays(t *testing.T) {
+	for _, day := range Weekdays {
+		c, err := Parse([]byte("dependabot:\n  day: " + day + "\n"))
+		if err != nil || c.Dependabot.Day != day {
+			t.Errorf("day %q: %q, %v", day, c.Dependabot.Day, err)
+		}
+	}
+	c, err := Parse([]byte("dependabot:\n  release: false\n"))
+	if err != nil || c.Dependabot.Day != "" {
+		t.Errorf("unset: %q, %v", c.Dependabot.Day, err)
+	}
+	for _, day := range []string{"Sunday", "sun", "daily", " monday"} {
+		_, err := Parse([]byte("dependabot:\n  day: \"" + day + "\"\n"))
+		if err == nil || !strings.Contains(err.Error(), "dependabot.day") ||
+			!strings.Contains(err.Error(), "monday, tuesday, wednesday, thursday, friday, saturday, sunday") {
+			t.Errorf("day %q: %v", day, err)
+		}
+	}
+}
+
 // What Parse cannot see: GitHub's visibility when ship.yaml names none, and a repo of UI alone.
 func TestReleaseOnBump_whenPrivateOrNoGo_thenError(t *testing.T) {
 	dir := t.TempDir()
