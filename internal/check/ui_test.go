@@ -121,7 +121,7 @@ func TestUI_whenRootProjectNoGo_thenGatesWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := scaffold.Files(dir, c, scaffold.Facts{Visibility: "public"})
+	files, err := scaffold.Files(dir, c, scaffold.Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}

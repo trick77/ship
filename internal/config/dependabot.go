@@ -15,6 +15,8 @@ type Dependabot struct {
 	// go.sum changed since the last release: that merge (GITHUB_TOKEN) starts no push run. Public Go repos only, see
 	// ReleaseOnBump.
 	Release bool `yaml:"release"`
+	// Day is the weekday of the weekly run; empty = derived from the repo name.
+	Day string `yaml:"day"`
 }
 
 const errPrivateRelease = "dependabot.release: a private repo releases on the owner's word only"
@@ -46,9 +48,15 @@ type Ignore struct {
 // Ecosystems are the package ecosystems ship's dependabot.yaml writes.
 var Ecosystems = []string{"gomod", "npm", "docker", "docker-compose", "github-actions"}
 
+// Weekdays are dependabot.day's accepted values, Monday first: scaffold indexes into it.
+var Weekdays = []string{"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
 func (c *Config) validateDependabot() error {
 	if c.Dependabot.Release && c.Visibility == "private" {
 		return fmt.Errorf("%s: %s", File, errPrivateRelease)
+	}
+	if c.Dependabot.Day != "" && !slices.Contains(Weekdays, c.Dependabot.Day) {
+		return fmt.Errorf("%s: dependabot.day: %q, want one of %s", File, c.Dependabot.Day, strings.Join(Weekdays, ", "))
 	}
 	for i, ig := range c.Dependabot.Ignore {
 		if !slices.Contains(Ecosystems, ig.Ecosystem) {

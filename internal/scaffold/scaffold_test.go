@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -407,7 +408,8 @@ esac
 }
 
 func TestFiles_whenGoModules_thenGomodEntryEach(t *testing.T) {
-	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit, ./kit/auth/]\n"), Facts{Visibility: "public"})
+	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit, ./kit/auth/]\n"),
+		Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +429,7 @@ func TestFiles_whenDependabotIgnore_thenUnderItsEcosystem(t *testing.T) {
 	c := parse(t, "go:\n  dir: backend\n  modules: [kit]\nui: {}\ndependabot:\n  ignore:\n"+
 		"    - { ecosystem: gomod, dependency: github.com/ncruces/go-sqlite3, why: bindings welded to v0.23.3 }\n"+
 		"    - { ecosystem: npm, dependency: mermaid, versions: [\">=12.1.0\", \"<13\"], why: drops a diagram type }\n")
-	files, err := Files(t.TempDir(), c, Facts{Visibility: "public"})
+	files, err := Files(t.TempDir(), c, Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +462,7 @@ func TestFiles_whenIgnoreForAbsentEcosystem_thenError(t *testing.T) {
 
 func TestFiles_whenComposePins_thenComposeEntry(t *testing.T) {
 	for _, compose := range []bool{false, true} {
-		files, err := Files(t.TempDir(), parse(t, ""), Facts{Visibility: "private", Compose: compose})
+		files, err := Files(t.TempDir(), parse(t, ""), Facts{Repo: "example", Visibility: "private", Compose: compose})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -480,7 +482,7 @@ func TestFiles_whenUIOnlyAtRoot_thenNoGoAndRootAnchored(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := parse(t, "ui:\n  dir: .\n")
-	files, err := Files(dir, c, Facts{Visibility: "public", NodeVersion: "26"})
+	files, err := Files(dir, c, Facts{Repo: "example", Visibility: "public", NodeVersion: "26"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +505,7 @@ func TestFiles_whenUIOnlyAtRoot_thenNoGoAndRootAnchored(t *testing.T) {
 	}
 	// A go.mod at the root is Go again, go: or not.
 	write(t, dir, "go.mod", "module x\n")
-	if files, err = Files(dir, c, Facts{Visibility: "public"}); err != nil {
+	if files, err = Files(dir, c, Facts{Repo: "example", Visibility: "public"}); err != nil {
 		t.Fatal(err)
 	}
 	byPath(t, files, Vuln)
@@ -515,7 +517,7 @@ func TestFiles_whenUIOnlyAtRoot_thenNoGoAndRootAnchored(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = parse(t, "ui:\n  dir: .\ndependabot:\n  ignore:\n    - { ecosystem: gomod, dependency: x, why: y }\n")
-	if _, err := Files(dir, c, Facts{Visibility: "public"}); err == nil {
+	if _, err := Files(dir, c, Facts{Repo: "example", Visibility: "public"}); err == nil {
 		t.Error("gomod ignore without Go accepted")
 	}
 }
@@ -524,7 +526,7 @@ func TestFiles_whenUIElsewhere_thenInputsAndOwnedFilesThere(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "go.mod", "module x\n") // a Go repo: without one it is a repo of UI alone
 	c := parse(t, "ui:\n  dir: web\n")
-	files, err := Files(dir, c, Facts{Visibility: "public", NodeVersion: "27"})
+	files, err := Files(dir, c, Facts{Repo: "example", Visibility: "public", NodeVersion: "27"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,6 +555,9 @@ func TestFiles_whenFactsMissing_thenManual(t *testing.T) {
 	}
 	if f := byPath(t, files, Cleanup); !strings.Contains(f.Manual, "origin") {
 		t.Errorf("cleanup: %+v", f)
+	}
+	if f := byPath(t, files, Dependabot); !strings.Contains(f.Manual, "dependabot.day") || !f.Differs() {
+		t.Errorf("dependabot: %+v", f)
 	}
 }
 
@@ -597,7 +602,7 @@ func TestFiles_whenBlocks_thenRepoLinesKept(t *testing.T) {
 func TestFiles_whenOwnTargetsOutsideBlock_thenManual(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, Makefile, "check:\n\tmake test\n")
-	files, err := Files(dir, parse(t, ""), Facts{Visibility: "public"})
+	files, err := Files(dir, parse(t, ""), Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,7 +639,7 @@ const gomodGroups = `    groups:
 `
 
 func TestFiles_whenGomod_thenKitAndToolkitGroupsFirst(t *testing.T) {
-	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\n"), Facts{Visibility: "public"})
+	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\n"), Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +652,7 @@ func TestFiles_whenGomod_thenKitAndToolkitGroupsFirst(t *testing.T) {
 const gomodHead = `    commit-message: { prefix: deps }   # Go style: "deps: bump …"
     schedule:
       interval: weekly
-      day: sunday
+      day: wednesday
       time: "07:00"
       timezone: Europe/Zurich
     cooldown:
@@ -664,7 +669,7 @@ const gomodHead = `    commit-message: { prefix: deps }   # Go style: "deps: bum
 const weeklyHead = `    commit-message: { prefix: deps }   # Go style: "deps: bump …"
     schedule:
       interval: weekly
-      day: sunday
+      day: wednesday
       time: "07:00"
       timezone: Europe/Zurich
     cooldown:
@@ -673,7 +678,8 @@ const weeklyHead = `    commit-message: { prefix: deps }   # Go style: "deps: bu
 `
 
 func TestFiles_whenGomod_thenOwnModulesSkipCooldown(t *testing.T) {
-	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\nui: {}\n"), Facts{Visibility: "public"})
+	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\nui: {}\n"),
+		Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,6 +698,101 @@ func TestFiles_whenGomod_thenOwnModulesSkipCooldown(t *testing.T) {
 		}
 		if !strings.Contains(entry, weeklyHead) || strings.Contains(entry, "exclude:") {
 			t.Errorf("%s entry:\n%s", eco, entry)
+		}
+	}
+}
+
+func TestDependabotDay_whenRepos_thenHashedWeekday(t *testing.T) {
+	for repo, want := range map[string]string{
+		"core": "thursday", "webfetch": "monday", "r": "saturday",
+		"example": "wednesday", "Example": "wednesday",
+	} {
+		if got := dependabotDay(repo); got != want {
+			t.Errorf("dependabotDay(%q) = %q, want %q", repo, got, want)
+		}
+	}
+	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\nui: {}\n"),
+		Facts{Repo: "example", Visibility: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := string(byPath(t, files, Dependabot).Want)
+	if n := strings.Count(dep, "day: wednesday"); n < 2 || n != strings.Count(dep, "day:") {
+		t.Errorf("day lines: %d wednesday, %d total:\n%s", n, strings.Count(dep, "day:"), dep)
+	}
+}
+
+func TestDependabotDay_whenHundredRepos_thenAllWeekdays(t *testing.T) {
+	seen := map[string]int{}
+	for i := range 100 {
+		seen[dependabotDay(fmt.Sprintf("repo%d", i))]++
+	}
+	for _, d := range config.Weekdays {
+		if seen[d] == 0 {
+			t.Errorf("no repo of repo0..repo99 runs on %s: %v", d, seen)
+		}
+	}
+}
+
+func TestFiles_whenDependabotDayOverride_thenWins(t *testing.T) {
+	files, err := Files(t.TempDir(), parse(t, "dependabot:\n  day: tuesday\n"),
+		Facts{Repo: "core", Visibility: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := string(byPath(t, files, Dependabot).Want)
+	if n := strings.Count(dep, "day: tuesday"); n != strings.Count(dep, "day:") {
+		t.Errorf("day lines: %d tuesday, %d total:\n%s", n, strings.Count(dep, "day:"), dep)
+	}
+}
+
+func TestFiles_whenNoOriginAndNoDay_thenManual(t *testing.T) {
+	dir := t.TempDir()
+	files, err := Files(dir, parse(t, ""), Facts{Visibility: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := byPath(t, files, Dependabot)
+	if !strings.Contains(f.Manual, "no GitHub origin remote") || !strings.Contains(f.Manual, "dependabot.day") ||
+		f.Want != nil {
+		t.Errorf("dependabot: %+v", f)
+	}
+	wrote, err := Write(dir, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(wrote, Dependabot) {
+		t.Errorf("wrote dependabot: %v", wrote)
+	}
+}
+
+func TestFiles_whenNoOriginWithDayOverride_thenRendered(t *testing.T) {
+	files, err := Files(t.TempDir(), parse(t, "dependabot:\n  day: friday\n"), Facts{Visibility: "public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := byPath(t, files, Dependabot)
+	dep := string(f.Want)
+	if f.Manual != "" || !strings.Contains(dep, "day: friday") || strings.Contains(dep, "day: sunday") {
+		t.Errorf("dependabot: manual %q:\n%s", f.Manual, dep)
+	}
+}
+
+func TestFiles_whenDependabotRendered_thenScheduleUnchanged(t *testing.T) {
+	files, err := Files(t.TempDir(), parse(t, app),
+		Facts{Repo: "example", Visibility: "private", DockerDirs: []string{"/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := string(byPath(t, files, Dependabot).Want)
+	entries := strings.Count(dep, "  - package-ecosystem: ")
+	if entries < 2 {
+		t.Fatalf("entries %d:\n%s", entries, dep)
+	}
+	for _, s := range []string{"      interval: weekly\n", `      time: "07:00"` + "\n", "      timezone: Europe/Zurich\n",
+		"      default-days: 7\n", "    open-pull-requests-limit: 5\n", "      day: "} {
+		if n := strings.Count(dep, s); n != entries {
+			t.Errorf("%q: %d, want %d (one per entry):\n%s", s, n, entries, dep)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"os"
@@ -27,6 +28,18 @@ import (
 // DependabotOnly is the private repo's CI condition: Dependabot PRs only (Actions minutes are billed, own pushes are
 // gated by the hook).
 const DependabotOnly = "github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]'"
+
+// dependabotSalt prefixes the repo name before hashing it to its weekly run's weekday. Hash function and salt are
+// frozen: any change moves every repo's day. The salt is measured: the smallest value that spread the repos that had
+// a ship.yaml 3-4 per day; unsalted they fell 5/7/1/4/3/5/1. Lower case because GitHub names are case-insensitive and
+// the origin URL may be spelled differently per clone.
+const dependabotSalt = "1350/"
+
+func dependabotDay(repo string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(dependabotSalt + strings.ToLower(repo)))
+	return config.Weekdays[h.Sum32()%7]
+}
 
 // Begin and End mark the block ship owns inside a file the repo otherwise keeps (Makefile, .dockerignore, .gitignore).
 const (
@@ -102,6 +115,8 @@ type data struct {
 	// looks for in Dependabot's commits since the last release (TagPrefix).
 	ReleaseOnBump           bool
 	GoMod, GoSum, TagPrefix string
+	// DependabotDay is the weekday of the weekly Dependabot run: ship.yaml's dependabot.day, else hashed from the repo.
+	DependabotDay string
 }
 
 // Files renders every file ship owns in root. A file whose facts are missing (no origin, no visibility) carries
@@ -197,7 +212,16 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 			return nil, err
 		}
 	}
-	if err := add(Dependabot, "dependabot.yaml", "", nil); err != nil {
+	d.DependabotDay = c.Dependabot.Day
+	dependabotManual := ""
+	if d.DependabotDay == "" {
+		if f.Repo != "" {
+			d.DependabotDay = dependabotDay(f.Repo)
+		} else {
+			dependabotManual = "no GitHub origin remote: the Dependabot day is unknown (set ship.yaml dependabot.day)"
+		}
+	}
+	if err := add(Dependabot, "dependabot.yaml", dependabotManual, nil); err != nil {
 		return nil, err
 	}
 	if d.Images {
@@ -248,9 +272,16 @@ func packages(repo string, images []config.Image) string {
 	return strings.ReplaceAll(string(b), `","`, `", "`)
 }
 
+// headArg is the "head" template's argument: the weekly run's weekday and whether the entry skips the cooldown.
+type headArg struct {
+	Day string
+	Own bool
+}
+
 // funcs: quote writes a YAML double-quoted scalar (Go's quoting is a subset of YAML's for single-line strings),
 // quoteList a flow sequence of them.
 var funcs = template.FuncMap{
+	"head":  func(day string, own bool) headArg { return headArg{Day: day, Own: own} },
 	"quote": strconv.Quote,
 	"quoteList": func(ss []string) string {
 		q := make([]string, len(ss))

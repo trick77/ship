@@ -47,3 +47,5 @@ deliberately.
   gomod; images, postgres:, a vuln caller fail too). The workflows' go step mirrors it in awk (top-level keys, quoted
   or not, BOM dropped; Go must exist before ship can run), for ship's own Go (stable, uncached: no go.sum).
   trick77/diagram (TS lib, `ui.dir: .`) is why.
+- Dependabot's weekday = hash of the repo name: one shared failure (bad bump, new pin's lint finding, image CVE)
+  otherwise turned every repo red the same day. Hash + salt frozen (a change moves every repo's day), salt measured.
