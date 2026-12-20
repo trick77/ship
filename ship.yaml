@@ -31,7 +31,7 @@ allow:
     why: cleanup-images.yaml here is the reusable workflow consumers call, not a caller
   - rule: scaffold
     path: Makefile
-    why: the template runs master's ship; ship gates itself with the branch's own go run . and has no pre-push hook
+    why: the template runs master's ship; ship gates itself with the branch's own go run . (by hand, in Flow by .flow/setup.sh's hook)
   - rule: workflows
     why: ship calls its reusable workflows by path, at the commit under test; cleanup-images.yaml is the retention policy itself
   - rule: handrolled
