@@ -169,6 +169,15 @@ type Image struct {
 	Platforms     []string `yaml:"platforms"`
 	// Accept lists scan findings the release lets through for this image; a why is required.
 	Accept []Accept `yaml:"accept"`
+	// Vendored lists binaries the image copies ready-built from upstream: scan findings in them only warn.
+	Vendored []Vendored `yaml:"vendored"`
+}
+
+// Vendored is a file in an image that someone else builds. trivy fails a finding once the library has a fix, but
+// only upstream's next build brings it into the binary: until then nothing in the repo could turn the scan green.
+type Vendored struct {
+	Path string `yaml:"path"` // one file, as trivy names its target (Accept.Path)
+	Why  string `yaml:"why"`
 }
 
 // Accept is one scan finding the release scan of an image ignores.
@@ -178,6 +187,41 @@ type Accept struct {
 	// e.g. usr/local/libexec/docker/cli-plugins/docker-compose); empty accepts it anywhere in the image.
 	Path string `yaml:"path"`
 	Why  string `yaml:"why"`
+}
+
+// imagePath reports whether p can name a file inside an image the way trivy does.
+func imagePath(p string) bool {
+	return !strings.HasPrefix(p, "/") && !strings.ContainsFunc(p, unicode.IsSpace) &&
+		!slices.Contains(strings.Split(p, "/"), "..")
+}
+
+// plainLine reports whether a why can land in the release log and notes as is: one line, no workflow command
+// (::error:: …).
+func plainLine(why string) bool {
+	why = strings.TrimSpace(why)
+	return !strings.ContainsFunc(why, unicode.IsControl) && !strings.HasPrefix(why, "::")
+}
+
+// checkVendored validates one image's vendored entries.
+func checkVendored(vs []Vendored) error {
+	seen := map[string]bool{}
+	for i, v := range vs {
+		switch {
+		case v.Path == "" || strings.TrimSpace(v.Why) == "":
+			return fmt.Errorf("vendored[%d] needs path and why", i)
+		// One file, never a pattern: trivy's --skip-files reads globs and splits at commas.
+		case !imagePath(v.Path) || v.Path == "." || path.Clean(v.Path) != v.Path ||
+			strings.ContainsAny(v.Path, `*?[]{}\,"`):
+			return fmt.Errorf("vendored[%d]: path %q, want one file inside the image as trivy names it (no leading /, "+
+				"no whitespace, no .., no pattern)", i, v.Path)
+		case !plainLine(v.Why):
+			return fmt.Errorf("vendored[%d]: why must be one plain line", i)
+		case seen[v.Path]:
+			return fmt.Errorf("vendored[%d]: path %q listed twice", i, v.Path)
+		}
+		seen[v.Path] = true
+	}
+	return nil
 }
 
 // RaceOn reports whether go test runs with -race.
@@ -333,6 +377,9 @@ func (c *Config) validate() error {
 		}
 	}
 	for i, im := range c.Images {
+		if err := checkVendored(im.Vendored); err != nil {
+			return fmt.Errorf("%s: images[%d].%w", File, i, err)
+		}
 		seen := map[[2]string]bool{}
 		for j, a := range im.Accept {
 			if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Why) == "" {
@@ -343,14 +390,11 @@ func (c *Config) validate() error {
 				return fmt.Errorf("%s: images[%d].accept[%d]: id %q, want CVE-YYYY-NNNN or GHSA-xxxx-xxxx-xxxx",
 					File, i, j, a.ID)
 			}
-			if a.Path != "" && (strings.HasPrefix(a.Path, "/") || strings.ContainsFunc(a.Path, unicode.IsSpace) ||
-				slices.Contains(strings.Split(a.Path, "/"), "..")) {
+			if !imagePath(a.Path) {
 				return fmt.Errorf("%s: images[%d].accept[%d]: path %q, want a file inside the image as trivy "+
 					"names it (no leading /, no whitespace, no ..)", File, i, j, a.Path)
 			}
-			// The why lands in the release log and notes as is: one line, no workflow command (::error:: …).
-			why := strings.TrimSpace(a.Why)
-			if strings.ContainsFunc(why, unicode.IsControl) || strings.HasPrefix(why, "::") {
+			if !plainLine(a.Why) {
 				return fmt.Errorf("%s: images[%d].accept[%d]: why must be one plain line", File, i, j)
 			}
 			k := [2]string{a.ID, a.Path}

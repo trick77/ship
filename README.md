@@ -58,6 +58,7 @@ steps:                # repo-specific checks, run after lint
 images:               # release builds these; none = tag + GitHub release only
   - { suffix: "", target: "", containerfile: Containerfile, platforms: [linux/amd64] }
   - { suffix: -agent, accept: [{ id: CVE-2026-1234, path: usr/bin/x, why: not called }] }   # scan findings let through, why required
+  - { suffix: -tools, vendored: [{ path: usr/bin/y, why: copied from y's image }] }   # findings in that file only warn
 visibility: private   # conform checks it against GitHub's; unset = GitHub's
 allow:                # conform exceptions, why required (see Conform)
   - { rule: distroless, image: -agent, why: smartctl needs root }
@@ -161,7 +162,10 @@ may accept a finding by the id trivy reports (`accept:` entries: `id`, `CVE-…`
 required; optional `path`, the file in the image as trivy names its target, e.g.
 `usr/local/libexec/docker/cli-plugins/docker-compose`, else anywhere in the image): its scan ignores exactly those,
 lists what it suppressed (a stale entry shows), and the release prints each with its why and keeps it in the release
-notes. Any other finding still fails. Remove the entry once the fix ships. Then
+notes. Any other finding still fails. Remove the entry once the fix ships. A binary copied ready-built from upstream
+goes under `vendored:` (`path`, one file, no pattern; `why`): the scan that fails leaves the file out, a second one
+lists its findings as warnings, and the release notes name it. A library's fix reaches such a binary only with
+upstream's next build, so failing on it would block every release with nothing to do about it. Then
 cosign signs each digest keyless, with the workflow's OIDC token: the caller grants `id-token: write` along with
 `packages: write`. Verify: `cosign verify --certificate-identity-regexp 'https://github.com/<owner>/<repo>/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/<owner>/<repo>:<version>`.
 

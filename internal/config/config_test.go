@@ -78,6 +78,45 @@ func TestParse_whenImageAccepts_thenListedInOrder(t *testing.T) {
 	}
 }
 
+// vendored is ship.yaml with one image listing vendored entries, as accept does.
+func vendored(entries string) string {
+	return "images:\n  - vendored: [" + entries + "]\n"
+}
+
+func TestParse_whenImageVendors_thenListed(t *testing.T) {
+	c, err := Parse([]byte(vendored("{ path: usr/local/bin/x, why: copied }, { path: y, why: too }")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Vendored{{Path: "usr/local/bin/x", Why: "copied"}, {Path: "y", Why: "too"}}
+	if !slices.Equal(c.Images[0].Vendored, want) {
+		t.Fatalf("vendored: %+v", c.Images[0].Vendored)
+	}
+}
+
+// A bad entry must fail, never skip more of the image than one file.
+func TestParse_whenVendoredInvalid_thenErrorNamesEntry(t *testing.T) {
+	for in, want := range map[string]string{
+		"{ path: usr/bin/x }":                            "needs path and why",
+		"{ path: usr/bin/x, why: \" \" }":                "needs path and why",
+		"{ why: x }":                                     "needs path and why",
+		"{ path: /usr/bin/x, why: x }":                   "want one file",
+		"{ path: usr/../x, why: x }":                     "want one file",
+		"{ path: usr/bin/, why: x }":                     "want one file", // a directory
+		"{ path: ., why: x }":                            "want one file",
+		"{ path: \"**\", why: x }":                       "want one file", // trivy reads globs
+		"{ path: \"usr/bin/x,agent\", why: x }":          "want one file", // trivy splits at commas
+		"{ path: x, why: \"::error::forged\" }":          "one plain line",
+		"{ path: x, why: \"a\\nb\" }":                    "one plain line",
+		"{ path: x, why: a }, { path: x, why: b }":       "listed twice",
+		"{ id: CVE-2026-1234, path: x, why: a finding }": "field id not found",
+	} {
+		if _, err := Parse([]byte(vendored(in))); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", in, err, want)
+		}
+	}
+}
+
 func TestParse_whenAcceptIDInvalid_thenErrorNamesTheForms(t *testing.T) {
 	_, err := Parse([]byte(accept("{ id: GO-2026-1234, why: x }")))
 	if err == nil || !strings.Contains(err.Error(), "CVE-YYYY-NNNN or GHSA-xxxx-xxxx-xxxx") {

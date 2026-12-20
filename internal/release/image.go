@@ -56,27 +56,41 @@ func digestRef(name, metaFile string, dry bool) (string, error) {
 	return name + "@" + m.Digest, nil
 }
 
+// trivyScan is how one scan of an image runs.
+type trivyScan struct {
+	// ignoreFile (absolute host path, "" for none) is trivyIgnore of the image's ship.yaml accept; its scan lists
+	// what it suppressed, so a stale entry shows.
+	ignoreFile string
+	skip       []string // files left out: the image's vendored ones
+	warn       bool     // list findings, never fail on them
+}
+
 // trivyArgs is the docker run of the pinned trivy image scanning ref's platform (an index holds several, trivy
-// scans one): HIGH and CRITICAL with a fix available fail.
+// scans one): HIGH and CRITICAL with a fix available fail, unless the scan only warns.
 // The image comes from ghcr, which the runner is logged in to already (no anonymous Docker Hub pull limit). The
 // runner's docker login (ghcr, a private package) is mounted read-only: the container has none of its own.
-// A named volume keeps the vulnerability DB across the images of one release. ignoreFile (absolute host path, ""
-// for none) is trivyIgnore of the image's ship.yaml accept; its scan lists what it suppressed, so a stale entry
-// shows.
-func trivyArgs(ref, platform, ignoreFile string) []string {
+// A named volume keeps the vulnerability DB across the images of one release.
+func trivyArgs(ref, platform string, s trivyScan) []string {
+	exit := "1"
+	if s.warn {
+		exit = "0"
+	}
 	args := []string{"run", "--rm", "-v", "ship-trivy-cache:/root/.cache/trivy"}
 	if home, err := os.UserHomeDir(); err == nil {
 		if cfg := filepath.Join(home, ".docker", "config.json"); fileExists(cfg) {
 			args = append(args, "-v", cfg+":/root/.docker/config.json:ro")
 		}
 	}
-	if ignoreFile != "" {
-		args = append(args, "-v", ignoreFile+":"+trivyIgnorePath+":ro")
+	if s.ignoreFile != "" {
+		args = append(args, "-v", s.ignoreFile+":"+trivyIgnorePath+":ro")
 	}
-	args = append(args, "ghcr.io/aquasecurity/trivy:"+pins.Trivy, "image", "--scanners", "vuln", "--no-progress", "--exit-code", "1",
+	args = append(args, "ghcr.io/aquasecurity/trivy:"+pins.Trivy, "image", "--scanners", "vuln", "--no-progress", "--exit-code", exit,
 		"--severity", "HIGH,CRITICAL", "--ignore-unfixed")
-	if ignoreFile != "" {
+	if s.ignoreFile != "" {
 		args = append(args, "--ignorefile", trivyIgnorePath, "--show-suppressed")
+	}
+	for _, f := range s.skip {
+		args = append(args, "--skip-files", f)
 	}
 	return append(args, "--platform", platform, ref)
 }
