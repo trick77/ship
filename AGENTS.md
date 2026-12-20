@@ -4,7 +4,8 @@ Shared gate/hook/release tool. Consumers run it unpinned, master (`go run github
 `@master`): every release and every master commit reaches every repo's push at once. Change carefully, release
 deliberately.
 
-- Gate here: `go run . check` before every push (ship is not a go tool of itself: no pre-push hook, run it by hand).
+- Gate here: `go run . check` before every push, by hand (ship is not a go tool of itself, `ship hooks` would gate with
+  master's ship). Flow clones: `.flow/setup.sh` installs a hook running the branch's own; Flow refuses a merge without.
   CI runs automatically here (public: free minutes), full gate on Linux.
 - Release: automatic, CI on every master push (`release auto`: patch; docs/tests-only → none). Breaking
   `ship.yaml` or behavior change = minor: `Release: minor` + `Release-note: …` lines in the commit message, same
