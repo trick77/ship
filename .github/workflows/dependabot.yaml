@@ -157,10 +157,15 @@ jobs:
               return
             fi
             [ "$gated" != "$1" ] || return 0
-            # compare lists 300 files at most; more, or a base not ahead of the gated one (rewritten), shares all.
+            # compare lists 300 files at most; more, or a base not ahead of the gated one (rewritten), shares all. A
+            # failed compare too: its error body on stdout matches no file, an empty answer would merge. (shared runs
+            # in a command substitution: no set -e there, the || is the only stop.)
             moved="$(gh api "repos/$GITHUB_REPOSITORY/compare/$gated...$1" --jq '
               if .status == "ahead" and ((.files // []) | length) < 300
-              then (.files // [])[] | .filename, (.previous_filename // empty) else "*" end')"
+              then (.files // [])[] | .filename, (.previous_filename // empty) else "*" end')" || {
+              echo "all (compare failed)"
+              return
+            }
             if [ "$moved" = "*" ]; then
               echo "all (base rewritten or 300+ files moved)"
               return

@@ -2,11 +2,9 @@ package release
 
 import (
 	"fmt"
-	"path"
-	"path/filepath"
+	"strings"
 
 	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 )
 
 // nested is c narrowed to the Go module at dir (-dir): tags <dir>/<tag_prefix>X.Y.Z, go build in dir, no images and
@@ -28,37 +26,26 @@ func nested(c *config.Config, dir string) (*config.Config, string, error) {
 	return &n, d, nil
 }
 
-// scope is the pathspecs a release covers, nil for the whole repo: its module dir minus the modules nested below
-// it, each released on its own (kit's release ignores kit/auth/, the root's kit/). The root's own scope stays the
-// whole repo (ui/, Containerfile, workflows ship too), only the nested modules' dirs cut out; with images nothing
-// is cut out, a build context may copy any dir.
-func scope(root string, c *config.Config, dir string) ([]string, error) {
+// scope is the pathspecs a release covers, nil for the whole repo: its module dir minus the go.modules below it, each
+// released on its own (kit's release ignores kit/auth/, the root's every one, wherever go.dir is). The root's own
+// scope stays the whole repo (ui/, Containerfile, workflows ship too), only the modules' dirs cut out; with images
+// nothing is cut out, a build context may copy any dir. go.modules, not the go.mod files in the tree: check fails a
+// nested module not listed, and a testdata fixture's go.mod is no module of its own.
+func scope(c *config.Config, dir string) []string {
 	if dir == "" && len(c.Images) > 0 {
-		return nil, nil
-	}
-	mod := c.Go.Dir
-	// No module at go.dir (a repo of no Go, or go.dir unset with backend/go.mod): nothing is nested in it.
-	if !fileExists(filepath.Join(root, mod, "go.mod")) {
-		return nil, nil
-	}
-	pattern := "*/go.mod"
-	if mod != "." {
-		pattern = mod + "/" + pattern
-	}
-	// A pathspec's * crosses /: kit/*/go.mod finds kit/auth/go.mod and deeper ones.
-	mods, err := gitx.GitZ(root, "ls-files", "-z", "--", pattern)
-	if err != nil {
-		return nil, err
+		return nil
 	}
 	paths := []string{"."}
 	if dir != "" {
 		paths = []string{dir}
 	}
-	for _, m := range mods {
-		paths = append(paths, ":(exclude)"+path.Dir(m))
+	for _, m := range c.Go.Modules {
+		if dir == "" || strings.HasPrefix(m, dir+"/") {
+			paths = append(paths, ":(exclude)"+m)
+		}
 	}
-	if dir == "" && len(paths) == 1 {
-		return nil, nil
+	if len(paths) == 1 && dir == "" {
+		return nil
 	}
-	return paths, nil
+	return paths
 }

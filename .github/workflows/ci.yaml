@@ -53,7 +53,11 @@ jobs:
       issues: write
 
   # The merge (GITHUB_TOKEN) starts no push run: CI is dispatched on master, whose release job runs on that too. A
-  # re-run after a failed dispatch finds the PR merged and dispatches only.
+  # re-run after a failed dispatch finds the PR merged and dispatches only. Skipped when master's tip already has a
+  # releasing run (push or dispatch): two bumps landing close together dispatch twice, and a second release of the
+  # same sha with images fails red "already tagged". A failed lookup dispatches: a redundant run fails visibly, a
+  # missing one leaves the merge unreleased unnoticed. Two jobs within the seconds before a run is listed still both
+  # dispatch.
   dispatch:
     needs: [dependabot]
     if: needs.dependabot.outputs.merged == 'true'
@@ -61,14 +65,26 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref master
+        run: |
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha || true)"
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            n="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --commit "$sha" --json event \
+              --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")] | length' || true)"
+            if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ]; then
+              echo "::notice::master $sha already has a CI run, no dispatch"
+              exit 0
+            fi
+          fi
+          gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref master
 
   # A merge is already live for every consumer (they run master's sha): tag it, with notes, once the gate passes.
   # auto: patch, or a `Release: minor|major` + `Release-note:` line in a commit; docs/tests only → no release.
-  # Each module on its own (tags v…, kit/v…, kit/auth/v…), only its own changes count; one not merged yet skips.
+  # Each module on its own (tags v…, kit/v…, kit/auth/v…, agent/v…), only its own changes count; one not merged yet
+  # skips.
   # The dirs: ship itself ("") and ship.yaml's go.modules, kept equal by a test (workflows_test.go).
   # A dispatch on master too: the Pins workflow's push (GITHUB_TOKEN) starts no run, it dispatches this one.
   release:

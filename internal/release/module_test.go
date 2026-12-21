@@ -3,6 +3,7 @@ package release
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,18 +100,61 @@ func TestRunDir_whenOnlyNestedChanged_thenScoped(t *testing.T) {
 	commit("auth: fix\n\nRelease: minor\nRelease-note: auth changed.", "kit/auth/auth.go")
 	commit("root: fix", "main.go")
 	// kit ignores kit/auth/, the root ignores both; kit/auth sees its own commit and Release lines only.
-	if out, err := runDir(t, work, "kit", Auto); err != nil || !strings.Contains(out, "SKIPPED: only docs") {
+	mods := "go:\n  modules: [kit, kit/auth]\n"
+	if out, err := runDir(t, work, "kit", Auto, mods); err != nil || !strings.Contains(out, "SKIPPED: only docs") {
 		t.Fatalf("kit: %v\n%s", err, out)
 	}
-	out, err := runDir(t, work, "kit/auth", Auto)
+	out, err := runDir(t, work, "kit/auth", Auto, mods)
 	if err != nil || !strings.Contains(out, "0.1.0 -> 0.2.0 (auto: minor)") ||
 		!strings.Contains(out, "--notes auth changed.\n\n**auth**\n- fix --latest=false") {
 		t.Fatalf("kit/auth: %v\n%s", err, out)
 	}
-	out, err = runDir(t, work, "", Auto)
+	out, err = runDir(t, work, "", Auto, mods)
 	if err != nil || !strings.Contains(out, "1.0.1 -> 1.0.2 (auto: patch)") || !strings.Contains(out, "--notes **root**\n- fix\n") ||
 		strings.Contains(out, "latest=false") {
 		t.Fatalf("root: %v\n%s", err, out)
+	}
+}
+
+func TestRunDir_whenAutoNoteMissing_thenHintNamesDir(t *testing.T) {
+	work, commit := kitClone(t)
+	tagPush(t, work, "kit/v0.1.0")
+	if _, err := runDir(t, work, "kit", "patch"); err == nil ||
+		!strings.Contains(err.Error(), "gh release create kit/v0.1.0 --latest=false,") {
+		t.Fatalf("already tagged: %v", err)
+	}
+	commit("kit: drop Old\n\nRelease: minor", "kit/kit.go")
+	if _, err := runDir(t, work, "kit", Auto); err == nil || !strings.Contains(err.Error(), "ship release minor|major -dir kit") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// The excludes are go.modules, wherever go.dir is: a module beside backend/ is cut from the root's release too.
+func TestScope_whenModules_thenExcluded(t *testing.T) {
+	c, err := config.Parse([]byte("go:\n  dir: backend\n  modules: [lib, backend/kit, backend/kit/auth]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir  string
+		want []string
+	}{
+		{"", []string{".", ":(exclude)lib", ":(exclude)backend/kit", ":(exclude)backend/kit/auth"}},
+		{"backend/kit", []string{"backend/kit", ":(exclude)backend/kit/auth"}},
+		{"backend/kit/auth", []string{"backend/kit/auth"}},
+		{"lib", []string{"lib"}},
+	} {
+		if got := scope(c, tc.dir); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %q, want %q", tc.dir, got, tc.want)
+		}
+	}
+	none, _ := config.Parse(nil)
+	if got := scope(none, ""); got != nil {
+		t.Errorf("no modules: %q, want the whole repo", got)
+	}
+	c.Images = []config.Image{{}}
+	if got := scope(c, ""); got != nil {
+		t.Errorf("images: %q, want the whole repo", got)
 	}
 }
 
