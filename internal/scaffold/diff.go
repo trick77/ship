@@ -57,8 +57,11 @@ func Diff(name string, have, want []byte, exists bool) string {
 		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", aStart, na, bStart, nb)
 		for _, o := range h {
 			out.WriteByte(o.kind)
-			out.WriteString(o.text)
+			out.WriteString(strings.TrimSuffix(o.text, noEOL))
 			out.WriteByte('\n')
+			if strings.HasSuffix(o.text, noEOL) {
+				out.WriteString("\\ No newline at end of file\n")
+			}
 		}
 		i = end
 	}
@@ -74,12 +77,21 @@ func trailing(ops []op) int {
 	return n
 }
 
+// noEOL ends the last line of a file without a final newline: a line never holds one, so the line differs from the
+// same text with a newline and prints with diff's marker.
+const noEOL = "\n"
+
 func lines(b []byte) []string {
-	s := strings.TrimSuffix(string(b), "\n")
-	if s == "" {
+	if len(b) == 0 {
 		return nil
 	}
-	return strings.Split(s, "\n")
+	ls := strings.Split(string(b), "\n")
+	if last := len(ls) - 1; ls[last] == "" {
+		ls = ls[:last]
+	} else {
+		ls[last] += noEOL
+	}
+	return ls
 }
 
 type op struct {

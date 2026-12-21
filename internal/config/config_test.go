@@ -128,6 +128,27 @@ func TestParse_whenAcceptIDInvalid_thenErrorNamesTheForms(t *testing.T) {
 	}
 }
 
+// A suffix lands in an image ref and a single-quoted YAML list: a ghcr name's characters only, each once.
+func TestParse_whenImageSuffix_thenRefCharsOnceEach(t *testing.T) {
+	for _, s := range []string{`""`, "-agent", "-ui", "-dashboard", "tools", "-a.b_c-d", "-v2"} {
+		if _, err := Parse([]byte("images:\n  - { suffix: " + s + " }\n")); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	for _, s := range []string{"-Agent", `"-a'b"`, "--x", "-x-", `"-"`, `"-a b"`, "/x", "-a:1", "-a..b"} {
+		_, err := Parse([]byte("images:\n  - { suffix: " + s + " }\n"))
+		if err == nil || !strings.Contains(err.Error(), "images[0]: suffix") {
+			t.Errorf("%s: err = %v", s, err)
+		}
+	}
+	for _, s := range []string{"images:\n  - {}\n  - {}\n", "images:\n  - { suffix: -ui }\n  - { suffix: -ui }\n"} {
+		if _, err := Parse([]byte(s)); err == nil || !strings.Contains(err.Error(), "images[1]: suffix") ||
+			!strings.Contains(err.Error(), "listed twice") {
+			t.Errorf("%q: err = %v", s, err)
+		}
+	}
+}
+
 func TestParse_whenRaceOff_thenOff(t *testing.T) {
 	c, err := Parse([]byte("go:\n  race: false\n  exclude: []\n"))
 	if err != nil {

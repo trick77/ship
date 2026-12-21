@@ -237,12 +237,13 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 			}
 		}
 		// What the gate and the UI build write into the tree, the block last: the repo's own lines stay above. One
-		// of them ignoring the embed dir itself would make the block's !<embed>/.gitkeep dead (git re-includes
+		// of them ignoring the embed dir or a dir above it would make the block's !<embed>/.gitkeep dead (git re-includes
 		// nothing below an excluded directory): by hand, as a Makefile target outside the block is.
 		if err := add(GitIgnore, "gitignore", "", func(have []byte, block string) ([]byte, string) {
 			if l := ignoresDir(have, d.Embed); l != "" {
-				return nil, fmt.Sprintf(".gitignore ignores the embed dir itself (%q): git re-includes no .gitkeep "+
-					"below it; drop the line, the %s/* of the %s/%s block takes its place", l, d.Embed, Begin, End)
+				return nil, fmt.Sprintf(".gitignore ignores the embed dir or a dir above it (%q): git re-includes no "+
+					".gitkeep below it; drop or narrow the line, the %s/* of the %s/%s block ignores the build", l,
+					d.Embed, Begin, End)
 			}
 			return appendPlain(have, block)
 		}); err != nil {
@@ -260,11 +261,12 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 
 func abs(dir string) string { return path.Join("/", filepath.ToSlash(dir)) }
 
-// packages is the cleanup caller's JSON list: ghcr.io/<owner>/<repo><suffix>, as ship release names the images.
+// packages is the cleanup caller's JSON list: ghcr.io/<owner>/<repo><suffix>, as ship release names the images
+// (lower case: ghcr refuses upper case).
 func packages(repo string, images []config.Image) string {
 	var names []string
 	for _, im := range images {
-		if n := repo + im.Suffix; !slices.Contains(names, n) {
+		if n := strings.ToLower(repo) + im.Suffix; !slices.Contains(names, n) {
 			names = append(names, n)
 		}
 	}
@@ -390,8 +392,11 @@ func appendPlain(have []byte, block string) ([]byte, string) {
 	return slices.Concat(have, []byte("\n"+block)), ""
 }
 
-// ignoresDir is the line of have, outside the owned block, that ignores dir itself (dir, dir/, /dir, /dir/); "" when
-// none or dir is empty. dir/* and the like are patterns below the dir: git re-includes under those.
+// ignoresDir is the line of have, outside the owned block, that ignores dir itself or a dir above it; "" when none or
+// dir is empty. Anchored (a slash at the start or inside: /dir, backend/web/, /backend/) it names dir or an ancestor
+// from the root; unanchored (dist, dist/, **/dist, **/web/dist) a path git matches at any depth, so the tail of dir
+// or of an ancestor. dir/* and the like are patterns below the dir: git re-includes under those. Literal names only,
+// no other globs.
 func ignoresDir(have []byte, dir string) string {
 	if dir == "" {
 		return ""
@@ -400,9 +405,30 @@ func ignoresDir(have []byte, dir string) string {
 	if i, j, ok := blockRange(have); ok {
 		s = s[:i] + s[j:]
 	}
+	// dirs is dir and every dir above it: backend, backend/web, backend/web/dist.
+	var dirs []string
+	for i, c := range dir {
+		if c == '/' {
+			dirs = append(dirs, dir[:i])
+		}
+	}
+	dirs = append(dirs, dir)
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(l)
-		if !strings.HasPrefix(t, "#") && strings.TrimSuffix(strings.TrimPrefix(t, "/"), "/") == dir {
+		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "!") {
+			continue
+		}
+		p := strings.TrimSuffix(t, "/")
+		q, deep := strings.CutPrefix(p, "**/")
+		if !deep && !strings.Contains(p, "/") {
+			q, deep = p, true
+		}
+		if slices.ContainsFunc(dirs, func(d string) bool {
+			if deep {
+				return d == q || strings.HasSuffix(d, "/"+q)
+			}
+			return d == strings.TrimPrefix(p, "/")
+		}) {
 			return t
 		}
 	}

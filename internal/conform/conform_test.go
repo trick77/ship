@@ -298,8 +298,7 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 			[]string{"FAIL scaffold: differs from ship's template (ship init -diff) (.github/workflows/ci.yaml)"}},
 		// An allowed scaffold diff keeps every rule's findings there: its one guard.
 		{"scaffold missing allowed", appShip + allowScaffold(scaffold.Cleanup), func(r *repo) { r.remove(scaffold.Cleanup) }, []string{
-			"FAIL workflows: missing (ship init) (.github/workflows/cleanup-images.yaml)",
-			"FAIL visibility: private repo with images: the cleanup-images caller is missing"}},
+			"FAIL workflows: missing (ship init) (.github/workflows/cleanup-images.yaml)"}},
 		{"caller pinned allowed", appShip + allowScaffold(scaffold.CI), func(r *repo) { r.edit(scaffold.CI, "check.yaml@master", "check.yaml@v1") },
 			[]string{"FAIL workflows: trick77/ship/.github/workflows/check.yaml@v1: call it @master"}},
 		{"caller gone", appShip + allowScaffold(scaffold.Release), func(r *repo) {
@@ -865,8 +864,7 @@ func TestRules_whenOwnedFileBroken_thenRuleFailsReportShowsScaffold(t *testing.T
 			"needs permissions id-token: write (cosign)"},
 		{"private without if", Visibility, func(r *repo) { r.edit(scaffold.CI, "    if: github", "    x-if: github") },
 			"private repo: the check job needs if:"},
-		{"cleanup missing", Visibility, func(r *repo) { r.remove(scaffold.Cleanup) },
-			"private repo with images: the cleanup-images caller is missing"},
+		{"cleanup missing", Workflows, func(r *repo) { r.remove(scaffold.Cleanup) }, "missing (ship init)"},
 		{"dependabot prefix", Dependabot, func(r *repo) { r.edit(scaffold.Dependabot, "{ prefix: deps }", "{ prefix: chore }") },
 			`commit-message prefix "chore", want deps`},
 		{"dockerignore", Dockerignore, func(r *repo) { r.write(scaffold.Ignore, "*\n") }, "does not exclude ui/node_modules"},
@@ -1350,5 +1348,39 @@ func TestViteWants_whenEmbedIsVitesDist_thenNoOutDirWant(t *testing.T) {
 	}
 	if slices.Contains(lits, `"dist"`) || !slices.Contains(lits, "emptyOutDir: false") {
 		t.Errorf("wants %q", lits)
+	}
+}
+
+// A root UI (ui.dir .): init renders ./node_modules and ./dist, the rule reads them as node_modules and dist.
+func TestDockerignore_whenRootUI_thenRenderedLinesPass(t *testing.T) {
+	r := newRepo(t, map[string]string{"package.json": appPackageJSON})
+	const ship = "ui:\n  dir: .\nimages:\n  - {}\n"
+	if err := Init(r.dir, r.config(ship), r.opts, false); err != nil {
+		t.Fatal(err)
+	}
+	if ig := r.read(scaffold.Ignore); !strings.Contains(ig, "\n./node_modules\n") {
+		t.Fatalf("template no longer renders ./node_modules:\n%s", ig)
+	}
+	if fs := newEnv(r.dir, r.config(ship), r.opts).dockerignore().findings; len(fs) != 0 {
+		t.Errorf("findings %v", fs)
+	}
+	r.write(scaffold.Ignore, "*\n")
+	if fs := newEnv(r.dir, r.config(ship), r.opts).dockerignore().findings; len(fs) != 2 {
+		t.Errorf("findings %v, want node_modules and dist", fs)
+	}
+}
+
+// A workflow git still lists but gone from disk (tracked, deleted) is no workflow: no finding, no panic.
+func TestRun_whenWorkflowTrackedThenDeleted_thenNoPanic(t *testing.T) {
+	r := app(t)
+	const p = ".github/workflows/old.yaml"
+	r.write(p, "on: push\njobs:\n  x:\n    steps:\n      - uses: actions/checkout@v6\n")
+	if _, err := gitx.Git(r.dir, "add", p); err != nil {
+		t.Fatal(err)
+	}
+	r.remove(p)
+	out, _ := r.run(appShip)
+	if !strings.Contains(out, "ok workflows\n") {
+		t.Errorf("no ok workflows:\n%s", out)
 	}
 }

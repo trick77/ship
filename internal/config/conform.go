@@ -1,6 +1,9 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Allow excuses one conform rule, optionally for one image or one file only. Why is required: an exception nobody
 // can explain is a drift nobody decided.
@@ -8,7 +11,7 @@ type Allow struct {
 	Rule string `yaml:"rule"`
 	// Image is an image suffix ("" the repo's own image); unset = every image.
 	Image *string `yaml:"image"`
-	// Path is repo-relative; empty = every file.
+	// Path is repo-relative, cleaned by Parse (./Makefile is Makefile); empty = every file.
 	Path string `yaml:"path"`
 	Why  string `yaml:"why"`
 }
@@ -34,7 +37,7 @@ func (c *Config) validateConform() error {
 		return fmt.Errorf("%s: visibility %q: public or private", File, c.Visibility)
 	}
 	for i, a := range c.Allow {
-		if a.Rule == "" || a.Why == "" {
+		if a.Rule == "" || strings.TrimSpace(a.Why) == "" {
 			return fmt.Errorf("%s: allow[%d] needs rule and why", File, i)
 		}
 	}

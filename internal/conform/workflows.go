@@ -146,6 +146,9 @@ func (e *env) foreignCleanup() []finding {
 			fs = append(fs, finding{what: err.Error(), file: p})
 			continue
 		}
+		if w == nil { // listed, gone from disk (tracked, deleted)
+			continue
+		}
 		for _, j := range w.Jobs {
 			for _, s := range j.Steps {
 				for _, a := range cleanupActions {
@@ -173,8 +176,8 @@ func (e *env) workflowFiles() []string {
 
 // visibilityRule: ship.yaml's visibility agrees with GitHub's, and CI and dependabot fit it. Public: every PR calls
 // check.yaml, whose own if: skips all but Dependabot's. Private: Dependabot PRs only, every npm and docker bump grouped and few
-// PRs open (each runs billed CI), no scheduled vuln scan (billed minutes), and old images cleaned up (storage is
-// billed).
+// PRs open (each runs billed CI), no scheduled vuln scan (billed minutes). The cleanup caller is the workflows
+// rule's, for every repo with images.
 func (e *env) visibilityRule() result {
 	if e.visErr != nil {
 		return result{findings: []finding{{what: e.visErr.Error(), file: "GitHub"}}}
@@ -226,10 +229,6 @@ func (e *env) visibilityRule() result {
 					file: scaffold.Vuln})
 			}
 		}
-	}
-	if len(e.c.Images) > 0 && !e.exists(scaffold.Cleanup) {
-		fs = append(fs, finding{what: "private repo with images: the cleanup-images caller is missing (ship init)",
-			file: scaffold.Cleanup})
 	}
 	return result{findings: fs, note: e.visNote}
 }
