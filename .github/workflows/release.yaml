@@ -15,7 +15,7 @@ name: Release
 #
 # The job sets no permissions of its own: it inherits the caller's grant, so a repo without images needs neither
 # packages: write nor id-token: write (cosign's keyless signature: the workflow's OIDC token). The docker and cosign
-# steps run only when ship.yaml has images:.
+# steps run only when this release builds images (ship.yaml images:, a nested module's by their module).
 on:
   workflow_call:
     inputs:
@@ -67,17 +67,37 @@ jobs:
           check-latest: true
           cache: ${{ steps.go.outputs.version != 'stable' }}
           cache-dependency-path: ${{ inputs.go-dir }}/go.sum
-      # ship.yaml lives at the repo root; a top-level images: key (even an empty list) turns the docker steps on. A
-      # nested module (dir) never builds them. Keys read as step go reads them (quoted or not, BOM dropped).
+      # Default: master's sha on GitHub, as the pre-push hook runs it. Not @master: the module proxy can still serve
+      # an older master, and a release cannot be undone. Not github.job_workflow_sha: empty for a caller (2026-10-11).
+      # Resolved once: shape and the release run the same ship.
+      - id: ship
+        env:
+          SHIP: ${{ inputs.ship }}
+        run: |
+          if [ -z "$SHIP" ]; then
+            # Exactly refs/heads/master: ls-remote matches by suffix, so x/refs/heads/master would match too.
+            sha="$(git ls-remote https://github.com/trick77/ship refs/heads/master | awk '$2 == "refs/heads/master" { print $1 }')"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's master on GitHub: '$sha'"; exit 1; }
+            SHIP="go run github.com/trick77/ship@$sha"
+          fi
+          echo "run=$SHIP" >> "$GITHUB_OUTPUT"
+      # ship says whether this release (the repo's, or the nested module dir's: ship.yaml images module) builds
+      # images; only then the docker steps run. A ship input from before -images fails the question: the old rule
+      # then, a top-level images: key (even an empty list) for the repo's own release, keys read as step go reads
+      # them (quoted or not, BOM dropped). Any other failure fails the release step too.
       - id: shape
         env:
+          SHIP: ${{ steps.ship.outputs.run }}
           DIR: ${{ inputs.dir }}
         run: |
-          [ -z "$DIR" ] && [ -f ship.yaml ] || exit 0
-          keys="$(awk 'NR == 1 { sub("^\357\273\277", "") } match($0, "^[\"\047]?[A-Za-z_]+[\"\047]?[ \t]*:") { k = substr($0, 1, RLENGTH); gsub("[\"\047 \t:]", "", k); print k }' ship.yaml)"
-          if grep -qx images <<< "$keys"; then
-            echo "images=true" >> "$GITHUB_OUTPUT"
+          [ -f ship.yaml ] || exit 0
+          if ! images="$($SHIP release -images ${DIR:+-dir "$DIR"})"; then
+            keys="$(awk 'NR == 1 { sub("^\357\273\277", "") } match($0, "^[\"\047]?[A-Za-z_]+[\"\047]?[ \t]*:") { k = substr($0, 1, RLENGTH); gsub("[\"\047 \t:]", "", k); print k }' ship.yaml)"
+            images=false
+            if [ -z "$DIR" ] && grep -qx images <<< "$keys"; then images=true; fi
           fi
+          case "$images" in true|false) ;; *) echo "::error::ship release -images: '$images'"; exit 1 ;; esac
+          echo "images=$images" >> "$GITHUB_OUTPUT"
       # Emulation for non-amd64 platforms (images.platforms, e.g. linux/arm64): a RUN step in a foreign-arch stage
       # cannot execute on the amd64 runner without it. Before buildx, so its builder sees the binfmt handlers.
       # Both helper images come from Google's mirror of Docker Hub: an anonymous pull from Docker Hub is counted per
@@ -111,18 +131,10 @@ jobs:
       - working-directory: ${{ inputs.go-dir }}
         env:
           GH_TOKEN: ${{ github.token }}
-          SHIP: ${{ inputs.ship }}
+          SHIP: ${{ steps.ship.outputs.run }}
           BUMP: ${{ inputs.bump }}
           DIR: ${{ inputs.dir }}
-        # Default: master's sha on GitHub, as the pre-push hook runs it. Not @master: the module proxy can still serve
-        # an older master, and a release cannot be undone. Not github.job_workflow_sha: empty for a caller (2026-10-11).
         run: |
           case "$BUMP" in patch|minor|major|auto) ;; *) echo "::error::bump '$BUMP'"; exit 1 ;; esac
-          if [ -z "$SHIP" ]; then
-            # Exactly refs/heads/master: ls-remote matches by suffix, so x/refs/heads/master would match too.
-            sha="$(git ls-remote https://github.com/trick77/ship refs/heads/master | awk '$2 == "refs/heads/master" { print $1 }')"
-            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's master on GitHub: '$sha'"; exit 1; }
-            SHIP="go run github.com/trick77/ship@$sha"
-          fi
           # -dir only when set: a ship input from before -dir still runs.
           $SHIP release "$BUMP" -cache gha ${DIR:+-dir "$DIR"}

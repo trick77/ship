@@ -59,6 +59,7 @@ images:               # release builds these; none = tag + GitHub release only
   - { suffix: "", target: "", containerfile: Containerfile, platforms: [linux/amd64] }
   - { suffix: -agent, accept: [{ id: CVE-2026-1234, path: usr/bin/x, why: not called }] }   # scan findings let through, why required
   - { suffix: -tools, vendored: [{ path: usr/bin/y, why: copied from y's image }] }   # findings in that file only warn
+  - { suffix: -worker, module: worker }   # one of go.modules: its release builds it, at its version (release -dir)
 visibility: private   # conform checks it against GitHub's; unset = GitHub's
 allow:                # conform exceptions, why required (see Conform)
   - { rule: distroless, image: -agent, why: smartctl needs root }
@@ -172,11 +173,12 @@ cosign signs each digest keyless, with the workflow's OIDC token: the caller gra
 Nested Go modules (`-dir kit`; the Release workflow's `dir` input): tags `<dir>/vX.Y.Z` (`tag_prefix: v` required),
 `go build` in the dir, notes and `Release:` lines from the commits touching it, `release auto` counts only its
 changes, never those of a `go.modules` module nested below it (kit's release ignores `kit/auth/`); the root's
-release ignores every `go.modules` module too, unless it has `images:` (a build context may copy them). No images,
-not the repo's "Latest" release. No go.mod in the dir: auto skips (CI can list a module before it merges). No
-previous tag: auto cuts 0.1.0, nothing to confuse a nested module's prefix with. ship's CI releases `kit`,
-`kit/auth` and `agent` this way;
-`go.modules` gates them in check.
+release ignores every `go.modules` module too, unless it has images of its own (a build context may copy them).
+Images with `module: <dir>` are the module's: built by its release, tagged with its version (`:X.Y.Z`, no dir
+prefix), rebuilt only by its changes (its dir and their Containerfiles); the root's release leaves them out. Not
+the repo's "Latest" release. No go.mod in the dir: auto skips (CI can list a module before it merges). No previous
+tag: auto cuts 0.1.0, nothing to confuse a nested module's prefix with. ship's CI releases `kit`, `kit/auth` and
+`agent` (with the agent image) this way; `go.modules` gates them in check.
 
 Patch gate: changed lines (committed, staged, unstaged, untracked) against the merge-base with origin/<base>,
 intersected with the coverage reports; comment and blank lines never count. `[skip patch-coverage]` in a commit
