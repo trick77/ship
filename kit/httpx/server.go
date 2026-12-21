@@ -59,10 +59,16 @@ func (serverLog) Write(p []byte) (int, error) {
 // outlasts shutdownTimeout returns context.DeadlineExceeded after Close cuts the remaining connections; handlers it
 // cut may still be running when Serve returns, so a caller's cleanup must tolerate that.
 func Serve(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration) error {
+	return serve(ctx, srv, srv.ListenAndServe, shutdownTimeout)
+}
+
+// serve is Serve with the start left to the caller: a test passes srv.Serve on a listener it bound first, never a
+// port freed and bound again (another process may take it in between).
+func serve(ctx context.Context, srv *http.Server, start func() error, shutdownTimeout time.Duration) error {
 	ctx, stop := run.Context(ctx)
 	defer stop()
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
+	go func() { errc <- start() }()
 	select {
 	case err := <-errc:
 		return err
