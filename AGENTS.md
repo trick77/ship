@@ -9,7 +9,8 @@ deliberately.
   CI runs automatically here (public: free minutes), full gate on Linux.
 - Release: automatic, CI on every master push (`release auto`: patch; docs/tests-only → none). Breaking
   `ship.yaml` or behavior change = minor: `Release: minor` + `Release-note: …` lines in the commit message, same
-  PR (minor without note fails the run). Fallback by hand: `go run . release <bump>` or the Ship release workflow.
+  PR (minor without note fails the run). Fallback by hand: the Ship release workflow (root: images build on GitHub
+  only); a module also `go run . release <bump> -dir <m>`.
 - Nested modules `kit/`, `kit/auth/`, `agent/`: own tags `<m>/vX.Y.Z`, CI `release auto -dir <m>` per module,
   only that module's commits (and their `Release:` lines) count; first auto run cuts v0.1.0. Module list =
   ship.yaml `go.modules` (Parse cleans entries, `./kit/auth/` is `kit/auth`): CI's release matrix and
