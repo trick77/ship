@@ -18,7 +18,7 @@ var images = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": 
 // (readByCode). Nothing changed is not docs only: CI's run on master itself diffs HEAD against HEAD and must stay the
 // whole gate.
 func (r runner) docsOnly() (bool, error) {
-	base, _, err := r.fork()
+	base, err := r.fork()
 	if err != nil {
 		return false, err
 	}

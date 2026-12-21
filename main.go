@@ -34,7 +34,7 @@ const usage = `usage: ship <command>
   conform [-fix]                              the repo against ship's canon (check's first step); -fix: init first
   init [-diff]                                write the files ship owns; -diff: print, write nothing, exit 1 if any
                                               (kept files listed by name, never counted)
-  hooks                                      install the pre-push hook running the gate
+  hooks                                       install the pre-push hook running the gate
   pre-push                                    the hook's gate (git runs it)
   release [patch|minor|major|auto] [flags]    tag, build and push images, GitHub release; auto: patch, or what
                                               the commits since the last tag ask for (Release: minor|major)
@@ -55,6 +55,18 @@ func run(args []string) error {
 	if h := args[0]; h == "-h" || h == "-help" || h == "--help" || h == "help" {
 		fmt.Print(usage)
 		return nil
+	}
+	// Before any repo lookup: a typo outside a repo reads as one, never as git's error.
+	switch args[0] {
+	case "check", "lint", "vuln", "hooks":
+		if len(args) > 1 {
+			fmt.Fprint(os.Stderr, usage)
+			return fmt.Errorf("%s: unexpected arguments %v", args[0], args[1:])
+		}
+	case "conform", "init", "pre-push", "release": // pre-push: git passes the remote's name and URL
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		return fmt.Errorf("unknown command %q", args[0])
 	}
 	// git gives a linked worktree's hooks GIT_DIR without GIT_WORK_TREE; a hook from ship v0.2.0 or one wired by
 	// hand then runs ship from the module dir, where git would take that dir as the top of the tree.
@@ -95,6 +107,11 @@ func run(args []string) error {
 	case "conform", "init":
 		return conformCmd(root, args[0], args[1:])
 	case "hooks":
+		// Its hook would gate ship's pushes with master's ship, not the branch's own (AGENTS.md).
+		if config.Self(root) {
+			return fmt.Errorf("hooks: not in ship itself, whose hook must run the branch's own ship: " +
+				"run .flow/setup.sh to install that one, or go run . check before every push")
+		}
 		p, err := hook.Install(root)
 		if err != nil {
 			return err
@@ -130,7 +147,7 @@ func run(args []string) error {
 			pushing = append(pushing, r.Remote)
 		}
 		return check.Run(root, c, pushing...)
-	case "release":
+	default: // release: the commands are checked above
 		o, err := releaseOptions(args[1:])
 		if err != nil {
 			return err
@@ -141,8 +158,6 @@ func run(args []string) error {
 		}
 		return release.Run(root, c, o)
 	}
-	fmt.Fprint(os.Stderr, usage)
-	return fmt.Errorf("unknown command %q", args[0])
 }
 
 // ensureHook gives a ship repo's clone its pre-push hook when check, conform or init runs there by hand: a clone

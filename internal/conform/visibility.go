@@ -31,10 +31,7 @@ func (e *env) visibility() (string, error) {
 	if e.owner == "" {
 		return "", errors.New("no GitHub origin remote: cannot ask GitHub for the repo's visibility")
 	}
-	cache, cerr := gitx.Git(e.root, "rev-parse", "--git-path", "ship/visibility")
-	if cerr == nil && !filepath.IsAbs(cache) {
-		cache = filepath.Join(e.root, cache)
-	}
+	cache, cerr := gitx.GitPath(e.root, "ship/visibility")
 	if cerr == nil {
 		if st, err := os.Stat(cache); err == nil && e.o.Now().Sub(st.ModTime()) < visibilityTTL {
 			if b, err := os.ReadFile(cache); err == nil { //nolint:gosec // ship's own cache in the git dir

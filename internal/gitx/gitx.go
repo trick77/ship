@@ -98,13 +98,28 @@ func Root(dir string) (string, error) {
 	return Git(dir, "rev-parse", "--show-toplevel")
 }
 
-// Dirty lists uncommitted changes and untracked, non-ignored files (git status --short), empty when clean.
+// Dirty lists uncommitted changes and untracked, non-ignored files (git status --porcelain), empty when clean.
+// Porcelain, not --short: a user's status.branch=true adds a "## branch" line to --short, a clean tree read dirty.
+// --untracked-files=normal: a user's status.showUntrackedFiles=no would hide new files. No optional locks: a git
+// command another process runs in this worktree meanwhile must not find index.lock taken.
 func Dirty(root string) (string, error) {
-	return Git(root, "status", "--short")
+	return Git(root, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal")
 }
 
 // Head is the full sha of HEAD.
 func Head(root string) (string, error) { return Git(root, "rev-parse", "HEAD") }
+
+// GitPath is p inside the git dir (per worktree; hooks/ follows core.hooksPath), absolute.
+func GitPath(root, p string) (string, error) {
+	p, err := Git(root, "rev-parse", "--git-path", p)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	return p, nil
+}
 
 // MergeBase is the fork point of HEAD from ref.
 func MergeBase(root, ref string) (string, error) { return Git(root, "merge-base", ref, "HEAD") }
@@ -182,7 +197,7 @@ func Changed(root, base string) (map[string][]int, error) {
 	// -M: a moved or renamed file counts only its edited lines, as diff-cover did; the +++ header names the new
 	// path. Explicit prefixes: diff.noprefix or diff.mnemonicPrefix in a user's config would otherwise rename every path
 	// and the gate would match nothing, passing untested code.
-	// core.quotePath=false keeps non-ASCII names unquoted; names git still quotes are unquoted in diffPath.
+	// core.quotePath=false keeps non-ASCII names unquoted; names git still quotes are unquoted in DiffPath.
 	diff, err := Git(root, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-U0", "--inter-hunk-context=0", "-M",
 		"--src-prefix=a/", "--dst-prefix=b/", base)
 	if err != nil {
@@ -232,11 +247,30 @@ func ChangedFiles(root, base string) ([]string, error) {
 
 // parseDiff reads a -U0 unified diff: "+++ b/<path>" names the file, "@@ -a,b +c,d @@" opens a hunk. Changed lines
 // are the hunk's "+" lines, numbered from c; context lines (diff.interHunkContext can merge hunks across them) are
-// counted but never changed. Hunk bodies are walked by their line counts, never by their text: a removed "-- x"
-// and an added "++ y" read "--- x" / "+++ y" and would otherwise pass for a file header.
+// counted but never changed.
 func parseDiff(diff string) (map[string][]int, error) {
 	out := map[string][]int{}
 	cur := ""
+	err := WalkDiff(diff, func(line string) {
+		if h, ok := strings.CutPrefix(line, "+++ "); ok {
+			cur = DiffPath(h)
+		}
+	}, func(_ string, n int) {
+		if cur != "" {
+			out[cur] = append(out[cur], n)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// WalkDiff reads unified diff output (git diff, git log -p): header gets every line outside a hunk body (commit,
+// diff and ---/+++ lines), added every "+" line of a body with its new line number. Hunk bodies are walked by the
+// "@@ -a,b +c,d @@" line counts, never by their text: a removed "-- x" and an added "++ y" read "--- x" / "+++ y"
+// and would otherwise pass for a file header.
+func WalkDiff(diff string, header func(line string), added func(line string, n int)) error {
 	oldLeft, newLeft, newLine := 0, 0, 0
 	sc := bufio.NewScanner(strings.NewReader(diff))
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
@@ -247,9 +281,7 @@ func parseDiff(diff string) (map[string][]int, error) {
 			case strings.HasPrefix(line, "-"):
 				oldLeft--
 			case strings.HasPrefix(line, "+"):
-				if cur != "" {
-					out[cur] = append(out[cur], newLine)
-				}
+				added(line, newLine)
 				newLeft--
 				newLine++
 			case strings.HasPrefix(line, " "):
@@ -259,23 +291,22 @@ func parseDiff(diff string) (map[string][]int, error) {
 			}
 			continue // "\ No newline at end of file" and the like count for nothing
 		}
-		switch {
-		case strings.HasPrefix(line, "+++ "):
-			cur = diffPath(strings.TrimPrefix(line, "+++ "))
-		case strings.HasPrefix(line, "@@ "):
+		if strings.HasPrefix(line, "@@ ") {
 			oldN, start, n, err := hunk(line)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			oldLeft, newLeft, newLine = oldN, n, start
+			continue
 		}
+		header(line)
 	}
-	return out, sc.Err()
+	return sc.Err()
 }
 
-// diffPath turns a "+++ " header name into a repo path, "" for /dev/null. git appends a tab to a name containing a
+// DiffPath turns a "+++ " header name into a repo path, "" for /dev/null. git appends a tab to a name containing a
 // space and C-quotes one with a quote, backslash or control character ("b/a\"b.go"); both are undone here.
-func diffPath(h string) string {
+func DiffPath(h string) string {
 	h = strings.TrimSuffix(h, "\t")
 	if strings.HasPrefix(h, `"`) {
 		if u, err := strconv.Unquote(h); err == nil {

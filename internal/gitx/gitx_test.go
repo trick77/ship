@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -121,9 +122,19 @@ func TestRepoQueries(t *testing.T) {
 	if d, _ := Dirty(dir); d != "" {
 		t.Fatalf("dirty %q", d)
 	}
+	// status.branch adds a "## branch" line to --short; a clean tree stays clean.
+	mustGit(t, dir, "config", "status.branch", "true")
+	if d, _ := Dirty(dir); d != "" {
+		t.Fatalf("status.branch=true: dirty %q", d)
+	}
 	write(t, dir, map[string]string{"c.go": "package a\n"})
 	if d, _ := Dirty(dir); !strings.Contains(d, "c.go") {
 		t.Fatalf("dirty %q", d)
+	}
+	// A user's config hiding untracked files does not hide them from the gate.
+	mustGit(t, dir, "config", "status.showUntrackedFiles", "no")
+	if d, _ := Dirty(dir); !strings.Contains(d, "c.go") {
+		t.Fatalf("showUntrackedFiles=no: dirty %q", d)
 	}
 	files, err := GoFiles(dir)
 	if err != nil || !slices.Equal(files, []string{"a.go", "c.go"}) {
@@ -257,7 +268,7 @@ func TestDiffPath(t *testing.T) {
 		`"b/\303\234.tsx"`: "Ü.tsx",
 		"/dev/null":        "",
 	} {
-		if got := diffPath(in); got != want {
+		if got := DiffPath(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
 	}
@@ -364,5 +375,39 @@ func TestPinWorkTree(t *testing.T) {
 				t.Fatalf("GIT_WORK_TREE = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGitPath(t *testing.T) {
+	dir := repo(t, map[string]string{"a.go": "1\n"})
+	wt := filepath.Join(t.TempDir(), "wt")
+	mustGit(t, dir, "worktree", "add", "-q", "-b", "wt", wt)
+	p, err := GitPath(dir, "ship/x")
+	if err != nil || !filepath.IsAbs(p) || Resolve(p) != Resolve(filepath.Join(dir, ".git", "ship", "x")) {
+		t.Fatalf("main: %s err %v", p, err)
+	}
+	// Per worktree: a linked one's lives in its own git dir.
+	p, err = GitPath(wt, "ship/x")
+	if gd := mustGit(t, wt, "rev-parse", "--absolute-git-dir"); err != nil || Resolve(p) != Resolve(filepath.Join(gd, "ship", "x")) {
+		t.Fatalf("worktree: %s err %v", p, err)
+	}
+	// hooks/ follows core.hooksPath.
+	mustGit(t, dir, "config", "core.hooksPath", "/elsewhere/hooks")
+	if p, err := GitPath(dir, "hooks/pre-push"); err != nil || p != "/elsewhere/hooks/pre-push" {
+		t.Fatalf("hooksPath: %s err %v", p, err)
+	}
+	if _, err := GitPath(t.TempDir(), "x"); err == nil {
+		t.Fatal("no repo: no error")
+	}
+}
+
+func TestWalkDiff(t *testing.T) {
+	log := "commit abc\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-- old\n++ new\ncommit def\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+y\n"
+	var headers, added []string
+	err := WalkDiff(log, func(l string) { headers = append(headers, l) },
+		func(l string, n int) { added = append(added, l+"@"+strconv.Itoa(n)) })
+	if err != nil || !slices.Equal(added, []string{"++ new@1", "+y@1"}) ||
+		!slices.Equal(headers, []string{"commit abc", "--- a/x", "+++ b/x", "commit def", "--- /dev/null", "+++ b/y"}) {
+		t.Fatalf("headers %q added %q err %v", headers, added, err)
 	}
 }

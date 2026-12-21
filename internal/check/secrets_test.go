@@ -102,8 +102,56 @@ func TestSecrets_whenKeyOnlyInHistory_thenFail(t *testing.T) {
 
 func TestScanPatch_whenAddedLineLooksLikeHeader_thenScanned(t *testing.T) {
 	patch := "commit abc\n--- a/x\n+++ b/x\n@@ -1,0 +1,2 @@\n+++ " + key("sk-") + "\n+ok\n"
-	hits := scanPatch(patch)
-	if len(hits) != 1 || !strings.HasPrefix(hits[0], "commit abc x: sk-") {
-		t.Fatalf("hits: %v", hits)
+	hits, err := scanPatch(patch)
+	if err != nil || len(hits) != 1 || !strings.HasPrefix(hits[0], "commit abc x: sk-") {
+		t.Fatalf("hits: %v err %v", hits, err)
+	}
+}
+
+// With -U0 a removed "-- a" right before an added "++ <key>" prints as "--- a" / "+++ <key>": a file header by its
+// text, a hunk body by its counts.
+func TestScanPatch_whenRemovedAndAddedLineLookLikeHeaders_thenScanned(t *testing.T) {
+	patch := "commit abc\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- a\n+++ " + key("sk-") + "\ncommit def\n--- a/y\n+++ b/y\n" +
+		"@@ -0,0 +1 @@\n+" + key("tp-") + "\n"
+	hits, err := scanPatch(patch)
+	if err != nil || len(hits) != 2 || !strings.HasPrefix(hits[0], "commit abc x: sk-") ||
+		!strings.HasPrefix(hits[1], "commit def y: tp-") {
+		t.Fatalf("hits: %v err %v", hits, err)
+	}
+	if _, err := scanPatch("commit abc\n--- a/x\n+++ b/x\n@@ bad\n"); err == nil {
+		t.Fatal("bad hunk accepted")
+	}
+}
+
+// The same through git: the commit removing "-- a" and adding "++ <key>" on line 1.
+func TestSecrets_whenAddedLineFollowsRemovedDashes_thenCaught(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("-- a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Git(dir, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Git(dir, "commit", "-q", "-m", "notes: add"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Git(dir, "update-ref", "refs/remotes/origin/master", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("++ "+key("sk-")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Git(dir, "commit", "-qam", "notes: key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("clean\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Git(dir, "commit", "-qam", "notes: clean"); err != nil {
+		t.Fatal(err)
+	}
+	err := (runner{root: dir, c: c}).secrets()
+	if err == nil || !strings.Contains(err.Error(), "notes.txt: sk-") {
+		t.Fatalf("key after a removed -- line passed: %v", err)
 	}
 }

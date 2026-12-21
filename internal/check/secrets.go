@@ -1,7 +1,6 @@
 package check
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"os"
@@ -44,14 +43,10 @@ func (r runner) secrets() error {
 		}
 		hits = append(hits, scanSecrets(f, b)...)
 	}
-	_, rng, err := r.fork()
-	if err != nil {
-		return err
-	}
 	if r.noBase {
 		fmt.Printf("ship: secret scan: the tree and every commit of HEAD, no origin/%s yet\n", r.c.Base)
 	}
-	h, err := r.historySecrets(rng)
+	h, err := r.historySecrets(r.commits())
 	if err != nil {
 		return err
 	}
@@ -97,31 +92,27 @@ func (r runner) historySecrets(rng string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(hits, scanPatch(patch)...), nil
+	h, err := scanPatch(patch)
+	return append(hits, h...), err
 }
 
-// scanPatch scans the + lines of git log -p output, naming each hit by commit and file. A "+++ " line is a file
-// header only right after a "--- " one: an added line "++ x" reads "+++ x" too.
-func scanPatch(patch string) []string {
+// scanPatch scans the + lines of git log -p output, naming each hit by commit and file. Hunk bodies go by their line
+// counts (gitx.WalkDiff): an added "++ x" reads "+++ x" and must not pass for a file header.
+func scanPatch(patch string) ([]string, error) {
 	var hits []string
-	commit, file, prev := "", "", ""
-	sc := bufio.NewScanner(strings.NewReader(patch))
-	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		switch {
-		case strings.HasPrefix(line, "commit "):
-			commit = strings.TrimPrefix(line, "commit ")
-		case strings.HasPrefix(line, "+++ ") && strings.HasPrefix(prev, "--- "):
-			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
-		case strings.HasPrefix(line, "+"):
-			if m := secretIn(line); m != "" {
-				hits = append(hits, fmt.Sprintf("commit %s %s: %s", commit, file, m))
-			}
+	commit, file := "", ""
+	err := gitx.WalkDiff(patch, func(line string) {
+		if c, ok := strings.CutPrefix(line, "commit "); ok {
+			commit = c
+		} else if h, ok := strings.CutPrefix(line, "+++ "); ok {
+			file = gitx.DiffPath(h)
 		}
-		prev = line
-	}
-	return hits
+	}, func(line string, _ int) {
+		if m := secretIn(line); m != "" {
+			hits = append(hits, fmt.Sprintf("commit %s %s: %s", commit, file, m))
+		}
+	})
+	return hits, err
 }
 
 // scanSecrets returns name:line: <redacted match> for every unmarked line of b holding a key shape.

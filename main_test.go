@@ -23,6 +23,56 @@ func TestRun_whenNoOrUnknownCommand_thenError(t *testing.T) {
 	}
 }
 
+// Outside a repo: the command itself is wrong, never git's "not a git repository".
+func TestRun_whenUnknownCommandOrExtraArgsOutsideRepo_thenUsageError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := run([]string{"frobnicate"}); err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Errorf("unknown: %v", err)
+	}
+	for _, cmd := range []string{"check", "lint", "vuln", "hooks"} {
+		if err := run([]string{cmd, "x"}); err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+			t.Errorf("%s x: %v", cmd, err)
+		}
+	}
+}
+
+// git passes the remote's name and URL to the hook, which hands them on.
+func TestRun_whenPrePushWithGitArgs_thenAccepted(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if out, err := gitInit(dir); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; _ = r.Close() })
+	if err := run([]string{"pre-push", "origin", "git@github.com:x/y.git"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRun_whenHooksInShipItself_thenRefused(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if out, err := gitInit(dir); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/trick77/ship\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"hooks"}); err == nil || !strings.Contains(err.Error(), ".flow/setup.sh") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "hooks", "pre-push")); err == nil {
+		t.Fatal("hook installed in ship itself")
+	}
+}
+
 func TestRun_whenHelpOutsideRepo_thenUsage(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, h := range []string{"help", "-h", "--help"} {
