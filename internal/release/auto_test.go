@@ -190,7 +190,7 @@ func TestRunAuto_whenAheadOfOrigin_thenRefused(t *testing.T) {
 func TestRun_whenBumpByHand_thenReleaseNotesKept(t *testing.T) {
 	// A typo stops auto; the fallback by hand still carries the note.
 	work := autoClone(t, "lib.go", "lib: drop Old\n\nRelease: minr\nRelease-note: Old is gone.")
-	if _, err := runAuto(t, work); err == nil || !strings.Contains(err.Error(), "nothing tagged") {
+	if _, err := runAuto(t, work); err == nil || !strings.Contains(err.Error(), "nothing tagged; release by hand: the repo's Release workflow") {
 		t.Fatalf("auto passed a typo: %v", err)
 	}
 	c, _ := config.Parse([]byte("tag_prefix: v\n"))

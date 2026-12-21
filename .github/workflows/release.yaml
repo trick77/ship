@@ -68,12 +68,14 @@ jobs:
           cache: ${{ steps.go.outputs.version != 'stable' }}
           cache-dependency-path: ${{ inputs.go-dir }}/go.sum
       # ship.yaml lives at the repo root; a top-level images: key (even an empty list) turns the docker steps on. A
-      # nested module (dir) never builds them.
+      # nested module (dir) never builds them. Keys read as step go reads them (quoted or not, BOM dropped).
       - id: shape
         env:
           DIR: ${{ inputs.dir }}
         run: |
-          if [ -z "$DIR" ] && [ -f ship.yaml ] && grep -q '^images:' ship.yaml; then
+          [ -z "$DIR" ] && [ -f ship.yaml ] || exit 0
+          keys="$(awk 'NR == 1 { sub("^\357\273\277", "") } match($0, "^[\"\047]?[A-Za-z_]+[\"\047]?[ \t]*:") { k = substr($0, 1, RLENGTH); gsub("[\"\047 \t:]", "", k); print k }' ship.yaml)"
+          if grep -qx images <<< "$keys"; then
             echo "images=true" >> "$GITHUB_OUTPUT"
           fi
       # Emulation for non-amd64 platforms (images.platforms, e.g. linux/arm64): a RUN step in a foreign-arch stage

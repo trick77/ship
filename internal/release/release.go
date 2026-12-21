@@ -147,10 +147,7 @@ func Run(root string, c *config.Config, o Options) error {
 		}
 		return fmt.Errorf("-dir %s: no go.mod there", dir)
 	}
-	paths, err := scope(root, c, dir)
-	if err != nil {
-		return err
-	}
+	paths := scope(c, dir)
 	// Tags as origin has them: a local-only or since-deleted tag must neither burn a number nor block a release.
 	tags, atHead, tagCommit, err := remoteTags(root, head)
 	if err != nil {
@@ -165,10 +162,14 @@ func Run(root string, c *config.Config, o Options) error {
 		if o.Bump == Auto && len(c.Images) == 0 && published(root, t) {
 			return skipped("HEAD %s is already released as %s", shortSHA(head), t)
 		}
+		create := t
+		if dir != "" {
+			create += " --latest=false" // as the release below
+		}
 		return fmt.Errorf("HEAD is already tagged %s on origin: nothing new to release. If that release is "+
 			"incomplete: with its images pushed, finish it (gh release create %s, then docker buildx imagetools "+
 			"create the moving tags); without them (a killed build), give the number back and rerun: "+
-			"gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/%s", t, t, t)
+			"gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/%s", t, create, t)
 	}
 	prev := Latest(tags, c.TagPrefix)
 	prevCommit := tagCommit[c.TagPrefix+prev.String()]
@@ -198,7 +199,12 @@ func Run(root string, c *config.Config, o Options) error {
 		}
 		asked, n, err := subject.Release(messages)
 		if err != nil && o.Bump == Auto {
-			return fmt.Errorf("release auto (nothing tagged; fix by hand: go run . release minor|major): %w", err)
+			// The root by its Release workflow: with images, nowhere else releases it.
+			how := "the repo's Release workflow with bump minor or major"
+			if dir != "" {
+				how = "ship release minor|major -dir " + dir
+			}
+			return fmt.Errorf("release auto (nothing tagged; release by hand: %s): %w", how, err)
 		}
 		releaseNotes = n
 		if o.Bump == Auto {
