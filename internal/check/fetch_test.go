@@ -49,6 +49,27 @@ func TestFetch_whenBaseOnOrigin_thenFetched(t *testing.T) {
 	}
 }
 
+// A single-branch clone of another branch fetches only that one by config: origin/<base> still gets written.
+func TestFetch_whenSingleBranchCloneOfOther_thenBaseFetched(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	withOrigin(t, dir)
+	for _, args := range [][]string{
+		{"push", "-q", "--no-verify", "origin", "HEAD~1:refs/heads/master", "HEAD:refs/heads/feature"},
+		{"update-ref", "-d", "refs/remotes/origin/master"},
+		{"config", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"},
+	} {
+		if _, err := gitx.Git(dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if noBase, err := (runner{root: dir, c: c}).fetch(); err != nil || noBase {
+		t.Fatalf("noBase %v err %v", noBase, err)
+	}
+	if got, want := mustRev(t, dir, "origin/master"), mustRev(t, dir, "HEAD~1"); got != want {
+		t.Fatalf("origin/master %s, want %s", got, want)
+	}
+}
+
 // An origin git cannot reach is never no base: the fetch's failure stands.
 func TestFetch_whenFetchFailsOtherwise_thenFails(t *testing.T) {
 	dir, c := fixture(t, "", "mode: set\n", "")

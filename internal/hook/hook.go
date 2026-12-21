@@ -185,16 +185,7 @@ func symlink(p string) error {
 func ours(s string) bool { return strings.Contains(s, marker) }
 
 // path is where git looks for the pre-push hook, absolute.
-func path(root string) (string, error) {
-	p, err := gitx.Git(root, "rev-parse", "--git-path", "hooks/pre-push")
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
-	}
-	return p, nil
-}
+func path(root string) (string, error) { return gitx.GitPath(root, "hooks/pre-push") }
 
 // Stale says whether the installed hook is ship's but not this ship's script: the hook is a copy made by ship hooks
 // while ship itself runs unpinned, so a clone keeps an old copy until someone reinstalls it. A hook ship did not

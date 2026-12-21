@@ -232,12 +232,9 @@ func writeRecord(root string, rec Record) {
 }
 
 func saveRecord(root string, rec Record) error {
-	p, err := gitx.Git(root, "rev-parse", "--git-path", RunsDir)
+	p, err := gitx.GitPath(root, RunsDir)
 	if err != nil {
 		return err
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
 	}
 	if err := os.MkdirAll(p, 0o750); err != nil {
 		return err

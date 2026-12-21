@@ -100,10 +100,9 @@ func Run(root string, c *config.Config, pushing ...string) error {
 		{"coverage", func() error { return r.gates() }},
 	}
 	rec := Record{Started: start, Result: "fail"}
-	rec.Head, _ = gitx.Git(root, "rev-parse", "HEAD")
-	// Before any step: the UI build and the tests write files of their own. No optional locks: a git command another
-	// process runs in this worktree meanwhile must not find index.lock taken.
-	status, err := gitx.Git(root, "--no-optional-locks", "status", "--porcelain")
+	rec.Head, _ = gitx.Head(root)
+	// Before any step: the UI build and the tests write files of their own.
+	status, err := gitx.Dirty(root)
 	rec.Dirty = err != nil || status != ""
 	if c.HasGo(root) {
 		for _, m := range r.modules() {
@@ -168,9 +167,11 @@ type runner struct {
 // and it has no branch at all (a new repo's first push) or no <base> while this push creates it. Any other failure
 // stays the fetch's: no origin, network, auth, or a <base> origin lacks while the push is another branch's (a
 // typo in base:, or a branch pushed before the base). git's stderr waits for the verdict, so a first push does not
-// print git's fatal line.
+// print git's fatal line. The refspec is explicit: a single-branch clone's fetch config names another branch, and a
+// bare `git fetch origin <base>` would then update FETCH_HEAD alone, never origin/<base>.
 func (r runner) fetch() (noBase bool, err error) {
-	cmd := exec.Command("git", "fetch", "-q", "origin", r.c.Base) //nolint:gosec // git with ship's own arguments
+	spec := "+refs/heads/" + r.c.Base + ":refs/remotes/origin/" + r.c.Base
+	cmd := exec.Command("git", "fetch", "-q", "origin", spec) //nolint:gosec // git with ship's own arguments
 	cmd.Dir = r.root
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = os.Stdout, &stderr
@@ -208,7 +209,8 @@ func (r runner) createsBase() bool {
 }
 
 // commits is the range of the commits the branch adds to origin: origin/<base>..HEAD, every commit of HEAD with no
-// base yet.
+// base yet. Every step reading the branch's commits (subjects, secrets, the patch skip marker) takes this one: a
+// merge-base..HEAD range would also hold commits origin/<base> has (a criss-cross merge's other base).
 func (r runner) commits() string {
 	if r.noBase {
 		return "HEAD"
@@ -224,18 +226,13 @@ func (r runner) reword() string {
 	return "git rebase -i origin/" + r.c.Base
 }
 
-// fork is what the branch's changes are measured from: the diff base of its changed lines and the range of its
-// commits, both from its merge-base with origin/<base>; with no base yet the empty tree and every commit of HEAD.
-func (r runner) fork() (diffBase, commits string, err error) {
+// fork is what the branch's changed lines and files are measured from: its merge-base with origin/<base>, the
+// empty tree with no base yet.
+func (r runner) fork() (string, error) {
 	if r.noBase {
-		empty, err := gitx.EmptyTree(r.root)
-		return empty, "HEAD", err
+		return gitx.EmptyTree(r.root)
 	}
-	base, err := gitx.MergeBase(r.root, "origin/"+r.c.Base)
-	if err != nil {
-		return "", "", err
-	}
-	return base, base + "..HEAD", nil
+	return gitx.MergeBase(r.root, "origin/"+r.c.Base)
 }
 
 // goOnly is fn in a repo with a Go side; in one of UI alone (config.HasGo) it prints (no go) and passes.
@@ -654,14 +651,27 @@ func (r runner) writeGolangci() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p, err := r.gitPath("ship/golangci.yaml")
+	p, err := gitx.GitPath(r.root, "ship/golangci.yaml")
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		return "", err
 	}
-	return p, os.WriteFile(p, []byte(cfg), 0o600)
+	// Written aside and renamed: a check running in this worktree meanwhile never reads half a config.
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".golangci-*.yaml")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.WriteString(cfg); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	return p, os.Rename(tmp.Name(), p)
 }
 
 // withPathMode adds relative-path-mode: gomod to the config's run: section, leaving the embed itself byte-identical
@@ -672,18 +682,6 @@ func withPathMode(cfg string) (string, error) {
 		return "", errors.New("golangci config has no run: section to set relative-path-mode in")
 	}
 	return out, nil
-}
-
-// gitPath is p inside the git dir (per worktree), absolute.
-func (r runner) gitPath(p string) (string, error) {
-	p, err := gitx.Git(r.root, "rev-parse", "--git-path", p)
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(r.root, p)
-	}
-	return p, nil
 }
 
 func fileExists(p string) bool {
@@ -748,9 +746,9 @@ func (r runner) goTest(env ...string) error {
 // tree, which the pre-push hook would refuse as uncommitted. A nested module's sits under ship/modules/<dir>/.
 func (r runner) profile(dir string) (string, error) {
 	if r.nested(dir) {
-		return r.gitPath("ship/modules/" + dir + "/go.out")
+		return gitx.GitPath(r.root, "ship/modules/"+dir+"/go.out")
 	}
-	return r.gitPath("ship/go.out")
+	return gitx.GitPath(r.root, "ship/go.out")
 }
 
 func (r runner) uiTest() error {
@@ -855,14 +853,14 @@ func (r runner) goLines(dir string) (cover.Lines, error) {
 }
 
 func (r runner) patch(all cover.Lines) error {
-	base, commits, err := r.fork()
+	base, err := r.fork()
 	if err != nil {
 		return err
 	}
 	if r.noBase {
 		fmt.Printf("ship: patch coverage over every line of the tree: no origin/%s yet, all of it is new\n", r.c.Base)
 	}
-	if skip, err := gitx.SkipMarker(r.root, commits, SkipPatch); err != nil {
+	if skip, err := gitx.SkipMarker(r.root, r.commits(), SkipPatch); err != nil {
 		return err
 	} else if skip {
 		fmt.Printf("ship: patch coverage SKIPPED: a commit on this branch carries %s (floors still apply)\n", SkipPatch)

@@ -31,7 +31,21 @@ trap 'rm -f "$tmp"' EXIT
 cat > "$tmp" <<EOF
 #!/bin/sh
 # $marker. Gates the push with the branch's own ship.
-exec go run . pre-push "\$@"
 EOF
+# Deletes and tags pass before go builds ship, as in the hook `ship hooks` installs (internal/hook).
+cat >> "$tmp" <<'HOOK'
+refs="$(cat)"
+gate=0
+while read -r local_ref local_sha remote_ref _; do
+	[ -z "$local_ref" ] && continue
+	case "$local_sha" in *[!0]*) ;; *) continue ;; esac # a delete: all zeros, 40 (SHA-1) or 64 (SHA-256)
+	case "$remote_ref" in refs/tags/*) continue ;; esac # what is updated decides, not the local name
+	gate=1
+done <<EOF
+$refs
+EOF
+[ "$gate" = 1 ] || exit 0
+printf '%s\n' "$refs" | go run . pre-push "$@"
+HOOK
 chmod 755 "$tmp"
 mv "$tmp" "$hook"
