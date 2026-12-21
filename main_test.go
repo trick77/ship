@@ -165,6 +165,7 @@ func TestReleaseOptions(t *testing.T) {
 		{[]string{"major", "-cache", "gha", "-dry-run"}, release.Options{Bump: "major", Cache: "gha", DryRun: true}},
 		{[]string{"-cache", "gha", "major"}, release.Options{Bump: "major", Cache: "gha"}},
 		{[]string{"auto", "-dir", "kit/auth"}, release.Options{Bump: "auto", Dir: "kit/auth"}},
+		{[]string{"-images", "-dir", "agent"}, release.Options{Bump: "patch", Dir: "agent", Images: true}},
 	} {
 		if o, err := releaseOptions(tc.args); err != nil || o != tc.want {
 			t.Errorf("%v: %+v %v", tc.args, o, err)

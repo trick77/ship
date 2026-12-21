@@ -4,9 +4,11 @@ tag_prefix: v
 visibility: public
 go:
   modules: [kit, kit/auth, agent]
-# The deploy agent (agent/README.md), from the nested module agent/.
+# The deploy agent (agent/README.md), from the nested module agent/: agent's release builds it, at agent's version,
+# so a finding in it never holds up ship's own release.
 images:
   - suffix: -agent
+    module: agent
     containerfile: agent/Containerfile
     vendored:
       - path: usr/local/bin/docker

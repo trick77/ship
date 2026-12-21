@@ -29,9 +29,21 @@ type Options struct {
 	// Cache is passed to buildx as cache backend type, e.g. "gha" in GitHub Actions; empty = no cache flags.
 	Cache  string
 	DryRun bool
-	// Dir is a nested Go module's repo-relative dir: tags <Dir>/<tag_prefix>X.Y.Z, only its changes count, no
-	// images. Empty: the repo itself.
+	// Dir is a nested Go module's repo-relative dir: tags <Dir>/<tag_prefix>X.Y.Z, only its changes count, only
+	// the images naming it (images module). Empty: the repo itself.
 	Dir string
+	// Images asks whether the release of Dir builds images (true or false on stdout) and releases nothing: the
+	// Release workflow sets up docker only then.
+	Images bool
+}
+
+// BuildsImages reports whether the release of dir (Options.Dir) builds any image.
+func BuildsImages(c *config.Config, dir string) (bool, error) {
+	n, _, err := nested(c, dir)
+	if err != nil {
+		return false, err
+	}
+	return len(n.Images) > 0, nil
 }
 
 // Version is a semver triple.

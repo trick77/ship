@@ -78,6 +78,27 @@ func TestParse_whenImageAccepts_thenListedInOrder(t *testing.T) {
 	}
 }
 
+func TestParse_whenImageNamesModule_thenCleanedAndSplit(t *testing.T) {
+	c, err := Parse([]byte("go:\n  modules: [kit, agent]\nimages:\n  - {}\n  - { suffix: -agent, module: ./agent/ }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Images[1].Module != "agent" {
+		t.Fatalf("module: %q", c.Images[1].Module)
+	}
+	root, agent, kit := c.ImagesOf(""), c.ImagesOf("agent"), c.ImagesOf("kit")
+	if len(root) != 1 || root[0].Suffix != "" || len(agent) != 1 || agent[0].Suffix != "-agent" || len(kit) != 0 {
+		t.Fatalf("root %+v, agent %+v, kit %+v", root, agent, kit)
+	}
+	// A module release -dir never runs would leave its image unbuilt.
+	for _, in := range []string{"go:\n  modules: [kit]\nimages:\n  - { module: agent }\n", "images:\n  - { module: . }\n",
+		"images:\n  - { module: ../x }\n"} {
+		if _, err := Parse([]byte(in)); err == nil || !strings.Contains(err.Error(), "module") {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}
+
 // vendored is ship.yaml with one image listing vendored entries, as accept does.
 func vendored(entries string) string {
 	return "images:\n  - vendored: [" + entries + "]\n"

@@ -169,6 +169,70 @@ func TestRunDir_whenRootHasImages_thenNestedChangesCount(t *testing.T) {
 	}
 }
 
+const kitImageYAML = "go:\n  modules: [kit, kit/auth]\n" +
+	"images:\n  - { suffix: -kit, module: kit, containerfile: build/kit.Containerfile }\n"
+
+func TestRunDir_whenModuleHasImage_thenItsReleaseBuildsIt(t *testing.T) {
+	work, commit := kitClone(t)
+	tagPush(t, work, "v1.0.1")
+	tagPush(t, work, "kit/v0.1.0")
+	tagPush(t, work, "kit/auth/v0.1.0")
+	t.Setenv("RUNNER_ENVIRONMENT", "")
+	commit("kit: fix", "kit/kit.go")
+	out, err := runDir(t, work, "kit", Auto, kitImageYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"0.1.0 -> 0.1.1 (auto: patch)", "--build-arg VERSION=0.1.1",
+		"-f build/kit.Containerfile", "-t ghcr.io/o/r-kit:0.1.1 ", "cosign sign --yes ghcr.io/o/r-kit@<digest>",
+		"Container images: `ghcr.io/o/r-kit:0.1.1`", "-t ghcr.io/o/r-kit:latest ghcr.io/o/r-kit:0.1.1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// The root's release neither builds the module's image nor counts the module's commit.
+	if out, err := runDir(t, work, "", Auto, kitImageYAML); err != nil || !strings.Contains(out, "SKIPPED: only docs") ||
+		strings.Contains(out, "docker") {
+		t.Fatalf("root: %v\n%s", err, out)
+	}
+	// kit/auth has no image of its own.
+	commit("auth: fix", "kit/auth/auth.go")
+	if out, err := runDir(t, work, "kit/auth", Auto, kitImageYAML); err != nil || strings.Contains(out, "docker") {
+		t.Fatalf("kit/auth: %v\n%s", err, out)
+	}
+}
+
+// The image's Containerfile outside the module dir is the module's too: a change there rebuilds the image.
+func TestRunDir_whenModuleImageContainerfileChanged_thenReleased(t *testing.T) {
+	work, commit := kitClone(t)
+	tagPush(t, work, "v1.0.1")
+	tagPush(t, work, "kit/v0.1.0")
+	t.Setenv("RUNNER_ENVIRONMENT", "")
+	commit("root: fix", "main.go")
+	if out, err := runDir(t, work, "kit", Auto, kitImageYAML); err != nil || !strings.Contains(out, "SKIPPED: only docs") {
+		t.Fatalf("other root file: %v\n%s", err, out)
+	}
+	commit("build: bump base", "build/kit.Containerfile")
+	if out, err := runDir(t, work, "kit", Auto, kitImageYAML); err != nil || !strings.Contains(out, "0.1.0 -> 0.1.1") {
+		t.Fatalf("Containerfile: %v\n%s", err, out)
+	}
+}
+
+func TestBuildsImages_whenModuleOwnsImage_thenOnlyItsRelease(t *testing.T) {
+	c, err := config.Parse([]byte("tag_prefix: v\n" + kitImageYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]bool{"": false, "kit": true, "./kit/": true, "kit/auth": false} {
+		if got, err := BuildsImages(c, dir); err != nil || got != want {
+			t.Errorf("%q: %v %v, want %v", dir, got, err, want)
+		}
+	}
+	if _, err := BuildsImages(c, "../x"); err == nil {
+		t.Error("../x accepted")
+	}
+}
+
 func TestRunDir_whenNoModule_thenSkippedOrRefused(t *testing.T) {
 	work, _ := kitClone(t)
 	if out, err := runDir(t, work, "lib", Auto); err != nil || !strings.Contains(out, "SKIPPED: no module at lib") {
@@ -206,7 +270,7 @@ func TestNested_whenBadDir_thenError(t *testing.T) {
 			t.Errorf("%q accepted", d)
 		}
 	}
-	if c, d, err := nested(v, "./"); err != nil || d != "" || c != v {
+	if c, d, err := nested(v, "./"); err != nil || d != "" || c.TagPrefix != "v" {
 		t.Errorf("./ is the repo: %v %q", err, d)
 	}
 	plain, _ := config.Parse(nil)

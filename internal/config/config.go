@@ -167,6 +167,9 @@ type Image struct {
 	Containerfile string   `yaml:"containerfile"`
 	Context       string   `yaml:"context"`
 	Platforms     []string `yaml:"platforms"`
+	// Module is one of go.modules (cleaned): that nested module's release builds the image, at its version, and
+	// only its changes rebuild it. Empty: the repo's own release.
+	Module string `yaml:"module"`
 	// Accept lists scan findings the release lets through for this image; a why is required.
 	Accept []Accept `yaml:"accept"`
 	// Vendored lists binaries the image copies ready-built from upstream: scan findings in them only warn.
@@ -339,6 +342,18 @@ func (c *Config) defaults() error {
 		if len(im.Platforms) == 0 {
 			im.Platforms = []string{"linux/amd64"}
 		}
+		if im.Module == "" {
+			continue
+		}
+		d, err := cleanDir("images.module", im.Module)
+		if err != nil {
+			return err
+		}
+		// A module that release -dir never runs would leave the image unbuilt, silently.
+		if !slices.Contains(c.Go.Modules, d) {
+			return fmt.Errorf("%s: images[%d].module: %q is not one of go.modules", File, i, im.Module)
+		}
+		im.Module = d
 	}
 	// Cleaned like the dirs: conform's findings name clean paths, ./Makefile must excuse Makefile.
 	for i, a := range c.Allow {
@@ -351,6 +366,17 @@ func (c *Config) defaults() error {
 		c.Allow[i].Path, _ = CleanDir(a.Path)
 	}
 	return nil
+}
+
+// ImagesOf is the images the release of dir builds: a nested module's (dir as in go.modules), "" the repo's own.
+func (c *Config) ImagesOf(dir string) []Image {
+	var ims []Image
+	for _, im := range c.Images {
+		if im.Module == dir {
+			ims = append(ims, im)
+		}
+	}
+	return ims
 }
 
 // cleanDir is dir in clean slash form; an error, quoting dir as written, when it leaves the repo.

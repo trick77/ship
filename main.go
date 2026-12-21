@@ -9,7 +9,7 @@
 //	ship init [-diff]              write the files ship owns
 //	ship hooks                     install the pre-push hook
 //	ship pre-push                  the hook's gate (git runs it)
-//	ship release [patch|minor|major|auto] [-cache gha] [-dry-run] [-dir kit]
+//	ship release [patch|minor|major|auto] [-cache gha] [-dry-run] [-dir kit] [-images]
 package main
 
 import (
@@ -156,6 +156,14 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		if o.Images {
+			ok, err := release.BuildsImages(c, o.Dir)
+			if err != nil {
+				return err
+			}
+			fmt.Println(ok)
+			return nil
+		}
 		return release.Run(root, c, o)
 	}
 }
@@ -219,6 +227,7 @@ func releaseOptions(args []string) (release.Options, error) {
 	cache := fs.String("cache", "", "buildx cache backend type, e.g. gha")
 	dry := fs.Bool("dry-run", false, "print the commands, run none")
 	dir := fs.String("dir", "", "release the nested Go module at this repo-relative dir (tags <dir>/vX.Y.Z)")
+	images := fs.Bool("images", false, "print whether this release builds images (true|false), release nothing")
 	bump := ""
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
 		bump, args = args[0], args[1:]
@@ -234,5 +243,5 @@ func releaseOptions(args []string) (release.Options, error) {
 	case bump == "":
 		bump = "patch"
 	}
-	return release.Options{Bump: bump, Cache: *cache, DryRun: *dry, Dir: *dir}, nil
+	return release.Options{Bump: bump, Cache: *cache, DryRun: *dry, Dir: *dir, Images: *images}, nil
 }
