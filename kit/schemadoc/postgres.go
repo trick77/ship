@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -47,8 +48,12 @@ const (
 		FROM pg_constraint con JOIN pg_class ref ON ref.oid = con.confrelid
 		WHERE con.contype = 'f' AND con.conrelid = to_regclass(quote_ident(current_schema()) || '.' || quote_ident($1))
 		ORDER BY con.conname`
+	// pg_get_indexdef with a column number drops the column's ordering: indoption (int2vector, 0-based) carries it,
+	// pgOrdering spells it.
 	qPostgresIndexes = `SELECT ic.relname, ix.indisunique,
 			array_to_string(ARRAY(SELECT pg_get_indexdef(ix.indexrelid, g, true)
+				FROM generate_series(1, ix.indnkeyatts) AS g ORDER BY g), chr(31)),
+			array_to_string(ARRAY(SELECT ix.indoption[g - 1]
 				FROM generate_series(1, ix.indnkeyatts) AS g ORDER BY g), chr(31)),
 			array_to_string(ARRAY(SELECT COALESCE(a.attname, '')
 				FROM unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(n, o)
@@ -166,11 +171,16 @@ func describePostgresTable(ctx context.Context, db *sql.DB, name string) (Table,
 	}
 	err = queryRows(ctx, db, qPostgresIndexes, func(r *sql.Rows) error {
 		var i Index
-		var cols, keys string
-		if err := r.Scan(&i.Name, &i.Unique, &cols, &keys, &i.Where); err != nil {
+		var cols, opts, keys string
+		if err := r.Scan(&i.Name, &i.Unique, &cols, &opts, &keys, &i.Where); err != nil {
 			return err
 		}
 		i.Columns, i.Keys = strings.Split(cols, pgSep), strings.Split(keys, pgSep)
+		for n, o := range strings.Split(opts, pgSep) {
+			if n < len(i.Columns) {
+				i.Columns[n] += pgOrdering(o)
+			}
+		}
 		t.Indexes = append(t.Indexes, i)
 		return nil
 	}, name)
@@ -201,6 +211,25 @@ func pgDefault(def sql.NullString, identity, generated string) (string, bool) {
 		return "generated: " + def.String, true
 	}
 	return def.String, def.Valid
+}
+
+// pgOrdering spells an index column's indoption as CREATE INDEX does: " DESC" for bit 1 (INDOPTION_DESC), NULLS only
+// where bit 2 (INDOPTION_NULLS_FIRST) departs from the direction's default (ASC: last, DESC: first).
+func pgOrdering(opt string) string {
+	o, err := strconv.Atoi(opt)
+	if err != nil {
+		return ""
+	}
+	desc, nullsFirst := o&1 != 0, o&2 != 0
+	switch {
+	case desc && !nullsFirst:
+		return " DESC NULLS LAST"
+	case desc:
+		return " DESC"
+	case nullsFirst:
+		return " NULLS FIRST"
+	}
+	return ""
 }
 
 // pgAction spells pg_constraint's one-letter referential action as SQL does.

@@ -36,7 +36,7 @@ func TestCORSDefault(t *testing.T) {
 	if h.Get("Access-Control-Allow-Origin") != "*" || h.Get("Access-Control-Allow-Methods") != "POST" {
 		t.Errorf("preflight grant = %v", h)
 	}
-	if got := h.Get("Access-Control-Allow-Headers"); got != "Content-Type, X-Api-Key, injected1" {
+	if got := h.Get("Access-Control-Allow-Headers"); got != "Content-Type, X-Api-Key, Injected1" {
 		t.Errorf("Allow-Headers = %q", got)
 	}
 	if h.Get("Access-Control-Allow-Credentials") != "" {
@@ -128,4 +128,23 @@ func TestCORSRestricted(t *testing.T) {
 		}
 	}()
 	CORS(CORSOptions{Credentials: true})
+}
+
+func TestParseHeaderList(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want []string
+	}{
+		{"x-api-key, content-type", []string{"X-Api-Key", "Content-Type"}},
+		{"x-api-key\tcontent-type", []string{"X-Api-Key", "Content-Type"}},
+		{"X-API-KEY,,  ", []string{"X-Api-Key"}},
+		{"x-\x01api", []string{"X-Api"}},
+		{"x\x01y", []string{"Xy"}},
+		{"a.b_c9", []string{"A.b_c9"}},
+		{"", nil},
+	} {
+		if got := parseHeaderList(tt.in); !slices.Equal(got, tt.want) {
+			t.Errorf("parseHeaderList(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
 }

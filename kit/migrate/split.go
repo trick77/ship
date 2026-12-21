@@ -2,93 +2,127 @@ package migrate
 
 import "strings"
 
-// splitStatements splits body on top-level semicolons, never on one inside a single-quoted literal, a dollar-quoted
-// block (tagged or not), a line comment or a block comment. Empty and comment-only statements are dropped, so a
-// trailing semicolon or a closing comment does not become a blank Exec.
+// splitStatements splits body on top-level semicolons, never on one inside a single-quoted literal (an E'…' one with
+// its backslash escapes), a double-quoted identifier, a dollar-quoted block (tagged or not), a line comment or a block
+// comment (nested, as Postgres has them). Empty and comment-only statements are dropped, so a trailing semicolon or a
+// closing comment does not become a blank Exec.
 func splitStatements(body string) []string {
 	var stmts []string
 	var cur strings.Builder
+	code := false // cur holds more than whitespace and comments
 
-	inSingleQuote := false
-	inLineComment := false
-	inBlockComment := false
-	dollarTag := "" // non-empty while inside a $tag$ ... $tag$ block
+	end := func() {
+		if code {
+			stmts = append(stmts, strings.TrimSpace(cur.String()))
+		}
+		cur.Reset()
+		code = false
+	}
 
 	n := len(body)
 	for i := 0; i < n; i++ {
 		c := body[i]
-
-		if inLineComment {
-			cur.WriteByte(c)
-			if c == '\n' {
-				inLineComment = false
-			}
-			continue
-		}
-
-		if inBlockComment {
-			cur.WriteByte(c)
-			if c == '*' && i+1 < n && body[i+1] == '/' {
-				cur.WriteByte('/')
-				i++
-				inBlockComment = false
-			}
-			continue
-		}
-
-		if dollarTag != "" {
-			cur.WriteByte(c)
-			if c == '$' && strings.HasPrefix(body[i:], dollarTag) {
-				cur.WriteString(dollarTag[1:])
-				i += len(dollarTag) - 1
-				dollarTag = ""
-			}
-			continue
-		}
-
-		if inSingleQuote {
-			cur.WriteByte(c)
-			if c == '\'' {
-				// A doubled quote is an escaped quote, not the closing delimiter.
-				if i+1 < n && body[i+1] == '\'' {
-					cur.WriteByte('\'')
-					i++
-				} else {
-					inSingleQuote = false
-				}
-			}
-			continue
-		}
-
 		switch {
-		case c == '\'':
-			inSingleQuote = true
-			cur.WriteByte(c)
 		case c == '-' && i+1 < n && body[i+1] == '-':
-			inLineComment = true
-			cur.WriteByte(c)
-		case c == '/' && i+1 < n && body[i+1] == '*':
-			inBlockComment = true
-			cur.WriteByte(c)
-		case c == '$':
-			if tag, ok := dollarQuoteTag(body[i:]); ok {
-				dollarTag = tag
-				cur.WriteString(tag)
-				i += len(tag) - 1
-			} else {
-				cur.WriteByte(c)
+			j := strings.IndexByte(body[i:], '\n')
+			if j < 0 {
+				j = n - i - 1
 			}
+			cur.WriteString(body[i : i+j+1])
+			i += j
+		case c == '/' && i+1 < n && body[i+1] == '*':
+			j := blockCommentEnd(body, i)
+			cur.WriteString(body[i:j])
+			i = j - 1
+		case c == '\'':
+			j := quotedEnd(body, i, c, escapeString(body, i))
+			cur.WriteString(body[i:j])
+			i, code = j-1, true
+		case c == '"':
+			j := quotedEnd(body, i, c, false)
+			cur.WriteString(body[i:j])
+			i, code = j-1, true
+		case c == '$' && (i == 0 || !identByte(body[i-1])):
+			tag, ok := dollarQuoteTag(body[i:])
+			if !ok {
+				cur.WriteByte(c)
+				code = true
+				continue
+			}
+			j := n
+			if k := strings.Index(body[i+len(tag):], tag); k >= 0 {
+				j = i + len(tag) + k + len(tag)
+			}
+			cur.WriteString(body[i:j])
+			i, code = j-1, true
 		case c == ';':
-			stmts = appendStatement(stmts, cur.String())
-			cur.Reset()
+			end()
 		default:
 			cur.WriteByte(c)
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+				code = true
+			}
 		}
 	}
-	return appendStatement(stmts, cur.String())
+	end()
+	return stmts
 }
 
-// dollarQuoteTag reports whether s begins with a dollar-quote opener ($$ or $tag$) and returns it.
+// blockCommentEnd is the index just past the block comment opening at body[i], nested ones included; len(body) when
+// it never closes.
+func blockCommentEnd(body string, i int) int {
+	depth := 0
+	for n := len(body); i < n; i++ {
+		switch {
+		case body[i] == '/' && i+1 < n && body[i+1] == '*':
+			depth++
+			i++
+		case body[i] == '*' && i+1 < n && body[i+1] == '/':
+			depth--
+			i++
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(body)
+}
+
+// quotedEnd is the index just past the quoted run opening at body[i] with q: a doubled q is an escaped one, and with
+// backslash set a backslash escapes the byte after it. len(body) when it never closes.
+func quotedEnd(body string, i int, q byte, backslash bool) int {
+	n := len(body)
+	for i++; i < n; i++ {
+		switch body[i] {
+		case '\\':
+			if backslash {
+				i++
+			}
+		case q:
+			if i+1 < n && body[i+1] == q {
+				i++
+				continue
+			}
+			return i + 1
+		}
+	}
+	return n
+}
+
+// escapeString reports whether the quote at body[i] opens an E'…' string: an E (either case) right before it that
+// is a token of its own, not the end of an identifier (name'…' is no escape string).
+func escapeString(body string, i int) bool {
+	return i > 0 && (body[i-1] == 'E' || body[i-1] == 'e') && (i == 1 || !identByte(body[i-2]))
+}
+
+// identByte reports whether b can continue an identifier: a letter, digit, _, $ or a byte of a multi-byte rune. A $
+// after one is part of the name (a$b$c), never a dollar quote.
+func identByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 0x80 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// dollarQuoteTag reports whether s begins with a dollar-quote opener ($$ or $tag$) and returns it. A tag starts with
+// a letter or _, never a digit: $1 is a parameter.
 func dollarQuoteTag(s string) (string, bool) {
 	if len(s) < 2 || s[0] != '$' {
 		return "", false
@@ -98,41 +132,10 @@ func dollarQuoteTag(s string) (string, bool) {
 		if c == '$' {
 			return s[:i+1], true
 		}
-		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+		letter := c == '_' || c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !letter && (i == 1 || c < '0' || c > '9') {
 			return "", false
 		}
 	}
 	return "", false
-}
-
-func appendStatement(stmts []string, stmt string) []string {
-	trimmed := strings.TrimSpace(stmt)
-	if trimmed == "" || isCommentOnly(trimmed) {
-		return stmts
-	}
-	return append(stmts, trimmed)
-}
-
-// isCommentOnly reports whether s holds only whitespace and comments.
-func isCommentOnly(s string) bool {
-	i, n := 0, len(s)
-	for i < n {
-		switch {
-		case s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r':
-			i++
-		case s[i] == '-' && i+1 < n && s[i+1] == '-':
-			for i < n && s[i] != '\n' {
-				i++
-			}
-		case s[i] == '/' && i+1 < n && s[i+1] == '*':
-			end := strings.Index(s[i+2:], "*/")
-			if end == -1 {
-				return true
-			}
-			i = i + 2 + end + 2
-		default:
-			return false
-		}
-	}
-	return true
 }

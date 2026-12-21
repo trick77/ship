@@ -167,6 +167,32 @@ func TestFailures(t *testing.T) {
 			}
 		}
 	})
+	// A template that fails after CREATE has no name for Close: build drops it, or it outlives the run.
+	for _, step := range []string{"migrate", "ALTER DATABASE", "pg_terminate_backend"} {
+		t.Run("failed template dropped after "+step, func(t *testing.T) {
+			drv, f := newServer(t)
+			var tplDSN string
+			tp := &Template{Driver: drv, Migrate: func(_ context.Context, dsn string) error {
+				tplDSN = dsn
+				if step == "migrate" {
+					return errors.New("bad sql")
+				}
+				return nil
+			}}
+			if step != "migrate" {
+				f.fail = step
+			}
+			s := &stubTB{TB: t}
+			s.run(func(tb testing.TB) { tp.DSN(tb) })
+			if !strings.Contains(s.fatal, "template") {
+				t.Fatalf("got %q", s.fatal)
+			}
+			got := f.statements()
+			if want := "DROP DATABASE IF EXISTS " + dbName(t, tplDSN) + " WITH (FORCE)"; got[len(got)-1] != want {
+				t.Errorf("statements = %q, want the last %q", got, want)
+			}
+		})
+	}
 	t.Run("create refused", func(t *testing.T) {
 		drv, f := newServer(t)
 		f.fail = "CREATE DATABASE"

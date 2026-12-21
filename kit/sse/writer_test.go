@@ -46,6 +46,36 @@ func TestOpenWithoutFlush(t *testing.T) {
 	}
 }
 
+// httpx's StatusWriter has a Flush of its own whatever it wraps; the writer behind it decides.
+func TestOpenWithoutFlushBehindStatusWriter(t *testing.T) {
+	rec := httptest.NewRecorder()
+	sw := httpx.NewStatusWriter(noFlush{rec})
+	if _, err := Open(sw); !errors.Is(err, ErrNoFlush) {
+		t.Fatalf("err = %v, want ErrNoFlush", err)
+	}
+	if sw.Status() != 0 || rec.Header().Get("Content-Type") != "" || rec.Body.Len() != 0 {
+		t.Errorf("wrote before refusing: status %d header %v", sw.Status(), rec.Header())
+	}
+	if _, err := Open(httpx.NewStatusWriter(rec)); err != nil {
+		t.Fatalf("flushing writer behind StatusWriter refused: %v", err)
+	}
+}
+
+// A wrapper that flushes by itself (a compressor) counts, whatever it unwraps to: ResponseController stops there too.
+type ownFlush struct{ http.ResponseWriter }
+
+func (ownFlush) Flush()                        {}
+func (w ownFlush) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestOpenWithOwnFlushOverNoFlush(t *testing.T) {
+	rec := httptest.NewRecorder()
+	s, err := Open(httpx.NewStatusWriter(ownFlush{noFlush{rec}}))
+	if err != nil {
+		t.Fatalf("self-flushing wrapper refused: %v", err)
+	}
+	s.Close()
+}
+
 func TestSend(t *testing.T) {
 	tests := []struct {
 		name, event, data, want string

@@ -22,6 +22,7 @@ type fakeDB struct {
 	failOn    string   // a statement containing this fails
 	lockErr   error
 	existsErr bool
+	closed    int // connections closed, not returned to the pool
 }
 
 func newFake() *fakeDB { return &fakeDB{tables: map[string]bool{}} }
@@ -60,7 +61,12 @@ type fakeConn struct {
 func (c *fakeConn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("prepare unsupported")
 }
-func (c *fakeConn) Close() error { return nil }
+func (c *fakeConn) Close() error {
+	c.db.mu.Lock()
+	defer c.db.mu.Unlock()
+	c.db.closed++
+	return nil
+}
 func (c *fakeConn) Begin() (driver.Tx, error) {
 	return c.BeginTx(context.Background(), driver.TxOptions{})
 }

@@ -24,7 +24,8 @@ var ownKeys = map[string]bool{
 }
 
 // SplunkHandler writes one JSON object per line: timestamp, msg, log_level, service, env, then the context's bound
-// attrs, the handler's own and the record's. Groups flatten to dotted keys. Safe for concurrent use.
+// attrs, the handler's own and the record's. Groups, WithGroup's and slog.Group values alike, flatten to dotted keys
+// (a group with an empty key inlines, an empty group is dropped). Safe for concurrent use.
 type SplunkHandler struct {
 	mu      *sync.Mutex
 	w       io.Writer
@@ -56,8 +57,17 @@ func (h *SplunkHandler) Enabled(_ context.Context, l slog.Level) bool { return l
 
 // WithAttrs returns a handler that adds attrs to every line.
 func (h *SplunkHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return h
+	}
 	c := *h
-	c.attrs = append(append([]slog.Attr(nil), h.attrs...), qualify(h.group, attrs)...)
+	c.attrs = append([]slog.Attr(nil), h.attrs...)
+	if h.group == "" {
+		c.attrs = append(c.attrs, attrs...)
+	} else {
+		// One group under the dotted group name: Handle flattens it like any group value.
+		c.attrs = append(c.attrs, slog.Attr{Key: h.group, Value: slog.GroupValue(attrs...)})
+	}
 	return &c
 }
 
@@ -71,19 +81,8 @@ func (h *SplunkHandler) WithGroup(name string) slog.Handler {
 	return &c
 }
 
-// qualify flattens a group into dotted keys: Splunk fields are flat, and a nested object hides a field from the
+// qualifyKey flattens a group into dotted keys: Splunk fields are flat, and a nested object hides a field from the
 // extractor.
-func qualify(group string, attrs []slog.Attr) []slog.Attr {
-	if group == "" {
-		return attrs
-	}
-	out := make([]slog.Attr, len(attrs))
-	for i, a := range attrs {
-		out[i] = slog.Attr{Key: qualifyKey(group, a.Key), Value: a.Value}
-	}
-	return out
-}
-
 func qualifyKey(group, key string) string {
 	if group == "" {
 		return key
@@ -120,12 +119,24 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 	writeField(&buf, "env", h.env, false)
 
 	seen := map[string]bool{}
-	write := func(a slog.Attr) {
+	var write func(prefix string, a slog.Attr)
+	write = func(prefix string, a slog.Attr) {
 		a.Value = a.Value.Resolve()
 		if a.Equal(slog.Attr{}) {
 			return
 		}
-		key := a.Key
+		if a.Value.Kind() == slog.KindGroup {
+			// Empty key inlines the members under the same prefix; an empty group writes nothing.
+			p := prefix
+			if a.Key != "" {
+				p = qualifyKey(prefix, a.Key)
+			}
+			for _, m := range a.Value.Group() {
+				write(p, m)
+			}
+			return
+		}
+		key := qualifyKey(prefix, a.Key)
 		if splunkReserved[key] || ownKeys[key] {
 			key = "splunk_" + key
 		}
@@ -138,13 +149,13 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 	// Bound fields first, latest binding winning; then WithAttrs, then the record's. A record attr never overrides
 	// a bound one: the boundary owns its fields.
 	for _, a := range latest(Bound(ctx)) {
-		write(a)
+		write("", a)
 	}
 	for _, a := range h.attrs {
-		write(a)
+		write("", a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
-		write(slog.Attr{Key: qualifyKey(h.group, a.Key), Value: a.Value})
+		write(h.group, a)
 		return true
 	})
 	buf.WriteString("}\n")
@@ -170,7 +181,7 @@ func writeField(buf *bytes.Buffer, key string, v any, first bool) {
 }
 
 // attrValue turns a slog value into what json.Marshal renders the way the format wants: durations as their string,
-// errors as text, times in UTC, groups as objects.
+// errors as text, times in UTC. Groups never get here: Handle flattens them.
 func attrValue(v slog.Value) any {
 	switch v.Kind() {
 	case slog.KindString:
@@ -187,12 +198,6 @@ func attrValue(v slog.Value) any {
 		return v.Duration().String()
 	case slog.KindTime:
 		return v.Time().UTC().Format(time.RFC3339Nano)
-	case slog.KindGroup:
-		m := map[string]any{}
-		for _, a := range v.Group() {
-			m[a.Key] = attrValue(a.Value.Resolve())
-		}
-		return m
 	default:
 		a := v.Any()
 		if err, ok := a.(error); ok {

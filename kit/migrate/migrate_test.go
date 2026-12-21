@@ -260,9 +260,46 @@ func TestSplitStatements(t *testing.T) {
 		{"SELECT 1; -- trailing\n", []string{"SELECT 1"}},
 		{"SELECT 1; /* only */ ; /* open", []string{"SELECT 1"}},
 		{"$", []string{"$"}},
+		// Double-quoted identifiers, "" escaping a quote.
+		{`CREATE TABLE "a;b" (x int); SELECT "it""s;"`, []string{`CREATE TABLE "a;b" (x int)`, `SELECT "it""s;"`}},
+		// E'…' strings: a backslash escapes the quote; a plain string and a name ending in e do not.
+		{`SELECT E'a\';b'; SELECT 2`, []string{`SELECT E'a\';b'`, "SELECT 2"}},
+		{`SELECT e'\\'; SELECT 2`, []string{`SELECT e'\\'`, "SELECT 2"}},
+		{`SELECT 'a\'; SELECT 2`, []string{`SELECT 'a\'`, "SELECT 2"}},
+		{`SELECT name'x\'; SELECT 2`, []string{`SELECT name'x\'`, "SELECT 2"}},
+		// Nested block comments.
+		{"/* a /* b; */ c; */ SELECT 1; SELECT 2", []string{"/* a /* b; */ c; */ SELECT 1", "SELECT 2"}},
+		{"SELECT 1; /* a /* b */ still; */", []string{"SELECT 1"}},
+		// A $ after an identifier byte is part of the name, never a dollar quote.
+		{"SELECT a$b$c; SELECT 2", []string{"SELECT a$b$c", "SELECT 2"}},
+		{"SELECT x$tag$; SELECT 2", []string{"SELECT x$tag$", "SELECT 2"}},
+		{"SELECT $1$; SELECT 2", []string{"SELECT $1$", "SELECT 2"}},
+		{"SELECT $_t$ a; $_t$; SELECT 2", []string{"SELECT $_t$ a; $_t$", "SELECT 2"}},
+		{"DO $$ unterminated; ", []string{"DO $$ unterminated;"}},
+		{"-- only a comment", nil},
 	} {
 		if got := splitStatements(tt.in); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("splitStatements(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// A failed unlock discards the connection: back in the pool it would still hold the lock.
+func TestFailedUnlockDiscardsConn(t *testing.T) {
+	fsys := files(map[string]string{"1.sql": ""})
+	db := newFake()
+	if _, err := Up(context.Background(), db.open(t), fsys, Options{Dialect: Postgres(1), Log: quiet}); err != nil {
+		t.Fatal(err)
+	}
+	if db.closed != 0 {
+		t.Fatalf("closed = %d after a clean unlock, want the conn back in the pool", db.closed)
+	}
+	db = newFake()
+	db.failOn = "pg_advisory_unlock"
+	if _, err := Up(context.Background(), db.open(t), fsys, Options{Dialect: Postgres(1), Log: quiet}); err != nil {
+		t.Fatal(err)
+	}
+	if db.closed != 1 {
+		t.Errorf("closed = %d after a failed unlock, want the conn discarded", db.closed)
 	}
 }

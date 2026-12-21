@@ -78,3 +78,33 @@ func TestEntitiesErrors(t *testing.T) {
 		t.Errorf("syntax error: err = %v, want it to name the file", err)
 	}
 }
+
+// The same rule as ship's conform (internal/conform/rowtypes.go), whose test keeps the regexps equal.
+func TestSplitTable(t *testing.T) {
+	for _, tt := range []struct {
+		doc, wantDoc, wantTable string
+	}{
+		{"Row is one row.\n\nTable: rows", "Row is one row.", "rows"},
+		{"Table: -", "", "-"},
+		{"  Table: rows_2  \nRow.", "Row.", "rows_2"},
+		{"Row.\nTable:rows", "Row.\nTable:rows", ""},
+		{"Table:  rows", "Table:  rows", ""},
+		{"Table: Rows", "Table: Rows", ""},
+		{"Table: public.rows", "Table: public.rows", ""},
+	} {
+		if doc, table := splitTable(tt.doc); doc != tt.wantDoc || table != tt.wantTable {
+			t.Errorf("splitTable(%q) = %q, %q; want %q, %q", tt.doc, doc, table, tt.wantDoc, tt.wantTable)
+		}
+	}
+}
+
+func TestEmbeddedName(t *testing.T) {
+	for typ, want := range map[string]string{
+		"Base": "Base", "*Base": "Base", "pkg.Base": "Base", "*pkg.Base": "Base",
+		"pkg.Base[ids.ID]": "Base", "*pkg.Base[ids.ID, x.Y]": "Base", "Base[T]": "Base",
+	} {
+		if got := embeddedName(typ); got != want {
+			t.Errorf("embeddedName(%q) = %q, want %q", typ, got, want)
+		}
+	}
+}

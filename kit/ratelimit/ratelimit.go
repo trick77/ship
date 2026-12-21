@@ -205,12 +205,22 @@ func (l *Limiter) Middleware(key func(*http.Request) string) func(http.Handler) 
 	}
 }
 
-// wait is how long a balance of tokens takes to reach one.
+// wait is how long a balance of tokens takes to reach one, 0 when it holds one.
 func (l *Limiter) wait(tokens float64) time.Duration {
 	if tokens >= 1 {
 		return 0
 	}
-	return time.Duration((1 - tokens) / l.o.Rate * float64(time.Second))
+	return l.waitFor(tokens, 1)
+}
+
+// waitFor is how long a balance of tokens takes to reach need: at least a nanosecond, since a refusal's wait of 0 is
+// Tiers.Take's oversized answer, and at most the longest Duration (a tiny Rate would overflow the conversion).
+func (l *Limiter) waitFor(tokens, need float64) time.Duration {
+	d := (need - tokens) / l.o.Rate * float64(time.Second)
+	if d >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return max(time.Duration(d), time.Nanosecond)
 }
 
 // tokensAt is b's balance at now, capped at Burst.

@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,5 +64,22 @@ func TestStatusWriterEmbeddingSeesEveryByte(t *testing.T) {
 	}
 	if cw.n != 12 {
 		t.Errorf("the wrapper's Write counted %d of 12 bytes", cw.n)
+	}
+}
+
+// noFlushWriter cannot flush: nothing goes out, so no status is recorded.
+type noFlushWriter struct{ http.ResponseWriter }
+
+func TestStatusWriterFlushUnsupportedRecordsNothing(t *testing.T) {
+	sw := NewStatusWriter(noFlushWriter{httptest.NewRecorder()})
+	if err := sw.FlushError(); !errors.Is(err, http.ErrNotSupported) {
+		t.Fatalf("err = %v, want ErrNotSupported", err)
+	}
+	if sw.Status() != 0 {
+		t.Errorf("status after a flush that sent nothing = %d, want 0", sw.Status())
+	}
+	sw = NewStatusWriter(httptest.NewRecorder())
+	if err := sw.FlushError(); err != nil || sw.Status() != http.StatusOK {
+		t.Errorf("flush: err %v status %d, want 200", err, sw.Status())
 	}
 }

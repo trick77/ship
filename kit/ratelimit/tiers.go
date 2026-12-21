@@ -3,7 +3,6 @@ package ratelimit
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"time"
@@ -133,14 +132,4 @@ func (t *Tiers) built() {
 	if len(t.tiers) == 0 {
 		panic("ratelimit: Tiers used without NewTiers")
 	}
-}
-
-// waitFor is how long a balance of tokens takes to reach need: at least a nanosecond, since a refusal's wait of 0 is
-// Tiers.Take's oversized answer, and at most the longest Duration.
-func (l *Limiter) waitFor(tokens, need float64) time.Duration {
-	d := (need - tokens) / l.o.Rate * float64(time.Second)
-	if d >= math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return max(time.Duration(d), time.Nanosecond)
 }

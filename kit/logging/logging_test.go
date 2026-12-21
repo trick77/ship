@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/slogtest"
 	"time"
 )
 
@@ -187,8 +189,14 @@ func TestSplunkValueKindsGroupsAndDisabled(t *testing.T) {
 			t.Errorf("%s = %#v, want %#v", k, m[k], v)
 		}
 	}
-	if grp, ok := m["g.grp"].(map[string]any); !ok || grp["k"] != "v" {
-		t.Errorf("group = %#v", m["g.grp"])
+	if m["g.grp.k"] != "v" {
+		t.Errorf("group value not flattened: %v", m)
+	}
+	// An inline group (empty key) keeps the open group's prefix, no empty segment.
+	buf.Reset()
+	log.WithGroup("db").With(slog.Group("", "p", 1)).Info("z", slog.Group("", "x", 2))
+	if m := decode(t, buf.String()); m["db.x"] != 2.0 || m["db.p"] != 1.0 {
+		t.Errorf("inline group under WithGroup = %v", m)
 	}
 	// WithGroup twice nests with dots.
 	buf.Reset()
@@ -234,4 +242,118 @@ func TestSplunkClockForZeroTime(t *testing.T) {
 	if !strings.HasPrefix(buf.String(), `{"timestamp":"2026-09-19T10:00:00.000000Z"`) {
 		t.Errorf("line = %s", buf.String())
 	}
+}
+
+func TestTextBoundStayTopLevelAndWin(t *testing.T) {
+	var buf bytes.Buffer
+	l := slog.New(contextHandler{inner: slog.NewTextHandler(&buf, nil)})
+	ctx := With(context.Background(), "request_id", "r1", "team", "b")
+	l.With("team", "w", "k", "v").WithGroup("db").With("pool", 1).InfoContext(ctx, "q", "team", "c", "n", 2)
+	m := parseText(t, buf.String())
+	for k, want := range map[string]string{"request_id": "r1", "team": "b", "k": "v", "db.pool": "1", "db.team": "c",
+		"db.n": "2"} {
+		if m[k] != want {
+			t.Errorf("%s = %q, want %q in %s", k, m[k], want, buf.String())
+		}
+	}
+	if strings.Contains(buf.String(), "db.request_id") || strings.Count(buf.String(), " team=") != 1 {
+		t.Errorf("bound attr grouped or not winning: %s", buf.String())
+	}
+	buf.Reset()
+	l.InfoContext(ctx, "inline", slog.Group("", "team", "c", "x", 1))
+	if m := parseText(t, buf.String()); m["team"] != "b" || m["x"] != "1" || strings.Count(buf.String(), "team=") != 1 {
+		t.Errorf("inlined group: %s", buf.String())
+	}
+}
+
+// parseText reads one slog text line into flat key -> unquoted value.
+func parseText(t *testing.T, line string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	s := strings.TrimSuffix(line, "\n")
+	for s != "" {
+		eq := strings.IndexByte(s, '=')
+		if eq < 0 {
+			t.Fatalf("no '=' in %q", s)
+		}
+		key := s[:eq]
+		s = s[eq+1:]
+		var val string
+		if strings.HasPrefix(s, `"`) {
+			end := 1
+			for ; end < len(s) && s[end] != '"'; end++ {
+				if s[end] == '\\' {
+					end++
+				}
+			}
+			v, err := strconv.Unquote(s[:end+1])
+			if err != nil {
+				t.Fatalf("bad quoted value in %q: %v", line, err)
+			}
+			val, s = v, s[end+1:]
+		} else if sp := strings.IndexByte(s, ' '); sp >= 0 {
+			val, s = s[:sp], s[sp:]
+		} else {
+			val, s = s, ""
+		}
+		m[key] = val
+		s = strings.TrimPrefix(s, " ")
+	}
+	return m
+}
+
+// unflatten turns dotted keys into the nested maps slogtest reads groups from.
+func unflatten(flat map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range flat {
+		parts := strings.Split(k, ".")
+		m := out
+		for _, p := range parts[:len(parts)-1] {
+			sub, ok := m[p].(map[string]any)
+			if !ok {
+				sub = map[string]any{}
+				m[p] = sub
+			}
+			m = sub
+		}
+		m[parts[len(parts)-1]] = v
+	}
+	return out
+}
+
+func TestTextSlogtest(t *testing.T) {
+	var buf bytes.Buffer
+	slogtest.Run(t, func(*testing.T) slog.Handler {
+		buf.Reset()
+		return contextHandler{inner: slog.NewTextHandler(&buf, nil)}
+	}, func(t *testing.T) map[string]any {
+		flat := map[string]any{}
+		for k, v := range parseText(t, buf.String()) {
+			flat[k] = v
+		}
+		return unflatten(flat)
+	})
+}
+
+// TestSplunkSlogtest runs slog's handler conformance suite. The Splunk shape is mapped back to slog's names
+// (timestamp, log_level) and dotted keys to nested groups. zero-time is the one documented departure: Splunk falls
+// back to index time without a timestamp, so the handler stamps its clock instead of omitting the key.
+func TestSplunkSlogtest(t *testing.T) {
+	var buf bytes.Buffer
+	slogtest.Run(t, func(*testing.T) slog.Handler {
+		buf.Reset()
+		return NewSplunkHandler(&buf, slog.LevelInfo, "svc", "test")
+	}, func(t *testing.T) map[string]any {
+		m := decode(t, buf.String())
+		m[slog.TimeKey], m[slog.LevelKey] = m["timestamp"], m["log_level"]
+		delete(m, "timestamp")
+		delete(m, "log_level")
+		if strings.HasSuffix(t.Name(), "/zero-time") {
+			if m[slog.TimeKey] == nil {
+				t.Error("zero-time record got no timestamp")
+			}
+			delete(m, slog.TimeKey)
+		}
+		return unflatten(m)
+	})
 }

@@ -35,8 +35,8 @@ func postgresFixture() *fakeDB {
 	)
 	f.on(qPostgresForeignKeys, args("videos"), row("videos_channel_id_fkey", "channels", "channel_id", "id", "a", "n"))
 	f.on(qPostgresIndexes, args("videos"),
-		row("idx_videos_channel", false, "channel_id\x1fadded_at", "channel_id\x1fadded_at", ""),
-		row("idx_videos_lower", true, "lower(id)", "", "channel_id IS NOT NULL"),
+		row("idx_videos_channel", false, "channel_id\x1fadded_at", "0\x1f3", "channel_id\x1fadded_at", ""),
+		row("idx_videos_lower", true, "lower(id)", "1", "", "channel_id IS NOT NULL"),
 	)
 	f.on(qPostgresChecks, args("videos"))
 	return f
@@ -62,8 +62,8 @@ func TestPostgresDescribe(t *testing.T) {
 		}, ForeignKeys: []ForeignKey{
 			{Columns: []string{"channel_id"}, RefTable: "channels", RefColumns: []string{"id"}, OnUpdate: "NO ACTION", OnDelete: "SET NULL"},
 		}, Indexes: []Index{
-			{Name: "idx_videos_channel", Columns: []string{"channel_id", "added_at"}, Keys: []string{"channel_id", "added_at"}},
-			{Name: "idx_videos_lower", Columns: []string{"lower(id)"}, Keys: []string{""}, Unique: true,
+			{Name: "idx_videos_channel", Columns: []string{"channel_id", "added_at DESC"}, Keys: []string{"channel_id", "added_at"}},
+			{Name: "idx_videos_lower", Columns: []string{"lower(id) DESC NULLS LAST"}, Keys: []string{""}, Unique: true,
 				Where: "channel_id IS NOT NULL"},
 		}},
 	}, Views: []View{{Name: "active_videos", Kind: "view"}, {Name: "channel_stats", Kind: "materialized view"},
@@ -136,6 +136,16 @@ func TestPostgresAction(t *testing.T) {
 	} {
 		if got := pgAction(code); got != want {
 			t.Errorf("pgAction(%q) = %q, want %q", code, got, want)
+		}
+	}
+}
+
+func TestPostgresOrdering(t *testing.T) {
+	for opt, want := range map[string]string{
+		"0": "", "1": " DESC NULLS LAST", "2": " NULLS FIRST", "3": " DESC", "": "", "x": "",
+	} {
+		if got := pgOrdering(opt); got != want {
+			t.Errorf("pgOrdering(%q) = %q, want %q", opt, got, want)
 		}
 	}
 }

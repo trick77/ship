@@ -10,7 +10,7 @@
 //
 // Concurrent replicas are serialised by the dialect's lock (a Postgres session advisory lock), held on one dedicated
 // connection for the whole run, because a session lock belongs to one session and a pool hands out a different
-// connection per call.
+// connection per call. SQLite takes none; see SQLite for what a second migrator meets.
 //
 // A pgx program opens a dedicated *sql.DB for the run (github.com/jackc/pgx/v5/stdlib: OpenDB on a pgx.ConnConfig,
 // or OpenDBFromPool on a separate small pool), passes it with Postgres(lockKey) and closes it afterwards: session
@@ -20,6 +20,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -49,7 +50,10 @@ type Dialect struct {
 	Lock, Unlock func(ctx context.Context, conn *sql.Conn) error
 }
 
-// SQLite needs no lock: one file, one writer, and its own locking makes a second migrator wait.
+// SQLite takes no lock across the run: one file, one writer. Two migrators started together may both read a file as
+// pending; the second then fails on it (its body or the row's primary key refuses it), never applies it twice, and a
+// restart finds it applied. A re-read inside the file's transaction would trade that for SQLITE_BUSY_SNAPSHOT under
+// any concurrent writer: the read takes a snapshot before the write lock.
 var SQLite = Dialect{
 	Placeholder: func(int) string { return "?" },
 	CreateTable: `CREATE TABLE IF NOT EXISTS ` + Table + ` (
@@ -322,9 +326,13 @@ func locked(ctx context.Context, db *sql.DB, o Options, fn func(*sql.Conn) error
 			return fmt.Errorf("acquire migration lock: %w", err)
 		}
 		if o.Dialect.Unlock != nil {
-			// Released explicitly so the next replica proceeds at once; best effort, since a dead session drops
-			// its locks anyway.
-			defer func() { _ = o.Dialect.Unlock(context.WithoutCancel(ctx), conn) }()
+			// Released explicitly so the next replica proceeds at once. A failed release discards the connection
+			// instead of returning it to the pool still holding the lock: closing the session drops its locks.
+			defer func() {
+				if err := o.Dialect.Unlock(context.WithoutCancel(ctx), conn); err != nil {
+					_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+				}
+			}()
 		}
 	}
 	return fn(conn)

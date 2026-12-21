@@ -336,3 +336,16 @@ func ExampleKey() {
 	fmt.Println(Key("2001:db8:1:2:3:4:5:6"))
 	// Output: 2001:db8:1:2::/64
 }
+
+// A wait past time.Duration's range is the longest Duration, never a wrapped negative one: Take and RetryAfter share
+// Tiers' clamp.
+func TestTake_whenWaitOverflows_thenLongestDuration(t *testing.T) {
+	l := limiter(newClock(), 1e-12, 1)
+	l.Allow("a")
+	if ok, wait := l.Take("a", 1, 0); ok || wait != math.MaxInt64 {
+		t.Errorf("Take = %v %s, want refused, the longest Duration", ok, wait)
+	}
+	if wait := l.RetryAfter("a"); wait != math.MaxInt64 {
+		t.Errorf("RetryAfter = %s, want the longest Duration", wait)
+	}
+}

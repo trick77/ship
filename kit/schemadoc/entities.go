@@ -48,7 +48,10 @@ type Field struct {
 // NoTable is the Table value of a type not stored as a row.
 const NoTable = "-"
 
-var tableLine = regexp.MustCompile(`^Table:\s*(\S+)\s*$`)
+// tableLine is a doc line (trimmed) naming the type's table, NoTable for none. Twin of ship's
+// internal/conform/rowtypes.go tableLine (kit cannot import it): keep the two the same rule, or a line conform
+// accepts renders as a type without a table, or the reverse.
+var tableLine = regexp.MustCompile(`^Table: ([a-z0-9_]+|-)$`)
 
 // Entities reads every model.go below dir, skipping testdata, vendor and directories starting with "." or "_" (as
 // the go tool does) and node_modules (a UI's packages, no Go of the module's), ordered by directory, then type name.
@@ -119,7 +122,7 @@ func splitTable(doc string) (string, string) {
 	var keep []string
 	table := ""
 	for _, line := range strings.Split(doc, "\n") {
-		if m := tableLine.FindStringSubmatch(line); m != nil {
+		if m := tableLine.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
 			table = m[1]
 			continue
 		}
@@ -152,8 +155,7 @@ func fields(fset *token.FileSet, st *ast.StructType) []Field {
 		}
 		embedded := len(f.Names) == 0
 		if embedded {
-			name := typ[strings.LastIndex(typ, ".")+1:]
-			names = []string{strings.TrimPrefix(name, "*")}
+			names = []string{embeddedName(typ)}
 		}
 		for i, n := range names {
 			fd := Field{Name: n, Type: typ, Doc: doc, Embedded: embedded}
@@ -170,6 +172,16 @@ func fields(fset *token.FileSet, st *ast.StructType) []Field {
 		}
 	}
 	return out
+}
+
+// embeddedName is an embedded field's name, its type's bare name: no pointer, package or type arguments
+// (*pkg.Base[ids.ID] is Base).
+func embeddedName(typ string) string {
+	if i := strings.IndexByte(typ, '['); i >= 0 {
+		typ = typ[:i]
+	}
+	typ = strings.TrimPrefix(typ, "*")
+	return typ[strings.LastIndex(typ, ".")+1:]
 }
 
 // mentions reports whether doc names the word w as a word of its own.
