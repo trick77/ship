@@ -188,5 +188,8 @@ middleware.
 
 - No rollback: a failed `up` leaves what compose left; deploy the previous version again.
 - No self-update: the agent never deploys its own container.
+- Bridge network, no `hostname:`: the agent finds its own container by its hostname (docker's default, the container
+  id). Under `network_mode: host` or a set `hostname:` that lookup fails, and every other container sharing the
+  hostname would count as `self`.
 - Public images only: the helper has no registry credentials.
 - Compose files and `.env` are never written; a deploy only pulls and recreates.
