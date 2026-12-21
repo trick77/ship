@@ -64,12 +64,18 @@ func (tp *Template) Close() {
 	}
 }
 
-func (tp *Template) build(admin *sql.DB, base *url.URL) (string, error) {
+func (tp *Template) build(admin *sql.DB, base *url.URL) (_ string, err error) {
 	ctx := context.Background()
 	name := newName("pgtest_tpl")
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
 		return "", err
 	}
+	// A failed build leaves no name for Close to drop: drop the half-built template here, or it outlives the run.
+	defer func() {
+		if err != nil {
+			_, _ = admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+		}
+	}()
 	if err := tp.Migrate(ctx, dsnFor(base, name)); err != nil {
 		return "", fmt.Errorf("migrate: %w", err)
 	}

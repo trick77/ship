@@ -864,3 +864,21 @@ func TestRecoverAfterHijackAborts(t *testing.T) {
 		t.Errorf("an answer went on the hijacked connection: %q", rec.Body.String())
 	}
 }
+
+// A hijacked connection never got net/http's 200: the line and OnRecord say 101.
+func TestAccessLogHijackedIs101(t *testing.T) {
+	var logs bytes.Buffer
+	var recorded int
+	h := AccessLog(slog.New(slog.NewTextHandler(&logs, nil)), AccessLogOptions{
+		RoutineLevel: slog.LevelInfo,
+		OnRecord:     func(_ *http.Request, _ string, status int, _ time.Duration) { recorded = status },
+	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, _, err := http.NewResponseController(w).Hijack(); err != nil {
+			t.Fatal(err)
+		}
+	}))
+	h.ServeHTTP(hijackRecorder{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/ws", nil))
+	if recorded != http.StatusSwitchingProtocols || !strings.Contains(logs.String(), "status=101") {
+		t.Errorf("recorded %d, line %s", recorded, logs.String())
+	}
+}

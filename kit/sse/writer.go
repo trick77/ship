@@ -76,13 +76,18 @@ func Open(w http.ResponseWriter) (*Writer, error) {
 	return s, nil
 }
 
-// canFlush reports whether w, or a writer it wraps, flushes: what http.ResponseController.Flush looks for, checked
-// before anything is sent.
+// canFlush reports whether a flush through w can succeed, checked before anything is sent. It takes the first writer
+// in the Unwrap chain that flushes by itself, as http.ResponseController does. httpx's wrappers (FlushPassesThrough)
+// only hand the flush down, so their Flush proves nothing: over a writer that cannot flush the 200 would go out and
+// only the first flush fail.
 func canFlush(w http.ResponseWriter) bool {
-	for {
-		switch w.(type) {
-		case http.Flusher, interface{ FlushError() error }:
-			return true
+	for w != nil {
+		_, passes := w.(interface{ FlushPassesThrough() })
+		if !passes {
+			switch w.(type) {
+			case http.Flusher, interface{ FlushError() error }:
+				return true
+			}
 		}
 		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
@@ -90,6 +95,7 @@ func canFlush(w http.ResponseWriter) bool {
 		}
 		w = u.Unwrap()
 	}
+	return false
 }
 
 // arm sets WriteTimeout for the write about to run, disarm clears it after. A writer without deadlines (a test

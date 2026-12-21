@@ -204,16 +204,22 @@ func readAtLeast(src io.Reader, buf []byte, need int) (int, error) {
 // Unwrap is the wrapped writer, for http.ResponseController.
 func (w *StatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// FlushError is what http.ResponseController.Flush calls. A flush sends the header: 200 unless one was written.
+// FlushError is what http.ResponseController.Flush calls. A flush sends the header: 200 unless one was written. A
+// writer that cannot flush (http.ErrNotSupported) sent nothing, so nothing is recorded; a failed write did commit the
+// header in net/http.
 func (w *StatusWriter) FlushError() error {
-	if w.status == 0 {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if w.status == 0 && !errors.Is(err, http.ErrNotSupported) {
 		w.status = http.StatusOK
 	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
+	return err
 }
 
 // Flush serves the http.Flusher assertion an SSE handler makes behind the access log.
 func (w *StatusWriter) Flush() { _ = w.FlushError() }
+
+// FlushPassesThrough marks Flush as the wrapped writer's: kit/sse looks past it to see whether a flush can succeed.
+func (w *StatusWriter) FlushPassesThrough() {}
 
 // Hijack serves the http.Hijacker assertion (websockets).
 // Hijack records a taken connection: Recover must not answer on it.
@@ -248,7 +254,8 @@ type AccessLogOptions struct {
 	// signed link): the handler, Quiet, ProbePaths and Skip see the real path, the line a masked one. The query
 	// string is never logged either way.
 	Path func(*http.Request) string
-	// Quiet paths are not logged while they succeed (polled endpoints); a failing one still is.
+	// Quiet paths are not logged while they succeed (polled endpoints), and run no OnRecord; a failing one still is
+	// logged and recorded.
 	Quiet []string
 	// ProbePaths are not logged, whatever the status, and run no OnRecord: the orchestrator hits them every few
 	// seconds, and Health logs readiness when it changes, so a 503 line per probe is noise. A 404 there is no probe
@@ -368,9 +375,14 @@ func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.
 				aborted := errors.Is(err, http.ErrAbortHandler)
 				dur := time.Since(start)
 				extra := la.take()
-				// A handler that wrote nothing still answered 200: net/http sends it when the handler returns.
+				// A handler that wrote nothing still answered 200: net/http sends it when the handler returns. A
+				// hijacked connection left HTTP (a websocket's handshake goes out raw): 101, not a 200 never sent.
 				status := sw.status
-				if status == 0 {
+				switch {
+				case status != 0:
+				case sw.hijacked:
+					status = http.StatusSwitchingProtocols
+				default:
 					status = http.StatusOK
 				}
 				if (probe[r.URL.Path] && status != http.StatusNotFound) || (quiet[r.URL.Path] && status < 400) || (opts.Skip != nil && opts.Skip(r, status)) {
@@ -658,6 +670,9 @@ func (w *headerHook) FlushError() error {
 
 // Flush serves the http.Flusher assertion.
 func (w *headerHook) Flush() { _ = w.FlushError() }
+
+// FlushPassesThrough: see StatusWriter's.
+func (w *headerHook) FlushPassesThrough() {}
 
 func (w *headerHook) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(w.ResponseWriter).Hijack()

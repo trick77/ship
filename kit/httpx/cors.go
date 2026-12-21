@@ -95,38 +95,42 @@ func CORS(opts CORSOptions) func(http.Handler) http.Handler {
 	}
 }
 
-// parseHeaderList splits a comma or space separated header list into canonical names ("x-api-key" is
+// parseHeaderList splits a comma, space or tab separated header list into canonical names ("x-api-key" is
 // "X-Api-Key"), dropping bytes outside [A-Za-z0-9._-]: the names are echoed into a response header, so request
-// bytes must not reach it raw.
+// bytes must not reach it raw. A dropped byte leaves the casing as it was: "x-\x01api" is "X-Api".
 func parseHeaderList(list string) []string {
 	var headers []string
 	h := make([]byte, 0, len(list))
 	upper := true
+	end := func() {
+		if len(h) > 0 {
+			headers = append(headers, string(h))
+			h = h[:0]
+		}
+		upper = true
+	}
 	for i := 0; i < len(list); i++ {
 		b := list[i]
 		switch {
+		case b == ' ' || b == ',' || b == '\t':
+			end()
 		case b >= 'a' && b <= 'z':
 			if upper {
 				b -= 'a' - 'A'
 			}
 			h = append(h, b)
+			upper = false
 		case b >= 'A' && b <= 'Z':
 			if !upper {
 				b += 'a' - 'A'
 			}
 			h = append(h, b)
+			upper = false
 		case b == '-' || b == '_' || b == '.' || (b >= '0' && b <= '9'):
 			h = append(h, b)
-		}
-		if b == ' ' || b == ',' || i == len(list)-1 {
-			if len(h) > 0 {
-				headers = append(headers, string(h))
-				h = h[:0]
-				upper = true
-			}
-		} else {
 			upper = b == '-'
 		}
 	}
+	end()
 	return headers
 }

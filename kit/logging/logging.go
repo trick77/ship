@@ -60,7 +60,7 @@ func Setup(o Options) (*slog.Logger, error) {
 	var h slog.Handler
 	switch o.Format {
 	case Text:
-		h = contextHandler{slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})}
+		h = contextHandler{inner: slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})}
 	case Splunk:
 		h = NewSplunkHandler(w, lvl, o.Service, o.Env)
 	default:
@@ -101,7 +101,8 @@ type ctxKey struct{}
 
 // With returns a context whose log lines carry attrs (key-value pairs or slog.Attr, as slog.Logger.Info takes).
 // Bound at each boundary (request, queue worker) so call sites do not repeat them. A later binding wins over an
-// earlier one with the same key.
+// earlier one with the same key, and a binding over a logger's or call site's top-level attr: the boundary owns its
+// fields. Bound attrs stay top level under a logger's WithGroup.
 func With(ctx context.Context, attrs ...any) context.Context {
 	if len(attrs) == 0 {
 		return ctx
@@ -142,21 +143,93 @@ func latest(bound []slog.Attr) []slog.Attr {
 	return out
 }
 
-// contextHandler adds a context's bound attrs to a wrapped handler's records.
-type contextHandler struct{ slog.Handler }
+// contextHandler adds a context's bound attrs to a wrapped handler's records, top level, the way SplunkHandler writes
+// them: request_id stays request_id under WithGroup("db"). The wrapped handler never sees WithGroup or WithAttrs (it
+// would prefix the bound attrs too); groups wrap the attrs here instead, and a bound attr wins over a top-level one
+// with the same key.
+type contextHandler struct {
+	inner  slog.Handler
+	groups []string    // open groups, outermost first
+	attrs  []slog.Attr // WithAttrs, each nested in the groups open when it was added
+}
+
+func (h contextHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return h.inner.Enabled(ctx, l)
+}
 
 func (h contextHandler) Handle(ctx context.Context, r slog.Record) error {
-	if bound := Bound(ctx); len(bound) > 0 {
-		r = r.Clone()
-		r.AddAttrs(latest(bound)...)
+	bound := latest(Bound(ctx))
+	if len(bound) == 0 && len(h.attrs) == 0 && len(h.groups) == 0 {
+		return h.inner.Handle(ctx, r)
 	}
-	return h.Handler.Handle(ctx, r)
+	taken := make(map[string]bool, len(bound))
+	for _, a := range bound {
+		taken[a.Key] = true
+	}
+	out := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	out.AddAttrs(bound...)
+	for _, a := range h.attrs {
+		addUntaken(&out, a, taken)
+	}
+	if len(h.groups) == 0 {
+		r.Attrs(func(a slog.Attr) bool {
+			addUntaken(&out, a, taken)
+			return true
+		})
+	} else if r.NumAttrs() > 0 {
+		attrs := make([]slog.Attr, 0, r.NumAttrs())
+		r.Attrs(func(a slog.Attr) bool {
+			attrs = append(attrs, a)
+			return true
+		})
+		out.AddAttrs(nest(h.groups, attrs))
+	}
+	return h.inner.Handle(ctx, out)
+}
+
+// addUntaken adds a top-level attr unless a bound one holds its key; an empty-key group is inlined, so its members
+// are checked one by one.
+func addUntaken(r *slog.Record, a slog.Attr, taken map[string]bool) {
+	if a.Key == "" {
+		if v := a.Value.Resolve(); v.Kind() == slog.KindGroup {
+			for _, m := range v.Group() {
+				addUntaken(r, m, taken)
+			}
+			return
+		}
+	}
+	if !taken[a.Key] {
+		r.AddAttrs(a)
+	}
+}
+
+// nest wraps attrs in groups, outermost first.
+func nest(groups []string, attrs []slog.Attr) slog.Attr {
+	a := slog.Attr{Key: groups[len(groups)-1], Value: slog.GroupValue(attrs...)}
+	for i := len(groups) - 2; i >= 0; i-- {
+		a = slog.Attr{Key: groups[i], Value: slog.GroupValue(a)}
+	}
+	return a
 }
 
 func (h contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return contextHandler{h.Handler.WithAttrs(attrs)}
+	if len(attrs) == 0 {
+		return h
+	}
+	c := h
+	if len(h.groups) == 0 {
+		c.attrs = append(h.attrs[:len(h.attrs):len(h.attrs)], attrs...)
+	} else {
+		c.attrs = append(h.attrs[:len(h.attrs):len(h.attrs)], nest(h.groups, attrs))
+	}
+	return c
 }
 
 func (h contextHandler) WithGroup(name string) slog.Handler {
-	return contextHandler{h.Handler.WithGroup(name)}
+	if name == "" {
+		return h
+	}
+	c := h
+	c.groups = append(h.groups[:len(h.groups):len(h.groups)], name)
+	return c
 }

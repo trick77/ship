@@ -187,7 +187,7 @@ type ForeignKey struct {
 
 // Index is one secondary index. A primary key's own index is left out; a UNIQUE constraint's is kept. Columns are
 // key columns in order, an expression as its text; SQLite appends " COLLATE <name>" where not BINARY, both engines
-// " DESC" where descending. Keys is the same keys' bare column names, "" for an expression: what a foreign key
+// " DESC" where descending, Postgres " NULLS FIRST"/" NULLS LAST" where not the direction's default. Keys is the same keys' bare column names, "" for an expression: what a foreign key
 // matches. Where is a partial index's predicate.
 //
 // Table: -
