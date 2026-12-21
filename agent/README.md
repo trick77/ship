@@ -1,7 +1,8 @@
 # ship-agent
 
 The deploy agent of one docker host: it lists the host's compose services and runs `docker compose pull` + `up`
-for one of them on request. Image `ghcr.io/trick77/ship-agent`, built from this module (`agent/Containerfile`).
+for one of them on request. Image `ghcr.io/trick77/ship-agent`, built from this module (`agent/Containerfile`) by
+its release: tags follow `agent/vX.Y.Z`, not ship's version.
 It writes nothing on the host; a request never names an image, a path or an argument, only a project and a service.
 
 ## API
