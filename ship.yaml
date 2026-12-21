@@ -36,7 +36,7 @@ allow:
     path: Makefile
     why: the template runs master's ship; ship gates itself with the branch's own go run . (by hand, in Flow by .flow/setup.sh's hook)
   - rule: workflows
-    why: ship calls its reusable workflows by path, at the commit under test; cleanup-images.yaml is the retention policy itself
+    why: ship calls its reusable workflows by path, at the commit under test; cleanup-images.yaml is the retention policy itself; CI's release matrix runs release -dir agent, the agent image's module
   - rule: handrolled
     path: internal/check/postgres.go
     why: check removes its test container on ctrl-c, a CLI's cleanup, not a service's shutdown
@@ -52,9 +52,3 @@ allow:
   - rule: gomod
     path: go.mod
     why: go 1.26 is ship's floor for every consumer's go run (x/tools'), not a toolchain pin
-  - rule: containerfile
-    path: agent/Containerfile
-    why: the agent image builds the nested module agent/ (go 1.27), the rule compares with the root go.mod's 1.26 floor
-  - rule: kit
-    path: go.mod
-    why: the agent image's module is agent/, which requires kit; the root module is ship itself and must not
