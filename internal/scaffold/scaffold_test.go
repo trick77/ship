@@ -821,6 +821,30 @@ func TestPrintDiff(t *testing.T) {
 	}
 }
 
+// A file differing only in its final newline is a change Differs reports: the diff shows it, never empty.
+func TestDiff_whenOnlyFinalNewlineDiffers_thenMarked(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		have, want string
+		diff       string
+	}{
+		{"have lacks it", "a\nb", "a\nb\n", "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n"},
+		{"want lacks it", "a\nb\n", "a\nb", "@@ -1,2 +1,2 @@\n a\n-b\n+b\n\\ No newline at end of file\n"},
+		{"empty against a blank line", "", "\n", "@@ -0,0 +1,1 @@\n+\n"},
+		{"both lack it", "a\nb", "x\nb", "@@ -1,2 +1,2 @@\n-a\n+x\n b\n\\ No newline at end of file\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !(File{Exists: true, Have: []byte(tc.have), Want: []byte(tc.want)}).Differs() {
+				t.Fatal("not differing")
+			}
+			want := "--- a/f\n+++ b/f (ship init)\n" + tc.diff
+			if got := Diff("f", []byte(tc.have), []byte(tc.want), true); got != want {
+				t.Errorf("diff:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
 // The canon the UI repos were harmonized to, copied here: a template edit changes these too.
 const npmGroups = `    groups:
       # First matching group wins, so the specific groups come first and the
@@ -926,7 +950,7 @@ func TestFiles_whenEmbed_thenIgnoreBlocksCarryIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gi := byPath(t, files, GitIgnore); !strings.Contains(gi.Manual, `ignores the embed dir itself ("/backend/web/dist/")`) || gi.Want != nil {
+	if gi := byPath(t, files, GitIgnore); !strings.Contains(gi.Manual, `ignores the embed dir or a dir above it ("/backend/web/dist/")`) || gi.Want != nil {
 		t.Errorf("manual = %q, want = %q", gi.Manual, gi.Want)
 	}
 	files, err = Files(dir, parse(t, "images:\n  - {}\n"), Facts{Repo: "r", Visibility: "public"})
@@ -935,5 +959,35 @@ func TestFiles_whenEmbed_thenIgnoreBlocksCarryIt(t *testing.T) {
 	}
 	if got := strings.Join(paths(files), " "); strings.Contains(got, GitIgnore) {
 		t.Errorf(".gitignore owned without a UI: %s", got)
+	}
+}
+
+// The cleanup caller names the packages ship release pushes: lower case, one per suffix.
+func TestPackages_whenRepoMixedCase_thenLowered(t *testing.T) {
+	got := packages("Core", []config.Image{{}, {Suffix: "-ui"}, {}})
+	if want := `["core", "core-ui"]`; got != want {
+		t.Errorf("packages = %s, want %s", got, want)
+	}
+}
+
+// A line excluding the embed dir by its name at any depth, or a dir above it, makes .gitkeep dead as well; patterns
+// below the dir, other dirs, negations and the owned block's own lines do not.
+func TestIgnoresDir(t *testing.T) {
+	const dir = "backend/web/dist"
+	block := Begin + "\nbackend/web/dist/*\n!backend/web/dist/.gitkeep\n" + End + "\n"
+	for _, l := range []string{"backend/web/dist", "/backend/web/dist/", "dist", "dist/", "**/dist", "**/dist/",
+		"web", "backend/web/", "/backend/", "backend", "**/web/dist", "**/backend/web/"} {
+		if got := ignoresDir([]byte("bin/\n"+l+"\n"+block), dir); got != l {
+			t.Errorf("%q: got %q", l, got)
+		}
+	}
+	for _, l := range []string{"backend/web/dist/*", "/dist", "ui/dist", "!dist", "# dist", "distx", "backend/w",
+		"/web", "**/ui/dist", "**/eb", ""} {
+		if got := ignoresDir([]byte("bin/\n"+l+"\n"+block), dir); got != "" {
+			t.Errorf("%q: flagged %q", l, got)
+		}
+	}
+	if got := ignoresDir([]byte("dist\n"), ""); got != "" {
+		t.Errorf("no embed: flagged %q", got)
 	}
 }

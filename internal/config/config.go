@@ -340,6 +340,16 @@ func (c *Config) defaults() error {
 			im.Platforms = []string{"linux/amd64"}
 		}
 	}
+	// Cleaned like the dirs: conform's findings name clean paths, ./Makefile must excuse Makefile.
+	for i, a := range c.Allow {
+		if a.Path == "" {
+			continue
+		}
+		if !inRepo(a.Path) {
+			return fmt.Errorf("%s: allow[%d]: path %q is not a path inside the repo", File, i, a.Path)
+		}
+		c.Allow[i].Path, _ = CleanDir(a.Path)
+	}
 	return nil
 }
 
@@ -376,7 +386,18 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s: steps[%d] needs name and run", File, i)
 		}
 	}
+	suffixes := map[string]bool{}
 	for i, im := range c.Images {
+		// Pasted into the image ref (ghcr.io/<owner>/<repo><suffix>) and the cleanup caller's single-quoted list.
+		if !imageSuffix.MatchString(im.Suffix) {
+			return fmt.Errorf("%s: images[%d]: suffix %q, want lower-case letters and digits joined by . _ or -, "+
+				"like -agent", File, i, im.Suffix)
+		}
+		if suffixes[im.Suffix] {
+			return fmt.Errorf("%s: images[%d]: suffix %q listed twice: both would push to one image", File, i,
+				im.Suffix)
+		}
+		suffixes[im.Suffix] = true
 		if err := checkVendored(im.Vendored); err != nil {
 			return fmt.Errorf("%s: images[%d].%w", File, i, err)
 		}
@@ -432,6 +453,8 @@ var (
 	cveID     = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 	ghsaID    = regexp.MustCompile(`^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$`)
 	pgVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+	// imageSuffix continues a ghcr repository name: its path component grammar, a leading - allowed ("" the repo's).
+	imageSuffix = regexp.MustCompile(`^(-?[a-z0-9]+([._-][a-z0-9]+)*)?$`)
 	// pgImage is a tagged or digest-pinned image ref: an untagged one would be :latest, a moving target.
 	pgImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$`)
 	// pgCompose names a compose service, spelled as compose allows.

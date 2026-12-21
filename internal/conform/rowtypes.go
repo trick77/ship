@@ -20,8 +20,10 @@ import (
 const ModelFile = "model.go"
 
 // tableLine is a row type's doc line naming its table or view; - when it maps no one table (an aggregate or
-// DISTINCT). A join's row, its columns from more tables, names the table one value stands for.
-var tableLine = regexp.MustCompile(`^Table: (?:[a-z0-9_]+|-)$`)
+// DISTINCT). A join's row, its columns from more tables, names the table one value stands for. Matched trimmed. Twin
+// of kit/schemadoc's tableLine (conform cannot import kit): keep the two the same rule, or a line conform accepts
+// renders as a type without a table, or the reverse.
+var tableLine = regexp.MustCompile(`^Table: ([a-z0-9_]+|-)$`)
 
 const modelWhy = "model.go declares the rows, the store scans them"
 

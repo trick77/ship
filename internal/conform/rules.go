@@ -80,7 +80,10 @@ func (e *env) dockerignore() result {
 	}
 	lines := map[string]bool{}
 	for _, l := range strings.Split(string(b), "\n") {
-		lines[strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(l), "/"), "/")] = true
+		// /dist, dist/ and ./dist (a root UI's ui.dir ".") are one path.
+		if l = strings.TrimPrefix(strings.TrimSpace(l), "/"); l != "" {
+			lines[path.Clean(l)] = true
+		}
 	}
 	var fs []finding
 	for _, d := range []string{"node_modules", "dist"} {
@@ -107,9 +110,6 @@ var uiDevDependencies = []string{"typescript", "prettier", "eslint", "typescript
 
 // exactVersion is an npm version with no range: x.y.z, a pre-release allowed.
 var exactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
-
-// typescriptCap: dependabot's typescript ignore holds a UI below it, this catches a hand bump.
-const typescriptCap = pins.TypescriptCap
 
 // SetupImport is the first statement of the UI's src/test/setup.ts: jest-dom's matchers on vitest's expect, before
 // anything a repo adds there.
@@ -180,9 +180,10 @@ func (e *env) ui() result {
 		case !exactVersion.MatchString(v):
 			fs = append(fs, finding{what: fmt.Sprintf("devDependency %s %q: want an exact version (.npmrc save-exact)",
 				d, v), file: pj})
-		case d == "typescript" && atLeast(v, typescriptCap):
+		// dependabot's typescript ignore holds a UI below the cap, this catches a hand bump.
+		case d == "typescript" && atLeast(v, pins.TypescriptCap):
 			fs = append(fs, finding{what: fmt.Sprintf("devDependency typescript %s: want below %s, typescript-eslint "+
-				"does not support it", v, typescriptCap), file: pj})
+				"does not support it", v, pins.TypescriptCap), file: pj})
 		}
 	}
 	if es := e.uiPath(scaffold.ESLint); !e.exists(es) {
@@ -547,7 +548,7 @@ func (e *env) postgres() result {
 		return result{findings: []finding{{what: "no Go: postgres is go test's database, drop postgres:",
 			file: config.File}}}
 	}
-	files, svcs, err := e.composeServices()
+	svcs, files, err := compose.Services(e.root, compose.Files(e.listed()))
 	if err != nil {
 		return result{findings: []finding{{what: err.Error(), file: config.File}}}
 	}
@@ -569,27 +570,4 @@ func (e *env) postgres() result {
 		}
 	}
 	return result{findings: fs}
-}
-
-// composeServices: the root compose files present on disk (e.listed, a tracked file deleted skipped) and their
-// services.
-func (e *env) composeServices() ([]string, []compose.Service, error) {
-	var files []string
-	var all []compose.Service
-	for _, f := range compose.Files(e.listed()) {
-		b, err := e.read(f)
-		if err != nil {
-			return nil, nil, err
-		}
-		if b == nil {
-			continue
-		}
-		svcs, err := compose.Parse(f, b)
-		if err != nil {
-			return nil, nil, err
-		}
-		files = append(files, f)
-		all = append(all, svcs...)
-	}
-	return files, all, nil
 }
