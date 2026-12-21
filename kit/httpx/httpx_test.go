@@ -702,26 +702,26 @@ func TestHealthcheck(t *testing.T) {
 	}
 }
 
-func freeAddr(t *testing.T) string {
+// listen binds a port the test keeps: freed and bound again, another process could take it in between.
+func listen(t *testing.T) net.Listener {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
+	return l
 }
 
 func TestServeShutsDownCleanly(t *testing.T) {
-	addr := freeAddr(t)
+	l := listen(t)
+	addr := l.Addr().String()
 	srv := NewServer(addr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("hi")) }))
 	if srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 120*time.Second || srv.WriteTimeout != 0 {
 		t.Errorf("timeouts = %+v", srv)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, srv, waittest.HangGuard) }()
+	go func() { done <- serve(ctx, srv, func() error { return srv.Serve(l) }, waittest.HangGuard) }()
 	waitUp(t, "http://"+addr+"/", done)
 	cancel()
 	if err := waittest.Recv(t, "Serve returned", done); err != nil {
@@ -773,11 +773,11 @@ func holdServer(t *testing.T, addr string) (srv *http.Server, returned chan stru
 }
 
 func TestServe_whenDrainOverruns_thenClosesAndDeadlineExceeded(t *testing.T) {
-	addr := freeAddr(t)
-	srv, returned, up := holdServer(t, addr)
+	l := listen(t)
+	srv, returned, up := holdServer(t, l.Addr().String())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, srv, 50*time.Millisecond) }()
+	go func() { done <- serve(ctx, srv, func() error { return srv.Serve(l) }, 50*time.Millisecond) }()
 	up(done)
 	cancel()
 	if err := waittest.Recv(t, "Serve returned", done); !errors.Is(err, context.DeadlineExceeded) {
