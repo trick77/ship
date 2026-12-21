@@ -327,8 +327,17 @@ func (e *env) goModAt(file string) (*goMod, error) {
 	return m, nil
 }
 
-func (e *env) goMajorMinor() (string, error) {
-	m, err := e.goMod()
+// imageGoMod is the go.mod an image builds: its module's (images module), else go.dir's.
+func (e *env) imageGoMod(im config.Image) string {
+	if im.Module != "" {
+		return path.Join(im.Module, "go.mod")
+	}
+	return e.goPath("go.mod")
+}
+
+// goMajorMinorAt is the go line's major.minor of the go.mod at file, "" without one.
+func (e *env) goMajorMinorAt(file string) (string, error) {
+	m, err := e.goModAt(file)
 	if err != nil || m == nil {
 		return "", err
 	}
@@ -426,14 +435,22 @@ func (e *env) kit() result {
 		return result{findings: []finding{{what: "no Go: images are built from a Go side (go.mod, ship.yaml go:)",
 			file: config.File}}}
 	}
-	m, err := e.goMod()
-	if err != nil || m == nil {
-		return result{} // reported by gomod
+	// Each image's own go.mod: a nested module's image (images module) runs on that module's requirements.
+	var files []string
+	for _, im := range e.c.Images {
+		if f := e.imageGoMod(im); !slices.Contains(files, f) {
+			files = append(files, f)
+		}
 	}
-	if m.kit != "" {
-		return result{}
+	var fs []finding
+	for _, f := range files {
+		m, err := e.goModAt(f)
+		if err != nil || m == nil || m.kit != "" {
+			continue // a missing or unreadable go.mod is gomod's (go.dir) or the gate's (go.modules)
+		}
+		fs = append(fs, finding{what: "a service (images) requires " + KitModule, file: f})
 	}
-	return result{findings: []finding{{what: "a service (images) requires " + KitModule, file: e.goPath("go.mod")}}}
+	return result{findings: fs}
 }
 
 // The hand-rolled code kit replaces. Built from parts: ship's own source must not match its own rule.

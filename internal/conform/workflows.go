@@ -8,6 +8,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/scaffold"
 )
 
@@ -94,6 +95,15 @@ func (e *env) workflows() result {
 		}
 		if c.name == "release.yaml" {
 			fs = append(fs, e.releaseCaller(w, j)...)
+		}
+	}
+	// The release caller runs the repo's release only (no dir input), which leaves a module's image out: unbuilt,
+	// silently. Allowed where a workflow of the repo's own runs release -dir (ship's CI matrix).
+	for _, im := range e.c.Images {
+		if im.Module != "" {
+			suffix := im.Suffix
+			fs = append(fs, finding{what: fmt.Sprintf("image %q: module %s: the release caller never runs release -dir %s, "+
+				"nothing would build it", im.Suffix, im.Module, im.Module), file: config.File, image: &suffix})
 		}
 	}
 	fs = append(fs, e.foreignCleanup()...)

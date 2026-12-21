@@ -189,6 +189,7 @@ func (e *env) nodeVersion() string {
 type image struct {
 	suffix string
 	file   string
+	gomod  string // the go.mod it builds (imageGoMod)
 	global []instr
 	stages []stage
 	final  int
@@ -198,7 +199,7 @@ type image struct {
 func (e *env) images() []image {
 	var out []image
 	for _, im := range e.c.Images {
-		x := image{suffix: im.Suffix, file: im.Containerfile}
+		x := image{suffix: im.Suffix, file: im.Containerfile, gomod: e.imageGoMod(im)}
 		b, err := e.read(im.Containerfile)
 		switch {
 		case err != nil:
@@ -230,9 +231,9 @@ func (e *env) containerfile() result {
 	if len(e.c.Images) == 0 {
 		return result{skip: "no images"}
 	}
-	goMM, _ := e.goMajorMinor()
 	var fs []finding
 	for _, x := range e.images() {
+		goMM, _ := e.goMajorMinorAt(x.gomod)
 		add := func(what string) {
 			suffix := x.suffix
 			fs = append(fs, finding{what: fmt.Sprintf("image %q: %s", x.suffix, what), file: x.file, image: &suffix})
@@ -309,7 +310,7 @@ func (e *env) containerfile() result {
 		}
 		for _, v := range golang {
 			if goMM != "" && v != goMM {
-				add(fmt.Sprintf("builder golang:%s, go.mod says go %s", v, goMM))
+				add(fmt.Sprintf("builder golang:%s, %s says go %s", v, x.gomod, goMM))
 			}
 			if !atLeast(v, pins.GoMin) {
 				add(fmt.Sprintf("builder golang:%s, want at least %s (pins.GoMin)", v, pins.GoMin))

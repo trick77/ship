@@ -385,12 +385,21 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		}, []string{`FAIL containerfile: image "": no ARG VERSION`, `FAIL containerfile: image "": go build ldflags lack -X`,
 			`FAIL containerfile: image "": go build without -trimpath`,
 			`FAIL containerfile: image "-ui": final stage runs as root`,
-			`FAIL containerfile: image "": builder golang:1.26, go.mod says go 1.27`,
+			`FAIL containerfile: image "": builder golang:1.26, backend/go.mod says go 1.27`,
 			`FAIL containerfile: image "": builder golang:1.26, want at least 1.27 (pins.GoMin)`,
 			// The -ui image is built from the same build stage.
 			`FAIL containerfile: image "-ui": no ARG VERSION`, `FAIL containerfile: image "-ui": go build ldflags lack -X`,
 			`FAIL containerfile: image "-ui": go build without -trimpath`,
 			`FAIL containerfile: image "-ui": builder golang:1.26`}},
+		// A nested module's image is held to that module's go.mod, the others to go.dir's.
+		{"module image", strings.Replace(appShip, "dir: backend\n", "dir: backend\n  modules: [worker]\n", 1) +
+			"  - { suffix: -worker, module: worker, containerfile: worker/Containerfile }\n" + allowScaffold(scaffold.Dependabot),
+			func(r *repo) {
+				r.write("worker/go.mod", "module example.com/worker\n\ngo 1.28.0\n")
+				r.write("worker/Containerfile", appContainerfile)
+			}, []string{`FAIL containerfile: image "-worker": builder golang:1.27, worker/go.mod says go 1.28`,
+				"FAIL kit: a service (images) requires " + KitModule + " (worker/go.mod)", "FAIL dependabot: ",
+				`FAIL workflows: image "-worker": module worker: the release caller never runs release -dir worker`}},
 		// Untagged is a floating :latest; scratch, a stage and an ARG's base are not refs to pin.
 		{"containerfile untagged base", appShip, func(r *repo) {
 			r.edit("Containerfile", "static-debian13:debug-nonroot AS core-ui", "static-debian13 AS core-ui")
