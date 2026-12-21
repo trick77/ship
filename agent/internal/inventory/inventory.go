@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -104,7 +103,7 @@ type key struct{ project, service string }
 
 // List returns every compose service on the host, sorted by project, then service.
 func (r Reader) List(ctx context.Context) ([]Target, error) {
-	out, err := r.Docker.Run(ctx, readEnv(), "ps", "-a", "-q", "--no-trunc", "--filter", "label="+labelProject)
+	out, err := r.Docker.Run(ctx, docker.Env(), "ps", "-a", "-q", "--no-trunc", "--filter", "label="+labelProject)
 	if err != nil {
 		return nil, fmt.Errorf("inventory: docker ps: %w", err)
 	}
@@ -145,7 +144,7 @@ func (r Reader) Find(ctx context.Context, project, service string) (Target, bool
 // containers inspects ids. A container removed since `ps` makes docker exit 1 ("No such object"), yet it still prints
 // the ones it found: those count, only an inspect without parsable output is an error.
 func (r Reader) containers(ctx context.Context, ids []string) ([]container, error) {
-	out, err := r.Docker.Run(ctx, readEnv(), append([]string{"inspect"}, ids...)...)
+	out, err := r.Docker.Run(ctx, docker.Env(), append([]string{"inspect"}, ids...)...)
 	if _, exit := errors.AsType[*docker.ExitError](err); err != nil && !exit {
 		return nil, fmt.Errorf("inventory: docker inspect: %w", err)
 	}
@@ -157,11 +156,6 @@ func (r Reader) containers(ctx context.Context, ids []string) ([]container, erro
 		return nil, fmt.Errorf("inventory: docker inspect: %w", jerr)
 	}
 	return cs, nil
-}
-
-// readEnv is the docker CLI's environment for read calls: enough to find its binary helpers and config.
-func readEnv() []string {
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 }
 
 // group sorts each service's containers by container number, lowest first.
@@ -210,7 +204,7 @@ func (r Reader) images(ctx context.Context, groups map[key][]container) map[stri
 		return found
 	}
 	slices.Sort(ids)
-	out, _ := r.Docker.Run(ctx, readEnv(), append([]string{"image", "inspect"}, ids...)...)
+	out, _ := r.Docker.Run(ctx, docker.Env(), append([]string{"image", "inspect"}, ids...)...)
 	var imgs []image
 	if json.Unmarshal(out.Stdout, &imgs) != nil {
 		return found
@@ -318,14 +312,14 @@ func cleanList(s string) []string {
 
 // digest picks the registry digest of ref's repository from RepoDigests (repo@sha256:…), else the first one's.
 func digest(ref string, repoDigests []string) string {
-	repo := repository(ref)
+	repo := docker.Repo(ref)
 	first := ""
 	for _, rd := range repoDigests {
 		name, d, ok := strings.Cut(rd, "@")
 		if !ok {
 			continue
 		}
-		if name == repo {
+		if docker.Repo(name) == repo {
 			return d
 		}
 		if first == "" {
@@ -333,13 +327,4 @@ func digest(ref string, repoDigests []string) string {
 		}
 	}
 	return first
-}
-
-// repository strips the digest and tag from an image ref; a colon before the last slash is a registry port.
-func repository(ref string) string {
-	ref, _, _ = strings.Cut(ref, "@")
-	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-		ref = ref[:i]
-	}
-	return ref
 }
