@@ -52,7 +52,7 @@ func serve() error {
 	defer stop()
 
 	cli := docker.CLI{}
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	env := docker.Env()
 	host, err := os.Hostname()
 	if err != nil {
 		return fmt.Errorf("hostname: %w", err)
@@ -100,7 +100,7 @@ func ownImage(ctx context.Context, cli docker.Runner, env []string, container st
 	id, repo := f[0], ""
 	// Started from an id: Config.Image names no repo, any digest of the image will do.
 	if len(f) > 1 && f[1] != id && !strings.HasPrefix(f[1], "sha256:") {
-		repo = repoOf(f[1])
+		repo = docker.Repo(f[1])
 	}
 	out, err = cli.Run(ctx, env, "image", "inspect", "--format", "{{json .RepoDigests}}", id)
 	var digests []string
@@ -113,24 +113,11 @@ func ownImage(ctx context.Context, cli docker.Runner, env []string, container st
 		return id, nil
 	}
 	for _, d := range digests {
-		if r, _, ok := strings.Cut(d, "@"); ok && (repo == "" || repoOf(r) == repo) {
+		if r, _, ok := strings.Cut(d, "@"); ok && (repo == "" || docker.Repo(r) == repo) {
 			return d, nil
 		}
 	}
 	return id, nil
-}
-
-// repoOf is ref's repository without tag or digest, in Docker's familiar form: docker.io/library/x and x are one
-// repo (RepoDigests and a compose file's image: may write it either way).
-func repoOf(ref string) string {
-	ref, _, _ = strings.Cut(ref, "@")
-	if i := strings.LastIndexByte(ref, ':'); i > strings.LastIndexByte(ref, '/') {
-		ref = ref[:i]
-	}
-	for _, p := range []string{"docker.io/", "index.docker.io/"} {
-		ref = strings.TrimPrefix(ref, p)
-	}
-	return strings.TrimPrefix(ref, "library/")
 }
 
 // daemonName is the docker host's name for the inventory: inside a container os.Hostname() is the container id.

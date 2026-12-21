@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -330,7 +329,7 @@ func (r *Runner) helperPresent(out *tail) error {
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
 	defer cancel()
-	o, err := r.o.Docker.Run(ctx, cliEnv(), "pull", "--quiet", r.o.HelperImage)
+	o, err := r.o.Docker.Run(ctx, docker.Env(), "pull", "--quiet", r.o.HelperImage)
 	out.write(string(o.Stderr))
 	out.write(string(o.Stdout))
 	return short(ctx, err)
@@ -354,7 +353,7 @@ func (r *Runner) resolve(d *Deploy, t inventory.Target, out *tail) (string, erro
 
 // imageID is the image ref points at now, empty when the ref is not present locally.
 func (r *Runner) imageID(ref string) string {
-	o, err := r.o.Docker.Run(r.ctx, cliEnv(), "image", "inspect", "--format", "{{.Id}}", ref)
+	o, err := r.o.Docker.Run(r.ctx, docker.Env(), "image", "inspect", "--format", "{{.Id}}", ref)
 	if err != nil {
 		return ""
 	}
@@ -363,7 +362,7 @@ func (r *Runner) imageID(ref string) string {
 
 // pulledVersion reads the version label of the image ref now points at.
 func (r *Runner) pulledVersion(ref string) (string, error) {
-	o, err := r.o.Docker.Run(r.ctx, cliEnv(), "image", "inspect", ref)
+	o, err := r.o.Docker.Run(r.ctx, docker.Env(), "image", "inspect", ref)
 	if err != nil {
 		return "", short(r.ctx, err)
 	}
@@ -388,18 +387,18 @@ func (r *Runner) retag(ref, prev string) error {
 	if strings.Contains(ref, "@") || prev == "" {
 		return nil
 	}
-	_, err := r.o.Docker.Run(r.ctx, cliEnv(), "tag", prev, ref)
+	_, err := r.o.Docker.Run(r.ctx, docker.Env(), "tag", prev, ref)
 	return short(r.ctx, err)
 }
 
 // helper runs `compose <compose...>` in a helper container under ctx and appends its output, success or not, to
 // out. When ctx ended, the helper is removed.
 func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) ([]byte, error) {
-	o, err := r.o.Docker.Run(ctx, cliEnv(), helperArgs(r.o, t, name, compose...)...)
+	o, err := r.o.Docker.Run(ctx, docker.Env(), helperArgs(r.o, t, name, compose...)...)
 	if ctx.Err() != nil {
 		// Killing the docker client leaves the helper running: --rm only fires when the container exits.
 		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		_, _ = r.o.Docker.Run(rmCtx, cliEnv(), "rm", "-f", name)
+		_, _ = r.o.Docker.Run(rmCtx, docker.Env(), "rm", "-f", name)
 		rmCancel()
 	}
 	out.write(string(o.Stderr))
@@ -456,11 +455,6 @@ func helperArgs(o Options, t inventory.Target, name string, compose ...string) [
 		args = append(args, "--env-file", f)
 	}
 	return append(args, compose...)
-}
-
-// cliEnv is the docker CLI's environment: enough to find its binary helpers, nothing of the agent's own config.
-func cliEnv() []string {
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 }
 
 func snapshot(t inventory.Target) Snapshot {

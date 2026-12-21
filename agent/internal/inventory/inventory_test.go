@@ -441,6 +441,17 @@ func TestDigest(t *testing.T) {
 			t.Errorf("digest(%q) = %q, want %q", ref, got, want)
 		}
 	}
+	// Docker Hub: RepoDigests writes the familiar form, compose may name the full one, or the other way round.
+	hub := []string{"ghcr.io/o/app@sha256:ghcr", "nginx@sha256:nginx"}
+	for _, ref := range []string{"docker.io/library/nginx:1", "docker.io/nginx", "nginx:1"} {
+		if got := digest(ref, hub); got != "sha256:nginx" {
+			t.Errorf("digest(%q) = %q, want sha256:nginx", ref, got)
+		}
+	}
+	full := []string{"ghcr.io/o/app@sha256:ghcr", "docker.io/library/nginx@sha256:nginx"}
+	if got := digest("nginx:1", full); got != "sha256:nginx" {
+		t.Errorf("digest(nginx:1) against a full RepoDigest = %q", got)
+	}
 	if got := digest("x:1", nil); got != "" {
 		t.Errorf("digest without RepoDigests = %q", got)
 	}

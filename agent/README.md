@@ -20,8 +20,8 @@ project/service; 422 the service is not deployable, `{"error": "not deployable",
 
 `request_id` (optional, at most 128 bytes of printable ASCII without spaces) makes a start safe to re-send after a
 lost reply or a caller restart: while the agent still holds the run that id started (running or ended), the repeat
-gets that run back with 200 and starts nothing. Runs live in memory and only the last 50 finished ones are kept, so
-the guarantee ends with an agent restart or once the run has aged out.
+gets that run back with 200 and starts nothing. Runs live in memory, 50 at most: a new run drops the oldest finished
+one, running ones are always kept. The guarantee ends with an agent restart or once the run has aged out.
 
 `host` is the docker daemon's name (`docker info`), the agent's hostname when docker cannot tell.
 
