@@ -653,7 +653,7 @@ const gomodHead = `    commit-message: { prefix: deps }   # Go style: "deps: bum
     schedule:
       interval: weekly
       day: wednesday
-      time: "07:00"
+      time: "16:00"
       timezone: Europe/Zurich
     cooldown:
       default-days: 7
@@ -670,7 +670,7 @@ const weeklyHead = `    commit-message: { prefix: deps }   # Go style: "deps: bu
     schedule:
       interval: weekly
       day: wednesday
-      time: "07:00"
+      time: "16:00"
       timezone: Europe/Zurich
     cooldown:
       default-days: 7
@@ -734,6 +734,49 @@ func TestDependabotDay_whenHundredRepos_thenAllWeekdays(t *testing.T) {
 	}
 }
 
+// A day's repos run at different hours, the day itself stays where the weekday hash put it.
+func TestDependabotTime_whenSameDayRepos_thenOwnHours(t *testing.T) {
+	for repo, want := range map[string]string{
+		"noergler": "11:00", "muesli": "12:00", "scener": "13:00", "fyrabig": "15:00", "Scener": "13:00",
+	} {
+		if got := dependabotTime(repo); got != want {
+			t.Errorf("dependabotTime(%q) = %q, want %q", repo, got, want)
+		}
+		if got := dependabotDay(repo); got != "tuesday" {
+			t.Errorf("dependabotDay(%q) = %q, want tuesday", repo, got)
+		}
+	}
+}
+
+func TestDependabotTime_whenHundredRepos_thenEveryHour(t *testing.T) {
+	seen := map[string]int{}
+	for i := range 100 {
+		seen[dependabotTime(fmt.Sprintf("repo%d", i))]++
+	}
+	for h := 7; h <= 18; h++ {
+		if seen[fmt.Sprintf("%02d:00", h)] == 0 {
+			t.Errorf("no repo of repo0..repo99 runs at %02d:00: %v", h, seen)
+		}
+	}
+	if len(seen) != 12 {
+		t.Errorf("hours outside 07:00-18:00: %v", seen)
+	}
+}
+
+// An overridden day must render the same file in every clone, GitHub origin or not.
+func TestFiles_whenDayOverride_thenSevenOClockWithOrWithoutOrigin(t *testing.T) {
+	for _, repo := range []string{"", "scener"} {
+		files, err := Files(t.TempDir(), parse(t, "dependabot:\n  day: tuesday\n"), Facts{Repo: repo, Visibility: "public"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep := string(byPath(t, files, Dependabot).Want)
+		if n := strings.Count(dep, `time: "07:00"`); n == 0 || n != strings.Count(dep, "time:") {
+			t.Errorf("repo %q: time lines: %d 07:00, %d total:\n%s", repo, n, strings.Count(dep, "time:"), dep)
+		}
+	}
+}
+
 func TestFiles_whenDependabotDayOverride_thenWins(t *testing.T) {
 	files, err := Files(t.TempDir(), parse(t, "dependabot:\n  day: tuesday\n"),
 		Facts{Repo: "core", Visibility: "public"})
@@ -789,7 +832,7 @@ func TestFiles_whenDependabotRendered_thenScheduleUnchanged(t *testing.T) {
 	if entries < 2 {
 		t.Fatalf("entries %d:\n%s", entries, dep)
 	}
-	for _, s := range []string{"      interval: weekly\n", `      time: "07:00"` + "\n", "      timezone: Europe/Zurich\n",
+	for _, s := range []string{"      interval: weekly\n", `      time: "16:00"` + "\n", "      timezone: Europe/Zurich\n",
 		"      default-days: 7\n", "    open-pull-requests-limit: 5\n", "      day: "} {
 		if n := strings.Count(dep, s); n != entries {
 			t.Errorf("%q: %d, want %d (one per entry):\n%s", s, n, entries, dep)
