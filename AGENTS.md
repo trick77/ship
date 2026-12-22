@@ -50,3 +50,6 @@ deliberately.
   trick77/diagram (TS lib, `ui.dir: .`) is why.
 - Dependabot's weekday = hash of the repo name: one shared failure (bad bump, new pin's lint finding, image CVE)
   otherwise turned every repo red the same day. Hash + salt frozen (a change moves every repo's day), salt measured.
+  Changed dependabot.yaml canon = GitHub runs Dependabot in every consumer on push, schedule ignored: weekday
+  (2026-12-20) and hour-spread (2026-12-22, v0.41.0) rollouts each opened the same bumps in ~27 repos within ~2h,
+  a build storm. Bundle changes to it, rarely.
