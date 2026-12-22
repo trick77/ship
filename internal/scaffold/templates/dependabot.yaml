@@ -3,7 +3,7 @@
     schedule:
       interval: weekly
       day: [[ .Day ]]
-      time: "07:00"
+      time: "[[ .Time ]]"
       timezone: Europe/Zurich
     cooldown:
       default-days: 7
@@ -65,7 +65,7 @@ updates:
 [[- if .Go ]]
   - package-ecosystem: gomod
     directory: [[ .GoDirAbs ]]
-[[- template "head" (head $.DependabotDay true) ]]
+[[- template "head" (head $.DependabotDay $.DependabotTime true) ]]
 [[- template "allow" ]]
     groups:
 [[- template "kit" ]]
@@ -77,7 +77,7 @@ updates:
   # Nested Go module (ship.yaml go.modules), its own go.mod.
   - package-ecosystem: gomod
     directory: [[ . ]]
-[[- template "head" (head $.DependabotDay true) ]]
+[[- template "head" (head $.DependabotDay $.DependabotTime true) ]]
 [[- template "allow" ]]
     groups:
 [[- template "kit" ]]
@@ -90,7 +90,7 @@ updates:
 [[ end ]]
   - package-ecosystem: npm
     directory: [[ .UIDirAbs ]]
-[[- template "head" (head $.DependabotDay false) ]]
+[[- template "head" (head $.DependabotDay $.DependabotTime false) ]]
     groups:
       # First matching group wins, so the specific groups come first and the
       # catch-alls stay last. vite, its react plugin, vitest and its coverage
@@ -125,7 +125,7 @@ updates:
   # Base images in the Containerfile.
   - package-ecosystem: docker
     directory: [[ . ]]
-[[- template "head" (head $.DependabotDay false) ]]
+[[- template "head" (head $.DependabotDay $.DependabotTime false) ]]
     groups:
 [[- template "split" "docker" ]]
 [[- template "ignore" (index $.Ignore "docker") ]]
@@ -135,7 +135,7 @@ updates:
   # Images the compose files pin by tag.
   - package-ecosystem: docker-compose
     directory: /
-[[- template "head" (head $.DependabotDay false) ]]
+[[- template "head" (head $.DependabotDay $.DependabotTime false) ]]
     groups:
 [[- template "split" "compose" ]]
 [[- template "ignore" (index .Ignore "docker-compose") ]]
@@ -143,7 +143,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
-[[- template "head" (head $.DependabotDay false) ]]
+[[- template "head" (head $.DependabotDay $.DependabotTime false) ]]
     groups:
 [[- template "split" "actions" ]]
 [[- template "ignore" (index .Ignore "github-actions") ]]

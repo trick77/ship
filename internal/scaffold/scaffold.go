@@ -29,16 +29,27 @@ import (
 // gated by the hook).
 const DependabotOnly = "github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]'"
 
-// dependabotSalt prefixes the repo name before hashing it to its weekly run's weekday. Hash function and salt are
-// frozen: any change moves every repo's day. The salt is measured: the smallest value that spread the repos that had
-// a ship.yaml 3-4 per day; unsalted they fell 5/7/1/4/3/5/1. Lower case because GitHub names are case-insensitive and
-// the origin URL may be spelled differently per clone.
+// dependabotSalt prefixes the repo name before hashing it to its weekly run's weekday and hour. The spread is an early
+// warning: a shared failure (bad bump, new pin's lint finding, ship regression) turns one repo red, not all at once.
+// Hash function, salt and hour window are frozen: any change moves every repo's run. The salt is measured: the
+// smallest value that spread the repos that had a ship.yaml 3-4 per day; unsalted they fell 5/7/1/4/3/5/1. Lower case
+// because GitHub names are case-insensitive and the origin URL may be spelled differently per clone.
 const dependabotSalt = "1350/"
 
-func dependabotDay(repo string) string {
+func dependabotHash(repo string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(dependabotSalt + strings.ToLower(repo)))
-	return config.Weekdays[h.Sum32()%7]
+	return h.Sum32()
+}
+
+func dependabotDay(repo string) string {
+	return config.Weekdays[dependabotHash(repo)%7]
+}
+
+// dependabotTime is the hour of the weekly run, 07:00-18:00 Europe/Zurich: one shared time had a day's 3-4 repos open
+// the same bumps in the same minute. /7 drops the bits the weekday took, so the hour does not follow the day.
+func dependabotTime(repo string) string {
+	return fmt.Sprintf("%02d:00", 7+dependabotHash(repo)/7%12)
 }
 
 // Begin and End mark the block ship owns inside a file the repo otherwise keeps (Makefile, .dockerignore, .gitignore).
@@ -117,6 +128,9 @@ type data struct {
 	GoMod, GoSum, TagPrefix string
 	// DependabotDay is the weekday of the weekly Dependabot run: ship.yaml's dependabot.day, else hashed from the repo.
 	DependabotDay string
+	// DependabotTime is its hour, hashed with the day; 07:00 when dependabot.day is set, so the file does not
+	// depend on the clone's origin.
+	DependabotTime string
 }
 
 // Files renders every file ship owns in root. A file whose facts are missing (no origin, no visibility) carries
@@ -212,11 +226,11 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 			return nil, err
 		}
 	}
-	d.DependabotDay = c.Dependabot.Day
+	d.DependabotDay, d.DependabotTime = c.Dependabot.Day, "07:00"
 	dependabotManual := ""
 	if d.DependabotDay == "" {
 		if f.Repo != "" {
-			d.DependabotDay = dependabotDay(f.Repo)
+			d.DependabotDay, d.DependabotTime = dependabotDay(f.Repo), dependabotTime(f.Repo)
 		} else {
 			dependabotManual = "no GitHub origin remote: the Dependabot day is unknown (set ship.yaml dependabot.day)"
 		}
@@ -274,16 +288,17 @@ func packages(repo string, images []config.Image) string {
 	return strings.ReplaceAll(string(b), `","`, `", "`)
 }
 
-// headArg is the "head" template's argument: the weekly run's weekday and whether the entry skips the cooldown.
+// headArg is the "head" template's argument: the weekly run's weekday and hour, and whether the entry skips the
+// cooldown.
 type headArg struct {
-	Day string
-	Own bool
+	Day, Time string
+	Own       bool
 }
 
 // funcs: quote writes a YAML double-quoted scalar (Go's quoting is a subset of YAML's for single-line strings),
 // quoteList a flow sequence of them.
 var funcs = template.FuncMap{
-	"head":  func(day string, own bool) headArg { return headArg{Day: day, Own: own} },
+	"head":  func(day, time string, own bool) headArg { return headArg{Day: day, Time: time, Own: own} },
 	"quote": strconv.Quote,
 	"quoteList": func(ss []string) string {
 		q := make([]string, len(ss))
