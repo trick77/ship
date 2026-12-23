@@ -81,7 +81,31 @@ jobs:
           fi
           gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref master
 
-  # A merge is already live for every consumer (they run master's sha): tag it, with notes, once the gate passes.
+  # What consumers run: the hook, the Makefile and the reusable workflows resolve refs/heads/stable, so a commit reaches
+  # them once this gate passed, never before. Needs check alone, not release: an image scan finding fails that, and
+  # ship itself is fine. Forward only: a re-run of an older commit finds stable past it and leaves it there. By hand
+  # (a broken stable): fix master, never move stable back.
+  stable:
+    needs: [check]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/stable...$GITHUB_SHA" --jq .status)"
+          case "$status" in
+            ahead)
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/stable" -f "sha=$GITHUB_SHA" -F force=false --silent
+              echo "::notice::stable is now $GITHUB_SHA" ;;
+            identical|behind) echo "::notice::stable already holds $GITHUB_SHA" ;;
+            *) echo "::error::stable is not an ancestor of $GITHUB_SHA: '$status'"; exit 1 ;;
+          esac
+
+  # Tag what master holds, with notes, once the gate passes.
   # auto: patch, or a `Release: minor|major` + `Release-note:` line in a commit; docs/tests only → no release.
   # Each module on its own (tags v…, kit/v…, kit/auth/v…, agent/v…), only its own changes count; one not merged yet
   # skips.

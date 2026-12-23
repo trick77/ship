@@ -1,6 +1,6 @@
 // Command ship is the gate, hook and release tool shared by the trick77 and ipverse Go repos. Each repo runs the
-// newest one, master's head (go run github.com/trick77/ship@<master's sha> <command>), and describes itself in
-// ship.yaml.
+// newest one its CI passed, branch stable's head (go run github.com/trick77/ship@<stable's sha> <command>), and
+// describes itself in ship.yaml.
 //
 //	ship check                     everything CI checks, locally
 //	ship lint                      golangci-lint alone, at the version check runs
@@ -107,7 +107,7 @@ func run(args []string) error {
 	case "conform", "init":
 		return conformCmd(root, args[0], args[1:])
 	case "hooks":
-		// Its hook would gate ship's pushes with master's ship, not the branch's own (AGENTS.md).
+		// Its hook would gate ship's pushes with stable's ship, not the branch's own (AGENTS.md).
 		if config.Self(root) {
 			return fmt.Errorf("hooks: not in ship itself, whose hook must run the branch's own ship: " +
 				"run .flow/setup.sh to install that one, or go run . check before every push")

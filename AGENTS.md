@@ -1,11 +1,10 @@
 # AGENTS.md
 
-Shared gate/hook/release tool. Consumers run it unpinned, master (`go run github.com/trick77/ship@master`, workflows
-`@master`): every release and every master commit reaches every repo's push at once. Change carefully, release
-deliberately.
+Shared gate/hook/release tool. Consumers run it unpinned, branch `stable`: CI moves it to a master commit once `check`
+passed there, and every repo's next push runs it. Change carefully, release deliberately.
 
 - Gate here: `go run . check` before every push, by hand (ship is not a go tool of itself, `ship hooks` would gate with
-  master's ship). Flow clones: `.flow/setup.sh` installs a hook running the branch's own; Flow refuses a merge without.
+  stable's ship). Flow clones: `.flow/setup.sh` installs a hook running the branch's own; Flow refuses a merge without.
   CI runs automatically here (public: free minutes), full gate on Linux.
 - Release: automatic, CI on every master push (`release auto`: patch; docs/tests-only → none). Breaking
   `ship.yaml` or behavior change = minor: `Release: minor` + `Release-note: …` lines in the commit message, same
@@ -17,12 +16,16 @@ deliberately.
   ship-release's dispatch options are literals, a test keeps both equal to the cleaned list.
   kit is base plumbing only (httpx, sqlitex, auth, run, …); libraries shared by apps go to trick77/toolkit.
   kit never moves out of this repo: the gate is built on its import path.
-- Master-sha resolver (`git ls-remote … refs/heads/master | awk …`) runs before ship, so it is copied (check.yaml,
+- Stable-sha resolver (`git ls-remote … refs/heads/stable | awk …`) runs before ship, so it is copied (check.yaml,
   release.yaml, vuln.yaml, hook.go, Makefile template, README); a test keeps the copies one. Hook script bytes
   changed = every clone's hook rewritten on its next push.
-- master is live: the reusable workflows are consumed `@master`. Merge to master only what is releasable; keep
+- Workflow YAML is live at the merge, before any CI: the reusable workflows are consumed `@master` and run the previous
+  ship until stable moves (minutes; for good while master is red). A workflow must work with that ship too; keep
   workflow inputs and ship.yaml backward compatible.
-- Dependencies stay minimal (stdlib, yaml, x/tools for conform's `model` type check): `go run ...@master` builds
+- stable waits for `check`, not `release`: an agent image finding kept ship's release red for days (2026-12) with ship
+  itself fine. Never delete stable or move it back: without it no repo can push. The consumers' `@master` (caller
+  `uses:`, AGENTS.md's hooks line) stays: changing it is a rollout for nothing.
+- Dependencies stay minimal (stdlib, yaml, x/tools for conform's `model` type check): `go run ...@<sha>` builds
   them on every machine. `go 1.26` floor (x/tools' own; consumers are at `pins.GoMin` anyway).
 - golangci-lint runs via `go run ...@<ship.yaml lint>`, never the action's release binary (built with an older Go
   than consumers' go.mod: v2.14.0 binary = go1.27.0). `--allow-serial-runners`: several checks share one

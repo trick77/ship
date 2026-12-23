@@ -223,7 +223,7 @@ func TestRefresh(t *testing.T) {
 	if b, err := os.ReadFile(p + Backup); err != nil || string(b) != old {
 		t.Fatalf("previous hook not kept: %q %v", b, err)
 	}
-	// SHIP_CMD's ship is not master's: a stale hook stays, with an error to warn about.
+	// SHIP_CMD's ship is not stable's: a stale hook stays, with an error to warn about.
 	if err := os.WriteFile(p, []byte(old), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,13 @@ func TestScript_whenRealPushes_thenModuleInSubdirSeesWholeTree(t *testing.T) {
 	// The developer's global and system config (hooksPath, url rewrites, templates) must not reach these pushes.
 	src := repo(t)
 	shipOnGitHub(t, src)
-	master, _ := gitx.Head(src)
+	stable, _ := gitx.Head(src)
+	// master is past stable, its CI still running or red: never what a push runs.
+	for _, args := range [][]string{{"branch", "stable"}, {"commit", "-q", "--allow-empty", "-m", "unchecked"}} {
+		if _, err := gitx.Git(src, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dir := repo(t)
 	if err := os.MkdirAll(filepath.Join(dir, "backend"), 0o755); err != nil {
 		t.Fatal(err)
@@ -440,14 +446,15 @@ func TestScript_whenRealPushes_thenModuleInSubdirSeesWholeTree(t *testing.T) {
 		if want := "top=" + gitx.Resolve(tc.top); !strings.Contains(string(out), want) || !strings.Contains(string(out), "dirty=0") {
 			t.Errorf("%s: want %s and dirty=0, got:\n%s", name, want, out)
 		}
-		if want := "go run github.com/trick77/ship@" + master + " pre-push origin"; !strings.Contains(string(out), want) {
-			t.Errorf("%s: want %q (master's sha), got:\n%s", name, want, out)
+		if want := "go run github.com/trick77/ship@" + stable + " pre-push origin"; !strings.Contains(string(out), want) {
+			t.Errorf("%s: want %q (stable's sha), got:\n%s", name, want, out)
 		}
 	}
 }
 
-// Master cannot be resolved: no such repo (git says why) or no master there. The push is refused before go runs.
-func TestScript_whenMasterUnresolved_thenRefused(t *testing.T) {
+// Stable cannot be resolved: no such repo (git says why) or no stable there (master alone never stands in). The push is
+// refused before go runs.
+func TestScript_whenStableUnresolved_thenRefused(t *testing.T) {
 	dir := repo(t)
 	if err := os.WriteFile(filepath.Join(dir, "ship.yaml"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -464,18 +471,14 @@ func TestScript_whenMasterUnresolved_thenRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho ran go\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	empty := t.TempDir()
-	if _, err := gitx.Git(empty, "init", "-q"); err != nil {
-		t.Fatal(err)
-	}
-	for name, src := range map[string]string{"no repo": filepath.Join(t.TempDir(), "missing"), "no master": empty} {
+	for name, src := range map[string]string{"no repo": filepath.Join(t.TempDir(), "missing"), "no stable": repo(t)} {
 		shipOnGitHub(t, src)
 		cmd := exec.Command(p, "origin", "url")
 		cmd.Dir = dir
 		cmd.Env = gitx.CleanEnv("SHIP_CMD=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 		cmd.Stdin = strings.NewReader("refs/heads/master " + head + " refs/heads/master " + zero + "\n")
 		out, err := cmd.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "cannot resolve ship's master") || strings.Contains(string(out), "ran go") {
+		if err == nil || !strings.Contains(string(out), "cannot resolve ship's stable") || strings.Contains(string(out), "ran go") {
 			t.Errorf("%s: %v: %s", name, err, out)
 		}
 	}

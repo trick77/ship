@@ -91,7 +91,7 @@ func (e *env) workflows() result {
 			fs = append(fs, finding{what: "no job calls " + reusable + c.name + "@master", file: c.file})
 			continue
 		case j.Uses != reusable+c.name+"@master":
-			fs = append(fs, finding{what: j.Uses + ": call it @master, as every consumer runs master's ship", file: c.file})
+			fs = append(fs, finding{what: j.Uses + ": call it @master, as every consumer does", file: c.file})
 		}
 		if c.name == "release.yaml" {
 			fs = append(fs, e.releaseCaller(w, j)...)
