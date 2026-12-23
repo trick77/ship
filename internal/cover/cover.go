@@ -233,7 +233,8 @@ func ranges(ns []int) string {
 // could hide uncovered code.
 //
 // go/scanner, not a "//" pattern: `x := "http://e.com"` and `f() // why` stay code, own-line comments, block
-// comment interiors and blank lines go. SEMICOLON counts: an implicit one sits on the line ending a statement.
+// comment interiors and blank lines go. SEMICOLON counts: an implicit one sits on the line ending a statement. A raw
+// string (an SQL query) is code on each of its lines, blank ones aside.
 func codeLines(path string) map[int]bool {
 	src, err := os.ReadFile(path) //nolint:gosec // a source file named by the coverage report
 	if err != nil {
@@ -246,12 +247,22 @@ func codeLines(path string) map[int]bool {
 	s.Init(file, src, func(token.Position, string) { bad = true }, scanner.ScanComments)
 	lines := map[int]bool{}
 	for {
-		pos, tok, _ := s.Scan()
+		pos, tok, lit := s.Scan()
 		if tok == token.EOF {
 			break
 		}
-		if tok != token.COMMENT {
-			lines[file.Position(pos).Line] = true
+		if tok == token.COMMENT {
+			continue
+		}
+		first := file.Position(pos).Line
+		lines[first] = true
+		if tok != token.STRING {
+			continue
+		}
+		for i, l := range strings.Split(lit, "\n") {
+			if strings.TrimSpace(l) != "" {
+				lines[first+i] = true
+			}
 		}
 	}
 	if bad {

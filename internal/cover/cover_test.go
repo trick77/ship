@@ -2,6 +2,7 @@ package cover
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -237,6 +238,16 @@ func TestCodeLines_whenScanError_thenNil(t *testing.T) {
 	}
 	if codeLines(p) != nil {
 		t.Fatal("scan error must keep every line")
+	}
+}
+
+func TestCodeLines_whenRawString_thenEveryNonBlankLine(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "q.go")
+	if err := os.WriteFile(p, []byte("package x\n\nvar q = `SELECT a\n\n  FROM t -- why\n\t\n`\n\n// end\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := codeLines(p), map[int]bool{1: true, 3: true, 5: true, 7: true}; !maps.Equal(got, want) {
+		t.Fatalf("lines %v, want %v", got, want)
 	}
 }
 
