@@ -97,6 +97,11 @@ func do(f func(ctx context.Context, args []string) error) step {
 
 func version(v string) step { return reply(fmt.Sprintf(imageJSON, v), nil) }
 
+// configures answers compose config: the service app on ref.
+func configures(ref string) step {
+	return reply(fmt.Sprintf(`{"name":"p","services":{"app":{"image":%q}}}`, ref), nil)
+}
+
 // fakeFinder answers the first Find per project with before, every later one with after.
 type fakeFinder struct {
 	mu     sync.Mutex
@@ -143,7 +148,7 @@ func newFinder() *fakeFinder { return &fakeFinder{before: target, after: targetA
 
 func happySteps() map[string]step {
 	return map[string]step{
-		"config": reply("reg.local/app:latest\n", nil), "id": reply("sha256:old\n", nil),
+		"config": configures("reg.local/app:latest"), "id": reply("sha256:old\n", nil),
 		"pull": reply("pulled\n", nil), "inspect": version("1.2.3"), "up": reply("started\n", nil),
 	}
 }
@@ -309,7 +314,7 @@ func TestVersionMismatchRetagFails(t *testing.T) {
 func TestVersionMismatchPinnedRef(t *testing.T) {
 	d := &fakeDocker{steps: happySteps()}
 	d.steps["inspect"] = version("1.3.0")
-	d.steps["config"] = reply("reg.local/app@sha256:abc\n", nil)
+	d.steps["config"] = configures("reg.local/app@sha256:abc")
 	got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app", ExpectVersion: "1.4.0"})
 	if got.State != Failed || len(d.called("tag")) != 0 || len(d.called("up")) != 0 {
 		t.Fatalf("got %+v, calls %v", got, d.calls)
@@ -366,7 +371,7 @@ func TestLogKeepsStderrOnSuccess(t *testing.T) {
 func changedRef(t *testing.T, pulled string, prev step) (Deploy, *fakeDocker, string) {
 	t.Helper()
 	d := &fakeDocker{steps: happySteps()}
-	d.steps["config"] = reply("\napp:1.3\n", nil)
+	d.steps["config"] = configures("app:1.3")
 	d.steps["id"] = prev
 	d.steps["inspect"] = version(pulled)
 	d.steps["tag"] = reply("", nil)
@@ -391,7 +396,7 @@ func TestChangedRef(t *testing.T) {
 			t.Fatalf("%s calls = %v", k, c)
 		}
 	}
-	if cfg := d.called("config"); len(cfg) != 1 || !slices.Equal(cfg[0][len(cfg[0])-3:], []string{"config", "--images", "app"}) {
+	if cfg := d.called("config"); len(cfg) != 1 || !slices.Equal(cfg[0][len(cfg[0])-4:], []string{"config", "--format", "json", "app"}) {
 		t.Fatalf("config calls = %v", cfg)
 	}
 	if !strings.Contains(audit, "image=app:1.3 ") {
@@ -426,10 +431,54 @@ func TestRetagSkippedWhenRefWasAbsent(t *testing.T) {
 	}
 }
 
+// Compose's config holds the services app depends on too, and every environment value: app's image is the one
+// deployed, no value reaches the log the API returns.
+func TestConfigNamesOwnImage(t *testing.T) {
+	for name, tc := range map[string]struct{ app, images, want string }{
+		"image":      {`{"image":"app:1.3","environment":{"KEY":"hunter2"}}`, "", "app:1.3"},
+		"build only": {`{"build":{"context":"/srv"},"environment":{"KEY":"hunter2"}}`, "db:1\nstack-app\n", "stack-app"},
+		// COMPOSE_COMPATIBILITY=true in the stack's .env.
+		"build only, compatibility": {`{"build":{"context":"/srv"}}`, "stack-db\nstack_app\n", "stack_app"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["config"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if slices.Contains(args, "--images") {
+					return reply(tc.images, nil)(ctx, args)
+				}
+				return replyStd(`{"name":"stack","services":{"a-cache":{"image":"cache:1"},"app":`+tc.app+
+					`,"db":{"image":"db:1"}}}`, "WARN obsolete version", nil)(ctx, args)
+			}
+			got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app"})
+			if got.State != Done {
+				t.Fatalf("got %+v", got)
+			}
+			if c := d.called("inspect"); len(c) != 1 || c[0][len(c[0])-1] != tc.want {
+				t.Fatalf("inspect calls = %v, want %s", c, tc.want)
+			}
+			if strings.Contains(got.Log, "hunter2") || !strings.Contains(got.Log, "WARN obsolete version") ||
+				!strings.Contains(got.Log, tc.want+"\n") {
+				t.Fatalf("log = %q", got.Log)
+			}
+		})
+	}
+}
+
+func TestConfigFailsWithoutLeak(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["config"] = reply(`{"services":{"app":{"environment":{"KEY":"hunter2"`, &docker.ExitError{Code: 1, Stderr: "killed"})
+	got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app"})
+	if got.State != Failed || got.Error != "config: exit status 1: killed" || strings.Contains(got.Log, "hunter2") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestConfigFails(t *testing.T) {
 	for name, s := range map[string]step{
-		"exit":     reply("", &docker.ExitError{Code: 15, Stderr: "service \"app\" has neither an image nor a build context"}),
-		"no image": reply("\n  \n", nil),
+		"exit":       reply("", &docker.ExitError{Code: 15, Stderr: "service \"app\" has neither an image nor a build context"}),
+		"no output":  reply("\n  \n", nil),
+		"no service": reply(`{"name":"p","services":{"db":{"image":"db:1"}}}`, nil),
+		"no name":    reply(`{"services":{"app":{}}}`, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := &fakeDocker{steps: happySteps()}
@@ -926,7 +975,7 @@ func TestHelperArgs(t *testing.T) {
 		"run", "--rm", "--name", "ship-deploy-x-pull",
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
-		"--no-healthcheck",
+		"--no-healthcheck", "--log-driver", "none",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
 		"-v", "/run/docker.sock:/var/run/docker.sock",
 		"-v", "/srv/stacks/web:/srv/stacks/web:ro",

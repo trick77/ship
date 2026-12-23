@@ -27,7 +27,7 @@ one, running ones are always kept. The guarantee ends with an agent restart or o
 `host` is the docker daemon's name (`docker info`), the agent's hostname when docker cannot tell.
 
 States: `queued` → `pulling` → `starting` → `done`, or `failed` (with `error`). A run first asks compose which image
-ref the service names now (`compose config --images`; a changed `.env` can name a new tag), then pulls and starts
+ref the service names now (`compose config --format json`; a changed `.env` can name a new tag), then pulls and starts
 that ref. `expect_version` set: after the pull, the ref's version label must match (a leading `v` ignored), else
 the run fails and the ref is pointed back at the image it named before the pull (none when it was absent or is a
 digest), so no later `up` picks up the rejected pull. Stopping the agent fails a run that has not reached `up`; an
@@ -77,7 +77,7 @@ The agent runs as uid 65532 with only the docker socket. A stack's `.env` is oft
 read it, and compose must. So each compose call (`config`, `pull`, `up`) runs in a short-lived helper container
 from the agent's own image: `docker compose` as root with only `DAC_READ_SEARCH` (read any file, write none),
 `--read-only`, `--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted
-read-only at its host path.
+read-only at its host path, `--log-driver none` (`config` prints the stack's environment values).
 
 The helper's image is named `repo@digest` (the agent's own, read at start): no container keeps it between deploys,
 so a prune or a newer pull of the agent's tag may drop it. A deploy pulls it back first, under the pull timeout. An
