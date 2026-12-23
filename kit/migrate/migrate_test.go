@@ -199,6 +199,23 @@ func TestGooseFileRunsUpSectionOnly(t *testing.T) {
 	}
 }
 
+// goose reads NO TRANSACTION anywhere in the file, not only above Up.
+func TestUpSectionNoTransaction(t *testing.T) {
+	const marker = "-- +goose NO TRANSACTION\n"
+	for body, want := range map[string]bool{
+		marker + "-- +goose Up\nSELECT 1;\n":                          true,
+		"-- +goose Up\n" + marker + "SELECT 1;\n":                     true,
+		"-- +goose Up\nSELECT 1;\n-- +goose Down\n" + marker:          true,
+		"-- +goose Up\nSELECT 1;\n":                                   false,
+		"-- +goose Up\nSELECT '-- +goose NO TRANSACTION';\n":          false,
+		"-- not goose's\nSELECT 1; -- see -- +goose NO TRANSACTION\n": false,
+	} {
+		if _, got := upSection(body, NoTxMarker); got != want {
+			t.Errorf("%q: outside a transaction %v, want %v", body, got, want)
+		}
+	}
+}
+
 func TestAdoptGoose(t *testing.T) {
 	fsys := files(map[string]string{"00001_schema.sql": "", "00002_runs.sql": "", "00003_cone.sql": "", "00004_new.sql": ""})
 	db := newFake()
@@ -277,6 +294,12 @@ func TestSplitStatements(t *testing.T) {
 		{"SELECT $_t$ a; $_t$; SELECT 2", []string{"SELECT $_t$ a; $_t$", "SELECT 2"}},
 		{"DO $$ unterminated; ", []string{"DO $$ unterminated;"}},
 		{"-- only a comment", nil},
+		// goose's block is one statement, semicolons and all.
+		{"SELECT 1;\n-- +goose StatementBegin\nCREATE TRIGGER t BEGIN a; END;\n-- +goose StatementEnd\nSELECT 2;",
+			[]string{"SELECT 1", "CREATE TRIGGER t BEGIN a; END;", "SELECT 2"}},
+		{"-- +goose StatementBegin\nBEGIN a; b;", []string{"BEGIN a; b;"}},
+		{"-- +goose StatementBegin\n-- none\n-- +goose StatementEnd\n", nil},
+		{"SELECT 1; -- see -- +goose StatementBegin\nSELECT 2;", []string{"SELECT 1", "-- see -- +goose StatementBegin\nSELECT 2"}},
 	} {
 		if got := splitStatements(tt.in); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("splitStatements(%q) = %q, want %q", tt.in, got, tt.want)

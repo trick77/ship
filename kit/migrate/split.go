@@ -2,10 +2,17 @@ package migrate
 
 import "strings"
 
+// goose's annotations around a statement with semicolons of its own, each at the start of a line.
+const (
+	gooseBegin = "-- +goose StatementBegin"
+	gooseEnd   = "-- +goose StatementEnd"
+)
+
 // splitStatements splits body on top-level semicolons, never on one inside a single-quoted literal (an E'…' one with
 // its backslash escapes), a double-quoted identifier, a dollar-quoted block (tagged or not), a line comment or a block
 // comment (nested, as Postgres has them). Empty and comment-only statements are dropped, so a trailing semicolon or a
-// closing comment does not become a blank Exec.
+// closing comment does not become a blank Exec. A block between goose's StatementBegin and StatementEnd lines is one
+// statement whatever it holds: a trigger's body has semicolons of its own.
 func splitStatements(body string) []string {
 	var stmts []string
 	var cur strings.Builder
@@ -23,6 +30,16 @@ func splitStatements(body string) []string {
 	for i := 0; i < n; i++ {
 		c := body[i]
 		switch {
+		case c == '-' && (i == 0 || body[i-1] == '\n') && strings.HasPrefix(body[i:], gooseBegin):
+			end()
+			block, next := body[i+len(gooseBegin):], n
+			if k := strings.Index(block, "\n"+gooseEnd); k >= 0 {
+				block, next = block[:k], i+len(gooseBegin)+k+1+len(gooseEnd)
+			}
+			if len(splitStatements(block)) > 0 { // comments alone are none
+				stmts = append(stmts, strings.TrimSpace(block))
+			}
+			i = next - 1
 		case c == '-' && i+1 < n && body[i+1] == '-':
 			j := strings.IndexByte(body[i:], '\n')
 			if j < 0 {

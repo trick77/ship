@@ -401,16 +401,17 @@ func apply(ctx context.Context, conn *sql.Conn, m Migration, insert, marker stri
 
 // upSection is what to execute and whether outside a transaction. A goose-annotated file (a repo coming from goose)
 // runs its "-- +goose Up" section only, never the Down below it; "-- +goose NO TRANSACTION" is honoured like the
-// marker.
+// marker, on a line of its own anywhere in the file, as goose reads it.
 func upSection(body, marker string) (string, bool) {
 	noTx := strings.HasPrefix(strings.TrimSpace(body), marker)
 	if i := strings.Index(body, "-- +goose Up"); i >= 0 {
-		head := body[:i]
+		for l := range strings.Lines(body) {
+			noTx = noTx || strings.HasPrefix(strings.TrimSpace(l), "-- +goose NO TRANSACTION")
+		}
 		body = body[i+len("-- +goose Up"):]
 		if j := strings.Index(body, "-- +goose Down"); j >= 0 {
 			body = body[:j]
 		}
-		noTx = noTx || strings.Contains(head, "-- +goose NO TRANSACTION")
 	}
 	return body, noTx
 }
