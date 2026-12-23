@@ -533,6 +533,28 @@ func TestDigestRef_whenMetadataBroken_thenError(t *testing.T) {
 	}
 }
 
+// A single-branch clone of another branch: its fetch config never moves origin/master, the release's fetch must.
+func TestRun_whenSingleBranchClone_thenBaseFetched(t *testing.T) {
+	work := clone(t)
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	for _, args := range [][]string{
+		{"config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"},
+		{"update-ref", "refs/remotes/origin/master", "HEAD^"},
+	} {
+		if _, err := gitx.Git(work, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := config.Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) }); err != nil ||
+		!strings.Contains(out, "1.4.2 -> 1.4.3") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 func TestRun_whenBadBump_thenError(t *testing.T) {
 	work := clone(t)
 	t.Setenv("GITHUB_REPOSITORY", "o/r")
