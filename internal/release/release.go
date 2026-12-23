@@ -173,17 +173,16 @@ func Run(root string, c *config.Config, o Options) error {
 		t := c.TagPrefix + v.String()
 		// Two dispatches for one commit (dependabot.release, two bumps landing together): the second has nothing left
 		// to do. Never with images: their moving tags come after the GitHub release, which so proves nothing.
-		if o.Bump == Auto && len(c.Images) == 0 && published(root, t) {
-			return skipped("HEAD %s is already released as %s", shortSHA(head), t)
-		}
-		create := t
-		if dir != "" {
-			create += " --latest=false" // as the release below
+		if o.Bump == Auto && len(c.Images) == 0 {
+			// A failed lookup is a no: the error below stands.
+			if ok, err := published(root, t); err != nil {
+				fmt.Fprintln(os.Stderr, "ship:", err)
+			} else if ok {
+				return skipped("HEAD %s is already released as %s", shortSHA(head), t)
+			}
 		}
 		return fmt.Errorf("HEAD is already tagged %s on origin: nothing new to release. If that release is "+
-			"incomplete: with its images pushed, finish it (gh release create %s, then docker buildx imagetools "+
-			"create the moving tags); without them (a killed build), give the number back and rerun: "+
-			"gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/%s", t, create, t)
+			"incomplete: %s", t, recovery(t, dir))
 	}
 	prev := Latest(tags, c.TagPrefix)
 	prevCommit := tagCommit[c.TagPrefix+prev.String()]
@@ -202,6 +201,29 @@ func Run(root string, c *config.Config, o Options) error {
 			return err
 		} else if !shipped {
 			return skipped("only docs, tests or fixtures changed since %s", shortSHA(prevCommit))
+		}
+	}
+	// A run killed after its tag (a timeout, a cancel) gives no number back: counting on from that tag would drop its
+	// version, commits and Release-note lines unseen. By hand is the way past it, for a last tag from before ship too.
+	if prevCommit != "" {
+		t := c.TagPrefix + prev.String()
+		ok, err := published(root, t)
+		switch {
+		case err != nil && o.Bump == Auto:
+			return fmt.Errorf("release auto (nothing tagged): cannot tell whether %s was released: %w", t, err)
+		case err != nil:
+			fmt.Printf("ship: warning: cannot tell whether %s was released: %v\n", t, err)
+		case !ok && o.Bump == Auto:
+			// HEAD is past the tag: without images it may be a Go module's version the proxy already holds, which the
+			// same number at another commit would break for good. Only an image build is worth giving it back.
+			how := "publish it (gh release create " + createArgs(t, dir) + ")"
+			if len(c.Images) > 0 {
+				how = recovery(t, dir)
+			}
+			return fmt.Errorf("release auto (nothing tagged): the last tag %s has no published GitHub release, its "+
+				"run died or it is a draft: %s. Or count on from it with a bump by hand (patch, minor, major)", t, how)
+		case !ok:
+			fmt.Printf("ship: warning: the last tag %s has no published GitHub release, its commits are in no notes\n", t)
 		}
 	}
 	// The Release-note lines go into every release, a bump by hand included: the fallback for a failed auto run
@@ -407,16 +429,46 @@ func Run(root string, c *config.Config, o Options) error {
 	return nil
 }
 
-// published reports whether tag has its GitHub release, no draft. A failed lookup is a no: the caller's error stands.
-func published(root, tag string) bool {
+// recovery says how to finish the release of tag, or give its number back. dir is the nested module's, "" the repo's.
+func recovery(tag, dir string) string {
+	return fmt.Sprintf("with its images pushed, finish it (gh release create %s, then docker buildx imagetools "+
+		"create the moving tags); without them (a killed build), give the number back and rerun: "+
+		"gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/%s", createArgs(tag, dir), tag)
+}
+
+// createArgs is what gh release create needs for tag by hand: a nested module's release is never the repo's Latest.
+func createArgs(tag, dir string) string {
+	if dir != "" {
+		return tag + " --latest=false" // as Run's own release
+	}
+	return tag
+}
+
+// published reports whether tag has its GitHub release, no draft. An error is a failed lookup, neither yes nor no.
+func published(root, tag string) (bool, error) {
 	repo, err := repoSlug(root)
 	if err != nil {
-		return false
+		return false, err
 	}
+	var stderr strings.Builder
 	cmd := exec.Command("gh", "release", "view", tag, "--repo", repo, "--json", "isDraft", "--jq", ".isDraft") //nolint:gosec // gh with ship's own arguments
-	cmd.Dir, cmd.Stderr = root, os.Stderr
+	cmd.Dir, cmd.Stderr = root, &stderr
 	out, err := cmd.Output()
-	return err == nil && strings.TrimSpace(string(out)) == "false"
+	if err != nil {
+		// gh's words for a 404 on the tag; every failure exits 1.
+		if strings.TrimSpace(stderr.String()) == "release not found" {
+			return false, nil
+		}
+		return false, fmt.Errorf("gh release view %s: %w: %s", tag, err, strings.TrimSpace(stderr.String()))
+	}
+	switch s := strings.TrimSpace(string(out)); s {
+	case "false":
+		return true, nil
+	case "true":
+		return false, nil
+	default:
+		return false, fmt.Errorf("gh release view %s: isDraft %q", tag, s)
+	}
 }
 
 // remoteTags lists origin's tag names, those pointing at head and each tag's commit (an annotated tag via its

@@ -153,7 +153,9 @@ master. Release notes group by the first area.
 (highest wins; a minor or major also needs a `Release-note: …` line, which goes above the notes, a bump by hand
 too). The gate checks these lines on the branch: a typo fails the push, never a release after the merge. Nothing but
 `*.md`, `LICENSE`, `*_test.go` and `testdata/` changed: no release, exit 0. HEAD behind origin/<base>: skipped, the
-newer push's run releases both. No previous tag: refused, the first one is cut by hand. ship releases itself this
+newer push's run releases both. No previous tag: refused, the first one is cut by hand. The last tag without a published
+GitHub release (a run killed after its tag, a draft) or a failed lookup of it: refused, the error says how to finish it
+(or, with images, give the number back); a bump by hand only warns and counts on from it. ship releases itself this
 way from CI on every master push.
 
 Images: OCI labels (`org.opencontainers.image.version`, `.revision` = HEAD, `.source`, `.created` = HEAD's commit
