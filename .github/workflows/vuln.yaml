@@ -27,7 +27,7 @@ on:
         type: string
         default: "."
       ship:
-        description: How to run ship; empty = ship at master's sha on GitHub. ship's own repo uses "go run .".
+        description: How to run ship; empty = ship at stable's sha on GitHub. ship's own repo uses "go run .".
         type: string
         default: ""
 
@@ -63,15 +63,15 @@ jobs:
           # Same key as check.yaml's cache: a scan saving it first would leave check a cache without its builds. The
           # scan gains nothing from one.
           cache: false
-      # Default: master's sha on GitHub, as check.yaml runs it (the why there).
+      # Default: stable's sha on GitHub, as check.yaml runs it (the why there).
       - working-directory: ${{ inputs.go-dir }}
         env:
           SHIP: ${{ inputs.ship }}
         run: |
           if [ -z "$SHIP" ]; then
-            # Exactly refs/heads/master: ls-remote matches by suffix, so x/refs/heads/master would match too.
-            sha="$(git ls-remote https://github.com/trick77/ship refs/heads/master | awk '$2 == "refs/heads/master" { print $1 }')"
-            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's master on GitHub: '$sha'"; exit 1; }
+            # Exactly refs/heads/stable: ls-remote matches by suffix, so x/refs/heads/stable would match too.
+            sha="$(git ls-remote https://github.com/trick77/ship refs/heads/stable | awk '$2 == "refs/heads/stable" { print $1 }')"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's stable on GitHub: '$sha'"; exit 1; }
             SHIP="go run github.com/trick77/ship@$sha"
           fi
           $SHIP vuln

@@ -3,7 +3,7 @@
 # hooks: without this a session's push has no gate, and Flow refuses the merge.
 set -euo pipefail
 
-# Not `ship hooks`: that hook runs master's ship, ship gates itself with the branch's own.
+# Not `ship hooks`: that hook runs stable's ship, ship gates itself with the branch's own.
 marker="Written by ship's .flow/setup.sh"
 hook="$(git rev-parse --path-format=absolute --git-path hooks/pre-push)"
 common="$(git rev-parse --path-format=absolute --git-common-dir)"

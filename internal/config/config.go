@@ -239,7 +239,7 @@ func (g Go) CoverpkgArg() string {
 }
 
 // Self reports whether root is ship's own repo (its root go.mod is ship's module): gated by hand with the branch's
-// own ship, never by the pre-push hook consumers run master's ship in.
+// own ship, never by the pre-push hook consumers run stable's ship in.
 func Self(root string) bool {
 	b, err := os.ReadFile(filepath.Join(root, "go.mod")) //nolint:gosec // the repo's own go.mod
 	return err == nil && strings.HasPrefix(string(b), "module github.com/trick77/ship\n")

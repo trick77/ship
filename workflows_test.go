@@ -70,7 +70,7 @@ func TestCIRelease_whenMaster_thenEveryModuleReleased(t *testing.T) {
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
-	// The check job is the only gate before ship's own tags: every consumer runs master's ship at once.
+	// The check job is the only gate before ship's own tags.
 	if !slices.Contains(w.Jobs.Release.Needs, "check") {
 		t.Errorf("ci.yaml release needs %v, want check", w.Jobs.Release.Needs)
 	}
@@ -331,18 +331,81 @@ func TestSetupGo_whenRun_thenNewestPatchOfGoMod(t *testing.T) {
 	}
 }
 
-// resolve is how everything that runs master's ship finds its sha, before any ship runs: exactly refs/heads/master
+// Consumers run refs/heads/stable: only master's own gated runs move it, forward alone. A lost needs or a wider if puts
+// an unchecked commit in every repo at once; a force moves them back. The script runs as the runner does (bash -e)
+// against a stand-in gh.
+func TestCIStable_whenMasterPassed_thenMovedForwardOnly(t *testing.T) {
+	b, err := os.ReadFile(".github/workflows/ci.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Jobs map[string]struct {
+			Needs []string `yaml:"needs"`
+			If    string   `yaml:"if"`
+			Steps []struct {
+				Run string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatal(err)
+	}
+	j := w.Jobs["stable"]
+	if !slices.Equal(j.Needs, []string{"check"}) {
+		t.Errorf("needs %v, want [check]", j.Needs)
+	}
+	want := "(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'"
+	if j.If != want {
+		t.Errorf("if %q, want %q", j.If, want)
+	}
+	if len(j.Steps) != 1 {
+		t.Fatalf("steps %v, want one", j.Steps)
+	}
+	const compare = "api repos/o/r/compare/stable...abc --jq .status\n"
+	for _, tc := range []struct {
+		name, gh, calls string
+		ok              bool
+	}{
+		{"ahead", "echo ahead", compare + "api -X PATCH repos/o/r/git/refs/heads/stable -f sha=abc -F force=false --silent\n", true},
+		{"identical", "echo identical", compare, true},
+		{"behind", "echo behind", compare, true},
+		{"diverged", "echo diverged", compare, false},
+		{"lookup failed", "exit 1", compare, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			log := filepath.Join(bin, "log")
+			gh := "#!/bin/sh\necho \"$@\" >> '" + log + "'\ncase \"$2\" in */compare/*) " + tc.gh + " ;; esac\n"
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-e", "-c", j.Steps[0].Run)
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GITHUB_REPOSITORY=o/r", "GITHUB_SHA=abc")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.ok {
+				t.Errorf("err %v, want ok %v: %s", err, tc.ok, out)
+			}
+			if calls, _ := os.ReadFile(log); string(calls) != tc.calls {
+				t.Errorf("calls %q, want %q", calls, tc.calls)
+			}
+		})
+	}
+}
+
+// resolve is how everything that runs stable's ship finds its sha, before any ship runs: exactly refs/heads/stable
 // (ls-remote matches by suffix), a 40-hex sha or a stop with the error. Each copy is shell of its own (a workflow
 // step, the hook, a Makefile, README's function), none can call another; this keeps them one.
 const (
-	resolve = `git ls-remote https://github.com/trick77/ship refs/heads/master | awk '$2 == "refs/heads/master" { print $1 }'`
+	resolve = `git ls-remote https://github.com/trick77/ship refs/heads/stable | awk '$2 == "refs/heads/stable" { print $1 }'`
 	// The guard: bash in the workflows, POSIX sh elsewhere.
 	hexBash = `[[ "$sha" =~ ^[0-9a-f]{40}$ ]] ||`
 	hexSh   = `| grep -Eqx '[0-9a-f]{40}' ||`
-	fail    = `cannot resolve ship's master on GitHub: '$sha'`
+	fail    = `cannot resolve ship's stable on GitHub: '$sha'`
 )
 
-func TestMasterResolver_whenCopied_thenSame(t *testing.T) {
+func TestStableResolver_whenCopied_thenSame(t *testing.T) {
 	workflow := `sha="$(` + resolve + `)" ` + hexBash + ` { echo "::error::` + fail + `"; exit 1; } ` +
 		`SHIP="go run github.com/trick77/ship@$sha"`
 	for f, want := range map[string]string{

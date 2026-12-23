@@ -51,7 +51,7 @@ on:
         type: string
         default: ""
       ship:
-        description: How to run ship; empty = ship at master's sha on GitHub. ship's own repo uses "go run .".
+        description: How to run ship; empty = ship at stable's sha on GitHub. ship's own repo uses "go run .".
         type: string
         default: ""
       ref:
@@ -144,13 +144,14 @@ jobs:
           SHIP_PR_TITLE: ${{ github.event.pull_request.user.type != 'Bot' && github.event.pull_request.title || '' }}
           # A fork PR: only the title is checked, the squash merge drops the contributor's branch subjects.
           SHIP_PR_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-        # Default: master's sha on GitHub, as the pre-push hook runs it, so hook and CI gate alike. Not @master: the
-        # module proxy can still serve an older master. Not github.job_workflow_sha: empty for a caller (2026-10-11).
+        # Default: the sha of ship's stable branch (the newest master its own CI passed) on GitHub, as the pre-push hook
+        # runs it, so hook and CI gate alike. Not @stable: the module proxy can still serve an older one. Not
+        # github.job_workflow_sha: empty for a caller (2026-10-11), and master's, not stable's.
         run: |
           if [ -z "$SHIP" ]; then
-            # Exactly refs/heads/master: ls-remote matches by suffix, so x/refs/heads/master would match too.
-            sha="$(git ls-remote https://github.com/trick77/ship refs/heads/master | awk '$2 == "refs/heads/master" { print $1 }')"
-            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's master on GitHub: '$sha'"; exit 1; }
+            # Exactly refs/heads/stable: ls-remote matches by suffix, so x/refs/heads/stable would match too.
+            sha="$(git ls-remote https://github.com/trick77/ship refs/heads/stable | awk '$2 == "refs/heads/stable" { print $1 }')"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's stable on GitHub: '$sha'"; exit 1; }
             SHIP="go run github.com/trick77/ship@$sha"
           fi
           $SHIP check

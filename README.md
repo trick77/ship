@@ -12,19 +12,20 @@ skipped there, the hook had them, and an outside contributor's: nothing checks i
 
 ## Use in a repo
 
-Unpinned: every run is master's ship (no pin to bump; a broken master commit reaches every repo at once, so merging
-to master only what is releasable is the only guard). A proxy may lag on `@master`: resolve master's sha on GitHub,
-as the hook does, and run that.
+Unpinned: every run is the ship on branch `stable`, the newest master commit ship's own CI passed (no pin to bump; CI
+moves the branch forward minutes after a merge, a red master never reaches a repo). A proxy may lag on `@stable`:
+resolve stable's sha on GitHub, as the hook does, and run that. The reusable workflows' YAML is called `@master` and
+live at the merge.
 
 ```sh
 ship() {
   local sha
-  sha="$(git ls-remote https://github.com/trick77/ship refs/heads/master | awk '$2 == "refs/heads/master" { print $1 }')"
+  sha="$(git ls-remote https://github.com/trick77/ship refs/heads/stable | awk '$2 == "refs/heads/stable" { print $1 }')"
   printf '%s\n' "$sha" | grep -Eqx '[0-9a-f]{40}' ||
-    { echo "ship: cannot resolve ship's master on GitHub: '$sha' (git ls-remote, error above)" >&2; return 1; }
+    { echo "ship: cannot resolve ship's stable on GitHub: '$sha' (git ls-remote, error above)" >&2; return 1; }
   go run "github.com/trick77/ship@$sha" "$@"
 }
-ship hooks   # once per clone: the pre-push hook (runs master's ship on every push)
+ship hooks   # once per clone: the pre-push hook (runs stable's ship on every push)
 ship check   # the gate by hand
 ```
 
@@ -201,7 +202,7 @@ Pre-push: deletes and tags pass; anything else must be HEAD with a clean tree (c
 `ship check`. A tree with no `ship.yaml` in the index (a branch cut before ship) is refused: rebase it. A hook
 ship installed that is not this ship's script is rewritten with it (renamed over, so the running hook is
 unharmed; the old one kept as `pre-push.ship-old`), one line says so; a foreign or symlinked hook is never touched. Under
-`SHIP_CMD` (not master's ship) a stale hook only gets a warning.
+`SHIP_CMD` (not stable's ship) a stale hook only gets a warning.
 
 ## Workflows
 
