@@ -126,7 +126,9 @@ func Run(root string, c *config.Config, o Options) error {
 		return fmt.Errorf("images are built on GitHub-hosted runners only: run the repo's Release workflow (or -dry-run here)")
 	}
 	// The branch only: tags come from ls-remote, and fetching them would fail on a local tag that differs from origin.
-	if _, err := gitx.Git(root, "fetch", "-q", "--no-tags", "origin", c.Base); err != nil {
+	// The refspec explicit, as check's fetch: a single-branch clone's config would leave origin/<base> stale.
+	spec := "+refs/heads/" + c.Base + ":refs/remotes/origin/" + c.Base
+	if _, err := gitx.Git(root, "fetch", "-q", "--no-tags", "origin", spec); err != nil {
 		return err
 	}
 	head, err := gitx.Head(root)
