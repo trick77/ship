@@ -280,7 +280,7 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	}
 	prev := r.imageID(ref)
 	pullCtx, pullCancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
-	_, err = r.helper(pullCtx, t, out, helperName(d, "pull"), "pull", t.Service)
+	err = r.helper(pullCtx, t, out, helperName(d, "pull"), "pull", t.Service)
 	pullCancel()
 	if err != nil {
 		return ref, Snapshot{}, fmt.Errorf("pull: %w", err)
@@ -306,7 +306,7 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.o.WaitTimeout+time.Minute)
 	defer upCancel()
 	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
-	if _, err := r.helper(upCtx, t, out, helperName(d, "up"),
+	if err := r.helper(upCtx, t, out, helperName(d, "up"),
 		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
 		return ref, Snapshot{}, fmt.Errorf("up: %w", err)
 	}
@@ -339,12 +339,45 @@ func (r *Runner) helperPresent(out *tail) error {
 func (r *Runner) resolve(d *Deploy, t inventory.Target, out *tail) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, configTimeout)
 	defer cancel()
-	stdout, err := r.helper(ctx, t, out, helperName(d, "config"), "config", "--images", t.Service)
+	// Not --images: it lists the images of the services t depends on too, in no fixed order. The JSON holds every
+	// environment value of the stack: only the ref goes to out, which the API returns.
+	stdout, err := r.compose(ctx, t, out, helperName(d, "config"), "config", "--format", "json", t.Service)
+	if err != nil {
+		return "", err
+	}
+	var c struct {
+		Name     string `json:"name"`
+		Services map[string]struct {
+			Image string `json:"image"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(stdout, &c); err != nil {
+		return "", fmt.Errorf("compose's config: %w", err)
+	}
+	s, ok := c.Services[t.Service]
+	if !ok {
+		return "", errors.New("compose named no image")
+	}
+	ref := s.Image
+	if ref == "" {
+		if ref, err = r.builtImage(ctx, d, t, out, c.Name); err != nil {
+			return "", err
+		}
+	}
+	out.write(ref + "\n")
+	return ref, nil
+}
+
+// builtImage is compose's own name for the image of a service with a build alone, which the JSON leaves out:
+// <project>-<service>, joined by _ under COMPOSE_COMPATIBILITY, which the stack's .env may set. --images knows which,
+// among the images of the services t depends on.
+func (r *Runner) builtImage(ctx context.Context, d *Deploy, t inventory.Target, out *tail, project string) (string, error) {
+	stdout, err := r.compose(ctx, t, out, helperName(d, "images"), "config", "--images", t.Service)
 	if err != nil {
 		return "", err
 	}
 	for line := range strings.Lines(string(stdout)) {
-		if ref := strings.TrimSpace(line); ref != "" {
+		if ref := strings.TrimSpace(line); ref == project+"-"+t.Service || ref == project+"_"+t.Service {
 			return ref, nil
 		}
 	}
@@ -391,9 +424,16 @@ func (r *Runner) retag(ref, prev string) error {
 	return short(r.ctx, err)
 }
 
-// helper runs `compose <compose...>` in a helper container under ctx and appends its output, success or not, to
-// out. When ctx ended, the helper is removed.
-func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) ([]byte, error) {
+// helper is compose with its stdout appended to out too, success or not.
+func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) error {
+	stdout, err := r.compose(ctx, t, out, name, compose...)
+	out.write(string(stdout))
+	return err
+}
+
+// compose runs `compose <compose...>` in a helper container under ctx, appends its stderr to out, success or not,
+// and returns its stdout. When ctx ended, the helper is removed.
+func (r *Runner) compose(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) ([]byte, error) {
 	o, err := r.o.Docker.Run(ctx, docker.Env(), helperArgs(r.o, t, name, compose...)...)
 	if ctx.Err() != nil {
 		// Killing the docker client leaves the helper running: --rm only fires when the container exits.
@@ -402,7 +442,6 @@ func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name
 		rmCancel()
 	}
 	out.write(string(o.Stderr))
-	out.write(string(o.Stdout))
 	return o.Stdout, short(ctx, err)
 }
 
@@ -438,6 +477,9 @@ func helperArgs(o Options, t inventory.Target, name string, compose ...string) [
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
 		// The agent's image probes its own server; a helper runs none and would turn unhealthy mid-deploy.
 		"--no-healthcheck",
+		// config prints the stack's environment values: the attached client reads them, the daemon's log (journald, a
+		// central store) must not.
+		"--log-driver", "none",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
 		"-v", o.Socket + ":/var/run/docker.sock",
 		"-v", t.WorkingDir + ":" + t.WorkingDir + ":ro",
