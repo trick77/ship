@@ -36,6 +36,9 @@ passed there, and every repo's next push runs it. Change carefully, release deli
   cosign-installer v4.1.2 had no retry (v4.1.3 has), every image release failed. New pin → `tracked` in
   internal/pins/update. Auto-landed bumps (Pins, Dependabot) reach every consumer the same day, unchecked against
   their code (lint findings, trivy CVEs): wanted, a stale pin broke them all at once.
+  Third-party actions by sha + version comment (they run beside packages/id-token: write; a tag can be moved),
+  Dependabot moves both. binfmt/buildkit images (`with:`) stay on tags: nothing would move a pin. The
+  sha of snok/container-retention-policy pins its action.yaml only: that runs its image by tag.
   npm versions never: Dependabot moves them per repo, an equality pin turns every bump PR red. conform wants the
   UI tools present at an exact version (save-exact), typescript < `pins.TypescriptCap` (typescript-eslint; dependabot's
   ignore renders from it). kit's version is never conform's: Dependabot moves it. Go and Node are floors

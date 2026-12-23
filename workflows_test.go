@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -391,6 +392,37 @@ func TestCIStable_whenMasterPassed_thenMovedForwardOnly(t *testing.T) {
 				t.Errorf("calls %q, want %q", calls, tc.calls)
 			}
 		})
+	}
+}
+
+// A tag can be moved to other code, and these run in every consumer's release beside packages: write and the OIDC
+// token. The version comment is what Dependabot reads and moves with the sha.
+func TestWorkflows_whenThirdPartyAction_thenPinnedBySha(t *testing.T) {
+	files, err := filepath.Glob(".github/workflows/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses := regexp.MustCompile(`^\s*(?:- )?uses:\s*(.+)$`)
+	pinned := regexp.MustCompile(`^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
+	third := 0
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for l := range strings.Lines(string(b)) {
+			m := uses.FindStringSubmatch(strings.TrimRight(l, "\n"))
+			if m == nil || strings.HasPrefix(m[1], "actions/") || strings.HasPrefix(m[1], "./") {
+				continue
+			}
+			third++
+			if !pinned.MatchString(m[1]) {
+				t.Errorf("%s: uses: %s, want <action>@<40-hex sha> # vX.Y.Z", f, m[1])
+			}
+		}
+	}
+	if third == 0 {
+		t.Error("no third-party action found: the test reads nothing")
 	}
 }
 

@@ -105,29 +105,29 @@ jobs:
       # The builder asks the mirror first for everything a build pulls from docker.io too (the syntax frontend, base
       # images) and falls back to Docker Hub for what the mirror does not hold.
       - if: steps.shape.outputs.images == 'true'
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           image: mirror.gcr.io/tonistiigi/binfmt:latest
       - if: steps.shape.outputs.images == 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - if: steps.shape.outputs.images == 'true'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # Exposes the Actions cache to buildx for --cache gha.
       - if: steps.shape.outputs.images == 'true'
-        uses: crazy-max/ghaction-github-runtime@v4
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
       # Signs each pushed image's digest. No cosign-release input: the installer's default (checksum-pinned per installer
       # release) is the cosign, so Dependabot moving the installer moves cosign too (why: AGENTS.md).
       - if: steps.shape.outputs.images == 'true'
-        uses: sigstore/cosign-installer@v4.1.4
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - working-directory: ${{ inputs.go-dir }}
         env:
           GH_TOKEN: ${{ github.token }}
