@@ -232,6 +232,12 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		"go:\n  modules: [.]\n",                                                // go.dir itself
 		"go:\n  dir: backend\n  modules: [backend/]\n",                         // go.dir itself
 		"go:\n  modules: [kit, ./kit]\n",                                       // twice
+		"patch: .nan\n",                                                        // passes every comparison: no gate
+		"go:\n  floor: .nan\n",                                                 // no gate
+		"ui:\n  floor: .nan\n",                                                 // no gate
+		"go:\n  testflags: [-timeout]\n",                                       // no value
+		"go:\n  testflags: [--timeout=]\n",                                     // empty value
+		"go:\n  testflags: [-p, -short]\n",                                     // -p would take -short as its value
 		"go:\n  testflags: [-race=false]\n",                                    // ship sets it
 		"go:\n  testflags: [--coverprofile=x]\n",                               // ship sets it
 		"go:\n  testflags: [-c]\n",                                             // a binary, no tests run

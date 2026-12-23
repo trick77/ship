@@ -390,18 +390,23 @@ func cleanDir(key, dir string) (string, error) {
 
 // testFlags are the go test flags go.testflags may name: none changes which tests run, what the run
 // writes or what ship's own flags mean. Anything else is refused, the test. aliases included.
+// The value: whether the flag needs one, attached with = (go test would take the next flag for it); a boolean flag
+// stands alone.
 var testFlags = map[string]bool{
 	"gcflags": true, "ldflags": true, "asmflags": true,
-	"timeout": true, "parallel": true, "p": true, "short": true, "failfast": true, "shuffle": true,
+	"timeout": true, "parallel": true, "p": true, "short": false, "failfast": false, "shuffle": true,
 }
+
+// percent: p is 0-100. Asked this way round, NaN (.nan) is none: it fails every comparison, a floor's too.
+func percent(p float64) bool { return p >= 0 && p <= 100 }
 
 func (c *Config) validate() error {
 	for _, p := range []float64{c.Patch, c.Go.Floor} {
-		if p < 0 || p > 100 {
+		if !percent(p) {
 			return fmt.Errorf("%s: percentage %v out of 0-100", File, p)
 		}
 	}
-	if c.UI != nil && (c.UI.Floor < 0 || c.UI.Floor > 100) {
+	if c.UI != nil && !percent(c.UI.Floor) {
 		return fmt.Errorf("%s: ui.floor %v out of 0-100", File, c.UI.Floor)
 	}
 	if c.UI != nil && c.UI.Embed != "" && !inRepo(c.UI.Embed) {
@@ -462,8 +467,9 @@ func (c *Config) validate() error {
 		}
 	}
 	for _, f := range c.Go.TestFlags {
-		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "=")
-		if !strings.HasPrefix(f, "-") || !testFlags[name] {
+		name, value, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-"), "=")
+		needsValue, ok := testFlags[name]
+		if !strings.HasPrefix(f, "-") || !ok || needsValue && value == "" {
 			return fmt.Errorf("%s: go.testflags: %q, want one of -%s, value attached with = "+
 				"(-timeout=20m, not -timeout, 20m)", File, f,
 				strings.Join(slices.Sorted(maps.Keys(testFlags)), ", -"))
