@@ -43,7 +43,9 @@ func (r runner) shellFiles() ([]string, error) {
 	}
 	var files []string
 	for f := range all {
-		if strings.HasSuffix(f, ".sh") || shebang(filepath.Join(r.root, f)) {
+		p := filepath.Join(r.root, f)
+		// git lists a tracked file deleted from disk too: shellcheck cannot open it.
+		if _, err := os.Stat(p); err == nil && (strings.HasSuffix(f, ".sh") || shebang(p)) {
 			files = append(files, f)
 		}
 	}

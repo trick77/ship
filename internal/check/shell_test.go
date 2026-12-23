@@ -4,8 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/trick77/ship/internal/gitx"
 )
 
 func TestShebangRe(t *testing.T) {
@@ -56,6 +59,20 @@ func TestShellcheck(t *testing.T) {
 	}
 	if args := readLog(t, log); args != "-x bin/run hooks/x scripts/a.sh\n" {
 		t.Fatalf("args: %q", args)
+	}
+	// Tracked, gone from disk: git lists it still, shellcheck could not open it. ship.yaml's list stands as written.
+	if err := os.WriteFile(filepath.Join(dir, "gone.sh"), []byte("echo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Git(dir, "add", "gone.sh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "gone.sh")); err != nil {
+		t.Fatal(err)
+	}
+	c.Shell = []string{"listed.sh"}
+	if files, err := r.shellFiles(); err != nil || !slices.Equal(files, []string{"bin/run", "listed.sh", "scripts/a.sh"}) {
+		t.Fatalf("files %q, %v", files, err)
 	}
 	fakeBin(t, "shellcheck", "exit 1")
 	if err := r.shellcheck(); err == nil {

@@ -883,6 +883,7 @@ func modulePath(gomod string) (string, error) {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		if p, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "module "); ok {
+			p, _, _ = strings.Cut(p, "//") // module x // Deprecated: …
 			return strings.Trim(strings.TrimSpace(p), `"`), nil
 		}
 	}

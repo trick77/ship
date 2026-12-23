@@ -253,11 +253,13 @@ func TestGofmt_whenBrokenFixtureInTestdata_thenIgnored(t *testing.T) {
 func TestModulePath(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "go.mod")
-	if err := os.WriteFile(p, []byte("// c\nmodule \"example.com/q\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if m, err := modulePath(p); err != nil || m != "example.com/q" {
-		t.Fatalf("%s %v", m, err)
+	for _, line := range []string{`module "example.com/q"`, "module example.com/q // Deprecated: use r", "module example.com/q//x"} {
+		if err := os.WriteFile(p, []byte("// c\n"+line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m, err := modulePath(p); err != nil || m != "example.com/q" {
+			t.Fatalf("%s: %q %v", line, m, err)
+		}
 	}
 	if err := os.WriteFile(p, []byte("go 1.24\n"), 0o644); err != nil {
 		t.Fatal(err)
