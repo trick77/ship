@@ -194,7 +194,7 @@ func TestFiles_whenApp_thenEveryOwnedFile(t *testing.T) {
 	if gi := string(byPath(t, files, GitIgnore).Want); !strings.Contains(gi, "coverage/ui/\nui/node_modules/\nui/*.tsbuildinfo\nui/dist/\n") {
 		t.Errorf(".gitignore:\n%s", gi)
 	}
-	if i, j := strings.Index(dep, "    groups:\n      # First"), strings.Index(dep, "\n\n  # Base images"); i < 0 || j < i ||
+	if i, j := strings.Index(dep, "    groups:\n      # No group per tool"), strings.Index(dep, "\n\n  # Base images"); i < 0 || j < i ||
 		dep[i:j+1] != npmGroups {
 		t.Errorf("dependabot npm groups:\n%s", dep)
 	}
@@ -615,15 +615,16 @@ func TestFiles_whenOwnTargetsOutsideBlock_thenManual(t *testing.T) {
 	}
 }
 
-// kit and toolkit are v0.x: each its own group, before the catch-alls, in go.dir's entry and every nested module's.
+// kit and toolkit are v0.x: one group, before the catch-alls, in go.dir's entry and every nested module's.
 const gomodGroups = `    groups:
-      # kit is v0.x: a minor may break. Its own PR, never inside the
-      # catch-all (first matching group wins).
-      kit:
-        patterns: ["github.com/trick77/ship/kit", "github.com/trick77/ship/kit/*"]
-      # toolkit is v0.x too: its own PR, same reason.
-      toolkit:
-        patterns: ["github.com/trick77/toolkit", "github.com/trick77/toolkit/*"]
+      # kit and toolkit are ours and v0.x: a minor may break. One PR for both,
+      # never inside the catch-all (first matching group wins).
+      own:
+        patterns:
+          - "github.com/trick77/ship/kit"
+          - "github.com/trick77/ship/kit/*"
+          - "github.com/trick77/toolkit"
+          - "github.com/trick77/toolkit/*"
       gomod-non-major:
         patterns:
           - "*"
@@ -638,7 +639,7 @@ const gomodGroups = `    groups:
 
 `
 
-func TestFiles_whenGomod_thenKitAndToolkitGroupsFirst(t *testing.T) {
+func TestFiles_whenGomod_thenOwnGroupFirst(t *testing.T) {
 	files, err := Files(t.TempDir(), parse(t, "go:\n  modules: [kit]\n"), Facts{Repo: "example", Visibility: "public"})
 	if err != nil {
 		t.Fatal(err)
@@ -890,25 +891,13 @@ func TestDiff_whenOnlyFinalNewlineDiffers_thenMarked(t *testing.T) {
 
 // The canon the UI repos were harmonized to, copied here: a template edit changes these too.
 const npmGroups = `    groups:
-      # First matching group wins, so the specific groups come first and the
-      # catch-alls stay last. vite, its react plugin, vitest and its coverage
-      # provider are one dependency family: vitest pins a vite major range and
-      # @vitest/coverage-v8 pins vitest's exact version, so bumping any one
-      # alone fails npm ci on ERESOLVE (or nests a second vite). They always
-      # travel together. @tailwindcss/vite peer-depends on vite's major too,
-      # and pins tailwindcss exactly: split, the plugin nests its own core.
-      vite-and-vitest:
-        patterns: ["vite", "@vitejs/*", "vitest", "@vitest/*", "@tailwindcss/vite", "tailwindcss"]
-      # Pinned exact; a release may format differently and fail the gate's
-      # format:check, so it never blocks the other bumps: its own PR,
-      # reformatted there.
-      prettier:
-        patterns: ["prettier"]
-      # A new rule or recommended-set change can fail the gate's lint: its own
-      # PR, findings fixed there. typescript-eslint, @eslint/js and the
-      # eslint-config-*/eslint-plugin-* packages track eslint's major.
-      eslint:
-        patterns: ["eslint", "eslint-*", "typescript-eslint", "@eslint/*"]
+      # No group per tool: every npm PR rewrites package-lock.json, so the
+      # first to land leaves the others waiting for a rebase. Packages that
+      # pin each other (vite, vitest, @vitest/coverage-v8, @tailwindcss/vite
+      # and tailwindcss) fail npm ci when bumped alone: no group for one.
+      # A major needing a plugin's minor is red until npm-non-major landed;
+      # one nothing supports yet blocks the other majors: ship.yaml
+      # dependabot.ignore until then.
       npm-non-major:
         patterns:
           - "*"
