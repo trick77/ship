@@ -236,8 +236,9 @@ out of the context (the image builds its own) and the `.gitignore` block ignores
 the block ignoring the embed dir itself (`backend/web/dist/`) would keep `.gitkeep` out whatever the block says:
 `ship init` refuses it, drop the line.
 The CI caller's `node-version` is the Containerfile's `node:N` builder major (26 without one): Dependabot moves the
-builder, `ship init` moves CI after it. Dependabot updates kit and toolkit each in its own group (v0.x: a minor may break),
-both skip the 7-day cooldown (schedule stays weekly). The weekday and hour (07:00-18:00 Europe/Zurich) are per repo,
+builder, `ship init` moves CI after it. Dependabot updates kit and toolkit in one group of their own (v0.x: a minor may break),
+both skip the 7-day cooldown (schedule stays weekly). npm has one group for patch and minor, one for majors: PRs
+sharing a `package-lock.json` hold each other up. The weekday and hour (07:00-18:00 Europe/Zurich) are per repo,
 hashed from the repo name, so a problem shared by all repos does not hit them all at once; a renamed repo gets another
 slot (`ship init`). `dependabot.day` overrides (the hour is then 07:00), and without a GitHub origin it is required.
 The CI caller's `dependabot` job squash-merges a routine Dependabot PR once the gate passed and GitHub can merge it,
