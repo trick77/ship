@@ -165,6 +165,40 @@ func TestRun_whenHeadTagged_thenAutoSkipsOnlyPublished(t *testing.T) {
 	}
 }
 
+// A run killed after its tag leaves one without a release: auto must not count on from it, a bump by hand may. A
+// failed lookup is no answer: auto stops on it as well.
+func TestRun_whenLastTagUnpublished_thenAutoStops(t *testing.T) {
+	for _, tc := range []struct{ name, gh, auto, hand string }{
+		{"published", "echo false", "", ""},
+		{"no release", "echo 'release not found' >&2; exit 1", "tag v1.0.0 has no published GitHub release",
+			"warning: the last tag v1.0.0 has no published GitHub release"},
+		{"draft", "echo true", "tag v1.0.0 has no published GitHub release",
+			"warning: the last tag v1.0.0 has no published GitHub release"},
+		{"lookup failed", "echo 'HTTP 502' >&2; exit 1", "cannot tell whether v1.0.0 was released: gh release view v1.0.0: exit status 1: HTTP 502",
+			"warning: cannot tell whether v1.0.0 was released"},
+		{"no answer", "true", "cannot tell whether v1.0.0 was released", "warning: cannot tell whether v1.0.0 was released"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := autoClone(t, "lib.go", "lib: add")
+			fakeGH(t, tc.gh)
+			out, err := runAuto(t, work)
+			if tc.auto == "" {
+				if err != nil || !strings.Contains(out, "1.0.0 -> 1.0.1") {
+					t.Errorf("auto: %v\n%s", err, out)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.auto) || strings.Contains(out, "gh api") {
+				t.Errorf("auto: %v, want %q and nothing tagged\n%s", err, tc.auto, out)
+			}
+			c, _ := config.Parse([]byte("tag_prefix: v\n"))
+			out, err = capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
+			if err != nil || !strings.Contains(out, "released v1.0.1") || !strings.Contains(out, tc.hand) ||
+				(tc.hand == "") != !strings.Contains(out, "warning:") {
+				t.Errorf("by hand: %v, want %q\n%s", err, tc.hand, out)
+			}
+		})
+	}
+}
+
 func TestRunAuto_whenShippedFileMovedIntoTestdata_thenReleased(t *testing.T) {
 	work, git := shipTagged(t, "lib: add")
 	if err := os.Mkdir(filepath.Join(work, "testdata"), 0o755); err != nil {

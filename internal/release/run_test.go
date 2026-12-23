@@ -15,9 +15,10 @@ import (
 )
 
 // origin is a bare repo with master and tag 1.4.2 on master's parent; the clone's HEAD is origin/master, a main
-// package that builds.
+// package that builds. gh is a stand-in to which every tag is released: a dry run asks it too, no test asks GitHub.
 func clone(t *testing.T) string {
 	t.Helper()
+	fakeGH(t, "echo false")
 	origin, work := t.TempDir(), t.TempDir()
 	git := func(dir string, args ...string) {
 		t.Helper()
@@ -38,6 +39,16 @@ func clone(t *testing.T) string {
 	git(work, "push", "-q", "--no-verify", "origin", "master", "1.4.2")
 	git(work, "fetch", "-q", "origin")
 	return work
+}
+
+// fakeGH puts a gh first on PATH that runs the shell line sh.
+func fakeGH(t *testing.T, sh string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // writeMain writes and stages go.mod and main.go. Module mode forced: GOPATH mode builds anything.
@@ -288,6 +299,9 @@ func fakeTools(t *testing.T, failOn string) (log string) {
 			"  if [ \"$prev\" = --metadata-file ]; then echo '{\"containerimage.digest\":\"sha256:feed\"}' > \"$a\"; fi\n" +
 			"  case \"$a\" in *:/ship/trivyignore.yaml:ro) f=${a%:/ship/trivyignore.yaml:ro}; cp \"$f\" " + bin + "/\"$(basename \"$f\")\" ;; esac\n" +
 			"  prev=$a\ndone\n"
+		if name == "gh" {
+			script += "case \"$*\" in 'release view '*) echo false ;; esac\n" // the last tag is released
+		}
 		if failOn != "" {
 			script += fmt.Sprintf("case \"%s $*\" in %q*) exit 1 ;; esac\n", name, failOn)
 		}

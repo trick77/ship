@@ -129,6 +129,28 @@ func TestRunDir_whenAutoNoteMissing_thenHintNamesDir(t *testing.T) {
 	}
 }
 
+// The module's own last tag is asked about, and its recovery keeps the repo's Latest badge.
+func TestRunDir_whenLastTagUnpublished_thenAutoStops(t *testing.T) {
+	work, commit := kitClone(t)
+	tagPush(t, work, "kit/v0.1.0")
+	commit("kit: fix", "kit/kit.go")
+	fakeGH(t, `case "$3" in kit/*) echo 'release not found' >&2; exit 1 ;; esac; echo false`)
+	if out, err := runDir(t, work, "kit", Auto); err == nil || strings.Contains(out, "gh api") ||
+		!strings.Contains(err.Error(), "the last tag kit/v0.1.0 has no published") ||
+		!strings.Contains(err.Error(), "gh release create kit/v0.1.0 --latest=false)") ||
+		strings.Contains(err.Error(), "DELETE") { // a Go module's version, once fetched, is never cut again
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// With an image the number can be given back.
+	if _, err := runDir(t, work, "kit", Auto, kitImageYAML); err == nil ||
+		!strings.Contains(err.Error(), "gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/kit/v0.1.0") {
+		t.Fatalf("with an image: %v", err)
+	}
+	if out, err := runDir(t, work, "", Auto); err != nil || !strings.Contains(out, "1.0.0 -> 1.0.1") {
+		t.Fatalf("root: %v\n%s", err, out)
+	}
+}
+
 // The excludes are go.modules, wherever go.dir is: a module beside backend/ is cut from the root's release too.
 func TestScope_whenModules_thenExcluded(t *testing.T) {
 	c, err := config.Parse([]byte("go:\n  dir: backend\n  modules: [lib, backend/kit, backend/kit/auth]\n"))
