@@ -176,7 +176,7 @@ func Up(ctx context.Context, db *sql.DB, fsys fs.FS, o Options) ([]string, error
 				return fmt.Errorf("apply %s: %w", m.Name, err)
 			}
 			applied = append(applied, m.Name)
-			o.Log.InfoContext(ctx, "Migration applied", "file", m.Name, "took", time.Since(start))
+			o.Log.InfoContext(ctx, "migration applied", "file", m.Name, "took", time.Since(start))
 		}
 		return nil
 	})
@@ -281,7 +281,7 @@ func AdoptGoose(ctx context.Context, db *sql.DB, fsys fs.FS, o Options) (int, er
 		}
 		adopted = len(names)
 		if adopted > 0 {
-			o.Log.InfoContext(ctx, "Adopted goose migrations", "count", adopted)
+			o.Log.InfoContext(ctx, "goose migrations adopted", "count", adopted)
 		}
 		return nil
 	})

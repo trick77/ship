@@ -59,7 +59,25 @@ func (serverLog) Write(p []byte) (int, error) {
 // outlasts shutdownTimeout returns context.DeadlineExceeded after Close cuts the remaining connections; handlers it
 // cut may still be running when Serve returns, so a caller's cleanup must tolerate that.
 func Serve(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration) error {
-	return serve(ctx, srv, srv.ListenAndServe, shutdownTimeout)
+	return ServeReady(ctx, srv, shutdownTimeout, nil)
+}
+
+// ServeReady is Serve that calls ready once the port is bound, with the bound address, before the first request is
+// accepted: the place for the "started" line, which a taken port must not log. ready must not block; nil is none.
+func ServeReady(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration, ready func(net.Addr)) error {
+	addr := srv.Addr
+	if addr == "" {
+		addr = ":http"
+	}
+	// Without ctx's cancel: a context that already ended is a clean shutdown, not a bind error.
+	l, err := (&net.ListenConfig{}).Listen(context.WithoutCancel(ctx), "tcp", addr)
+	if err != nil {
+		return err
+	}
+	if ready != nil {
+		ready(l.Addr())
+	}
+	return serve(ctx, srv, func() error { return srv.Serve(l) }, shutdownTimeout)
 }
 
 // serve is Serve with the start left to the caller: a test passes srv.Serve on a listener it bound first, never a
