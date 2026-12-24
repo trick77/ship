@@ -176,7 +176,7 @@ func Up(ctx context.Context, db *sql.DB, fsys fs.FS, o Options) ([]string, error
 				return fmt.Errorf("apply %s: %w", m.Name, err)
 			}
 			applied = append(applied, m.Name)
-			o.Log.InfoContext(ctx, "Migration applied", "file", m.Name, "took", time.Since(start).String())
+			o.Log.InfoContext(ctx, "Migration applied", "file", m.Name, "took", time.Since(start))
 		}
 		return nil
 	})

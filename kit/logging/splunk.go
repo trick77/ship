@@ -61,14 +61,18 @@ func (h *SplunkHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		return h
 	}
 	c := *h
-	c.attrs = append([]slog.Attr(nil), h.attrs...)
-	if h.group == "" {
-		c.attrs = append(c.attrs, attrs...)
-	} else {
-		// One group under the dotted group name: Handle flattens it like any group value.
-		c.attrs = append(c.attrs, slog.Attr{Key: h.group, Value: slog.GroupValue(attrs...)})
-	}
+	c.attrs = appendGrouped(h.attrs, h.group, attrs)
 	return &c
+}
+
+// appendGrouped returns have plus attrs, as one group under the dotted group name when one is open: eachField
+// flattens it like any group value.
+func appendGrouped(have []slog.Attr, group string, attrs []slog.Attr) []slog.Attr {
+	out := append([]slog.Attr(nil), have...)
+	if group == "" {
+		return append(out, attrs...)
+	}
+	return append(out, slog.Attr{Key: group, Value: slog.GroupValue(attrs...)})
 }
 
 // WithGroup returns a handler that prefixes later keys with name.
@@ -119,8 +123,30 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 	writeField(&buf, "env", h.env, false)
 
 	seen := map[string]bool{}
-	var write func(prefix string, a slog.Attr)
-	write = func(prefix string, a slog.Attr) {
+	eachField(ctx, h.attrs, h.group, r, func(key string, v slog.Value) {
+		if splunkReserved[key] || ownKeys[key] {
+			key = "splunk_" + key
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		writeField(&buf, key, attrValue(v), false)
+	})
+	buf.WriteString("}\n")
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, err := h.w.Write(buf.Bytes())
+	return err
+}
+
+// eachField calls f for every attr of a line, flattened to dotted keys and resolved: the context's bound attrs first,
+// latest binding winning, then the handler's, then the record's under group. The first of a key counts, so a record
+// attr never overrides a bound one: the boundary owns its fields.
+func eachField(ctx context.Context, attrs []slog.Attr, group string, r slog.Record, f func(key string, v slog.Value)) {
+	var walk func(prefix string, a slog.Attr)
+	walk = func(prefix string, a slog.Attr) {
 		a.Value = a.Value.Resolve()
 		if a.Equal(slog.Attr{}) {
 			return
@@ -132,38 +158,22 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 				p = qualifyKey(prefix, a.Key)
 			}
 			for _, m := range a.Value.Group() {
-				write(p, m)
+				walk(p, m)
 			}
 			return
 		}
-		key := qualifyKey(prefix, a.Key)
-		if splunkReserved[key] || ownKeys[key] {
-			key = "splunk_" + key
-		}
-		if seen[key] {
-			return
-		}
-		seen[key] = true
-		writeField(&buf, key, attrValue(a.Value), false)
+		f(qualifyKey(prefix, a.Key), a.Value)
 	}
-	// Bound fields first, latest binding winning; then WithAttrs, then the record's. A record attr never overrides
-	// a bound one: the boundary owns its fields.
 	for _, a := range latest(Bound(ctx)) {
-		write("", a)
+		walk("", a)
 	}
-	for _, a := range h.attrs {
-		write("", a)
+	for _, a := range attrs {
+		walk("", a)
 	}
 	r.Attrs(func(a slog.Attr) bool {
-		write(h.group, a)
+		walk(group, a)
 		return true
 	})
-	buf.WriteString("}\n")
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, err := h.w.Write(buf.Bytes())
-	return err
 }
 
 func writeField(buf *bytes.Buffer, key string, v any, first bool) {
