@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -817,6 +818,19 @@ func TestServeReady_whenBound_thenReportsTheAddressItAnswersOn(t *testing.T) {
 	cancel()
 	if err := waittest.Recv(t, "ServeReady returned", done); err != nil {
 		t.Errorf("ServeReady = %v, want nil on clean shutdown", err)
+	}
+}
+
+// Without the handler in place by then, the signal ends the test binary.
+func TestServeReady_whenSignalledInReady_thenCleanShutdown(t *testing.T) {
+	err := ServeReady(context.Background(), NewServer("127.0.0.1:0", http.NotFoundHandler()), waittest.HangGuard,
+		func(net.Addr) {
+			if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+				t.Error(err)
+			}
+		})
+	if err != nil {
+		t.Errorf("ServeReady = %v, want nil", err)
 	}
 }
 

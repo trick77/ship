@@ -65,6 +65,9 @@ func Serve(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration)
 // ServeReady is Serve that calls ready once the port is bound, with the bound address, before the first request is
 // accepted: the place for the "started" line, which a taken port must not log. ready must not block; nil is none.
 func ServeReady(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration, ready func(net.Addr)) error {
+	// Before the bind and ready: a SIGTERM right after the "started" line is a clean shutdown too.
+	ctx, stop := run.Context(ctx)
+	defer stop()
 	addr := srv.Addr
 	if addr == "" {
 		addr = ":http"
@@ -80,11 +83,9 @@ func ServeReady(ctx context.Context, srv *http.Server, shutdownTimeout time.Dura
 	return serve(ctx, srv, func() error { return srv.Serve(l) }, shutdownTimeout)
 }
 
-// serve is Serve with the start left to the caller: a test passes srv.Serve on a listener it bound first, never a
+// serve is Serve without the signals, the start left to the caller: a test passes srv.Serve on a listener it bound first, never a
 // port freed and bound again (another process may take it in between).
 func serve(ctx context.Context, srv *http.Server, start func() error, shutdownTimeout time.Duration) error {
-	ctx, stop := run.Context(ctx)
-	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- start() }()
 	select {
