@@ -172,6 +172,7 @@ func (h *ECSHandler) line(ctx context.Context, r slog.Record) *ecsLine {
 			l.dropped = true
 			return
 		}
+		v = deref(v)
 		val := ecsValue(v)
 		if val == nil || seen[key] {
 			return
@@ -280,6 +281,39 @@ func ecsValue(v slog.Value) any {
 	return v.String()
 }
 
+// deref is the value behind an optional *string, *int and the like: fmt prints where it lies, not what it says. These
+// types only: a service's own type may hide its content (LogValue, Format), which unwrapping would undo.
+func deref(v slog.Value) slog.Value {
+	if v.Kind() != slog.KindAny {
+		return v
+	}
+	switch p := v.Any().(type) {
+	case *string:
+		return valueAt(p, v)
+	case *bool:
+		return valueAt(p, v)
+	case *int:
+		return valueAt(p, v)
+	case *int32:
+		return valueAt(p, v)
+	case *int64:
+		return valueAt(p, v)
+	case *float64:
+		return valueAt(p, v)
+	case *time.Duration:
+		return valueAt(p, v)
+	}
+	return v
+}
+
+// valueAt is what p points to, v if it is nil.
+func valueAt[T any](p *T, v slog.Value) slog.Value {
+	if p == nil {
+		return v
+	}
+	return slog.AnyValue(*p)
+}
+
 // anyText is a as slog's text handler prints it: plain text, so Redact sees a secret as it was written, and errors or
 // Stringers inside a list keep their text. fmt catches a panicking String or Error by itself.
 func anyText(a any) (s string) {
@@ -308,6 +342,7 @@ func redactAttr(mask func(string) string) func([]string, slog.Attr) slog.Attr {
 		if _, ok := a.Value.Any().(slog.Level); ok {
 			return a
 		}
+		a.Value = deref(a.Value)
 		if k := a.Value.Kind(); k == slog.KindString || k == slog.KindAny {
 			if s, ok := ecsValue(a.Value).(string); ok {
 				a.Value = slog.StringValue(mask(s))

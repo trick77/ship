@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net"
@@ -102,6 +103,36 @@ func TestECSLabelValuesAreScalars(t *testing.T) {
 		}
 	}
 }
+
+func TestECSReadsPointersAsWhatTheyPointTo(t *testing.T) {
+	log, buf := newECS(t)
+	s, n, ok, took := "ghp_hunter2", 7, false, 2*time.Second
+	var none *string
+	id, i32, i64, f := 42, int32(3), int64(4), 1.5
+	hidden := hiddenText("hunter2")
+	log.Info("x", "s", &s, "n", &n, "ok", &ok, "none", none, "took", &took, "i32", &i32, "i64", &i64, "f", &f,
+		"hidden", &hidden, "run_id", &id)
+	m := decode(t, buf.String())
+	if m["trace.id"] != "42" {
+		t.Errorf("trace.id = %v", m["trace.id"])
+	}
+	got := labels(t, m)
+	want := map[string]any{"s": Redacted, "n": 7.0, "ok": false, "took_ms": 2000.0, "i32": 3.0, "i64": 4.0, "f": 1.5,
+		"hidden": "***"}
+	if len(got) != len(want) {
+		t.Errorf("labels = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("labels.%s = %#v, want %#v", k, got[k], v)
+		}
+	}
+}
+
+// hiddenText hides itself behind its pointer only.
+type hiddenText string
+
+func (*hiddenText) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte("***")) }
 
 func TestECSMasksSecretsEverywhere(t *testing.T) {
 	var buf bytes.Buffer
@@ -235,9 +266,9 @@ func TestTerminalTextIsMaskedToo(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: redactAttr(masker(nil))}))
 	log.Warn("ghp_hunter2", "err", errors.New("Bearer hunter2"), slog.Group("g", "u", "https://u:hunter2@h"), "n", 1,
-		"level", "Bearer hunter2")
+		"level", "Bearer hunter2", "opt", new(int))
 	if out := buf.String(); strings.Contains(out, "hunter2") || !strings.Contains(out, "level=WARN") ||
-		!strings.Contains(out, "n=1") {
+		!strings.Contains(out, "n=1") || !strings.Contains(out, "opt=0\n") {
 		t.Errorf("line = %s", out)
 	}
 }
