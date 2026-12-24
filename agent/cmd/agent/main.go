@@ -84,12 +84,9 @@ func serve() error {
 		},
 	})
 	srv := httpx.NewServer(cfg.Addr, h)
-	// Called once the listener is bound: a taken port logs no "started".
-	srv.BaseContext = func(net.Listener) context.Context {
+	err = httpx.ServeReady(ctx, srv, 30*time.Second, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr, "stacks_dir", cfg.StacksDir, "helper_image", helper)
-		return context.Background()
-	}
-	err = httpx.Serve(ctx, srv, 30*time.Second)
+	})
 	runner.Wait()
 	if err == nil {
 		log.Info("stopped")

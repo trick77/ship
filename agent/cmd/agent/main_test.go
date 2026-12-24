@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +35,46 @@ func (s scripted) Run(_ context.Context, _ []string, args ...string) (docker.Out
 		return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
 	}
 	return o, nil
+}
+
+// A taken port is a failed start: serve returns the error, no line claims the agent came up.
+func TestServePortTakenLogsNoStart(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	dir := t.TempDir()
+	t.Setenv("PATH", dir) // no docker
+	t.Setenv("BACKEND_ADDR", ln.Addr().String())
+	t.Setenv("BACKEND_DEPLOY_TOKEN", strings.Repeat("t", 32))
+	t.Setenv("BACKEND_DEPLOY_TOKEN_FILE", "")
+	t.Setenv("BACKEND_STACKS_DIR", dir)
+	t.Setenv("BACKEND_HELPER_IMAGE", "agent:test")
+	t.Setenv("LOG_LEVEL", "info")
+	f, err := os.Create(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	stderr, logger := os.Stderr, slog.Default()
+	os.Stderr = f
+	defer func() {
+		os.Stderr = stderr
+		slog.SetDefault(logger)
+	}()
+
+	if err := serve(); err == nil {
+		t.Error("serve on a taken port = nil")
+	}
+	out, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The docker warning proves the log is captured.
+	if !bytes.Contains(out, []byte("docker info printed no host name")) || bytes.Contains(out, []byte(`"started"`)) {
+		t.Errorf("want the docker warning and no started, got %s", out)
+	}
 }
 
 func TestOwnImage(t *testing.T) {
