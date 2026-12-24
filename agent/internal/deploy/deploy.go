@@ -16,6 +16,7 @@ import (
 
 	"github.com/trick77/ship/agent/internal/docker"
 	"github.com/trick77/ship/agent/internal/inventory"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // State is where a run stands.
@@ -62,7 +63,7 @@ type Request struct {
 	Project, Service, ExpectVersion string
 	// RequestID, when set, makes Start idempotent: a repeat while the ring holds the run gets that run back.
 	RequestID string
-	By        string // who asked, for the audit line only
+	By        string // the caller's IP, for the audit line only
 }
 
 // ErrUnknown is a request for a service the host does not run.
@@ -261,9 +262,9 @@ func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 		}
 		final = copyOf(d)
 	})
-	r.o.Log.Info("deploy", "id", final.ID, "by", req.By, "project", final.Project, "service", final.Service,
+	r.o.Log.Info("deploy", "run_id", final.ID, "ip", req.By, "project", final.Project, "service", final.Service,
 		"image", ref, "before", final.Before.ImageID, "after", final.After.ImageID, "version", final.After.Version,
-		"state", final.State, "error", final.Error)
+		"state", final.State, logging.Err(err))
 }
 
 // steps runs the deploy and returns the image ref compose resolved for the service (empty when that failed).

@@ -155,7 +155,7 @@ BACKEND_STACKS_DIR=/srv/stacks
 `PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
 `DOCKER_GID`: the docker socket's group (`stat -c %g /var/run/docker.sock`).
 `PROXY_NETWORK`: Traefik's docker network, default `traefik`.
-`TIMEZONE`: a TZ database name, the zone of the agent's log lines, default UTC.
+`TIMEZONE`: a TZ database name, the zone of the API's timestamps, default UTC; log lines are always UTC.
 `BACKEND_STACKS_DIR`: the host directory your stacks live under, e.g. where their repos are checked out; no default,
 a service outside it is listed `outside_stacks`.
 Compose reads all five; the agent gets only `TIMEZONE` (as `TZ`) and `BACKEND_STACKS_DIR`, through `environment`. The token stays in the

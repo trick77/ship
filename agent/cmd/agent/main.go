@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -20,7 +21,6 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
-	"github.com/trick77/ship/kit/version"
 )
 
 func main() {
@@ -34,17 +34,25 @@ func main() {
 		os.Exit(httpx.Healthcheck(httpx.LocalURL(addr, "/healthz")))
 	}
 	if err := serve(); err != nil {
-		fmt.Fprintln(os.Stderr, "agent:", err)
+		slog.Error("agent failed", logging.Err(err))
 		os.Exit(1)
 	}
 }
 
+func setupLog(level string) (*slog.Logger, error) {
+	return logging.Setup(logging.Options{Level: level, Format: logging.ECS, Service: "ship-agent"})
+}
+
 func serve() error {
+	// At the default level first: a bad config is logged in the same format.
+	if _, err := setupLog(""); err != nil {
+		return err
+	}
 	cfg, err := config.Load(os.Getenv, os.ReadFile)
 	if err != nil {
 		return err
 	}
-	log, err := logging.Setup(logging.Options{Level: cfg.LogLevel})
+	log, err := setupLog(cfg.LogLevel)
 	if err != nil {
 		return err
 	}
@@ -75,10 +83,17 @@ func serve() error {
 			return err
 		},
 	})
-	log.Info("agent starting", "version", version.String(), "addr", cfg.Addr, "stacks_dir", cfg.StacksDir,
-		"helper_image", helper)
-	err = httpx.Serve(ctx, httpx.NewServer(cfg.Addr, h), 30*time.Second)
+	srv := httpx.NewServer(cfg.Addr, h)
+	// Called once the listener is bound: a taken port logs no "started".
+	srv.BaseContext = func(net.Listener) context.Context {
+		log.Info("started", "addr", cfg.Addr, "stacks_dir", cfg.StacksDir, "helper_image", helper)
+		return context.Background()
+	}
+	err = httpx.Serve(ctx, srv, 30*time.Second)
 	runner.Wait()
+	if err == nil {
+		log.Info("stopped")
+	}
 	return err
 }
 
@@ -108,8 +123,8 @@ func ownImage(ctx context.Context, cli docker.Runner, env []string, container st
 		err = json.Unmarshal(out.Stdout, &digests)
 	}
 	if err != nil {
-		log.Warn("agent image's digests unread, helpers run it by id: a prune then breaks deploys", "image", id,
-			"error", err)
+		log.Warn("agent image's digests unread, helpers run it by id: a prune then breaks deploys", "image_id", id,
+			logging.Err(err))
 		return id, nil
 	}
 	for _, d := range digests {
@@ -127,7 +142,7 @@ func daemonName(ctx context.Context, cli docker.Runner, env []string, fallback s
 	if name := strings.TrimSpace(string(out.Stdout)); err == nil && name != "" {
 		return name
 	}
-	log.Warn("docker info printed no host name, the inventory names the container's hostname", "error", err,
+	log.Warn("docker info printed no host name, the inventory names the container's hostname", logging.Err(err),
 		"host", fallback)
 	return fallback
 }
