@@ -194,7 +194,7 @@ func TestHappyPath(t *testing.T) {
 	var logBuf bytes.Buffer
 	r = newRunner(t, &fakeDocker{steps: steps}, newFinder(), &logBuf)
 
-	d, err := r.Start(context.Background(), Request{Project: "p", Service: "app", ExpectVersion: "1.2.3", By: "alice"})
+	d, err := r.Start(context.Background(), Request{Project: "p", Service: "app", ExpectVersion: "1.2.3", By: "192.0.2.7"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestHappyPath(t *testing.T) {
 		t.Fatalf("done = %+v", got)
 	}
 	line := logBuf.String()
-	for _, want := range []string{"msg=deploy", "id=" + d.ID, "by=alice", "project=p", "service=app",
+	for _, want := range []string{"msg=deploy", "run_id=" + d.ID, "ip=192.0.2.7", "project=p", "service=app",
 		"image=reg.local/app:latest", "before=sha256:old", "after=sha256:new", "version=1.2.3", "state=done"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("audit line %q lacks %q", line, want)
