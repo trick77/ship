@@ -67,6 +67,7 @@ The label must be set in the compose file; a `ship.deploy` label baked into an i
 | `BACKEND_STACKS_DIR` | required | absolute host path below which deployable stacks live |
 | `BACKEND_ADDR` | `:8080` | listen address |
 | `BACKEND_DOCKER_SOCKET` | `/var/run/docker.sock` | host path of the docker socket, mounted into the helper |
+| `BACKEND_DOCKER_CONFIG_FILE` | | host path of a docker `config.json` with registry logins, for private images (see "Private images") |
 | `BACKEND_WAIT_TIMEOUT` | `2m` | `compose up --wait` timeout |
 | `BACKEND_HELPER_IMAGE` | the agent's own image | image the helper runs; a ref the daemon can pull, not an id |
 | `LOG_LEVEL` | info | |
@@ -88,6 +89,16 @@ by then, and the helper runs as root with the socket.
 The helper gets none of the agent's environment. Compose interpolates `${VAR}` from its own process env before
 `.env`, so a stack must take its variables from its files (`.env`, `env_file:`), not from a shell environment
 exported when it was first started.
+
+## Private images
+
+`BACKEND_DOCKER_CONFIG_FILE=/root/.docker/config.json` in the agent's `environment` lets a deploy pull with the
+host's own `docker login`. It is a host path: do not mount the file into the agent, which never reads it. Only the
+helpers of `pull` and `up` get it, read-only; a later `docker login` counts from the next deploy, without a restart.
+
+The login must stand in the file itself (`auths`): the helper has no credential helpers (`credsStore`,
+`credHelpers`). For ghcr.io use a token with `read:packages` and nothing else. A missing file fails every pull,
+public images too.
 
 ## Example compose
 
@@ -192,5 +203,5 @@ middleware.
 - Bridge network, no `hostname:`: the agent finds its own container by its hostname (docker's default, the container
   id). Under `network_mode: host` or a set `hostname:` that lookup fails, and every other container sharing the
   hostname would count as `self`.
-- Public images only: the helper has no registry credentials.
+- Private images only with `BACKEND_DOCKER_CONFIG_FILE`: without it the helper has no registry credentials.
 - Compose files and `.env` are never written; a deploy only pulls and recreates.

@@ -993,6 +993,37 @@ func TestHelperArgs(t *testing.T) {
 	}
 }
 
+func TestHelperArgsDockerLogin(t *testing.T) {
+	tg := inventory.Target{Project: "web", WorkingDir: "/srv/stacks/web"}
+	mount := "type=bind,source=/root/.docker/config.json,target=/tmp/.docker/config.json,readonly"
+	for _, tc := range []struct {
+		name, login string
+		compose     []string
+		want        bool
+	}{
+		{"pull", "/root/.docker/config.json", []string{"pull", "app"}, true},
+		{"config", "/root/.docker/config.json", []string{"config", "--format", "json", "app"}, false},
+		{"up", "/root/.docker/config.json", []string{"up", "-d", "app"}, true},
+		{"pull without a login", "", []string{"pull", "app"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := Options{Socket: "/run/docker.sock", HelperImage: "sha256:agent", DockerLogin: tc.login}
+			got := helperArgs(o, tg, "x", tc.compose...)
+			i := slices.Index(got, "--mount")
+			if (i >= 0) != tc.want {
+				t.Fatalf("mount present = %v, want %v: %q", i >= 0, tc.want, got)
+			}
+			if slices.Contains(got, "DOCKER_HOST=unix:///var/run/docker.sock") != tc.want {
+				t.Fatalf("DOCKER_HOST present = %v, want %v: %q", !tc.want, tc.want, got)
+			}
+			// Behind the image name it would be an argument of compose.
+			if tc.want && (got[i+1] != mount || i > slices.Index(got, "sha256:agent")) {
+				t.Fatalf("args = %q", got)
+			}
+		})
+	}
+}
+
 func TestDefaultsAndUpArgs(t *testing.T) {
 	d := &fakeDocker{steps: happySteps()}
 	r := New(t.Context(), Options{Docker: d, Inventory: newFinder(), WaitTimeout: 90 * time.Second})

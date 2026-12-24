@@ -91,6 +91,7 @@ type Options struct {
 	Inventory   Finder
 	HelperImage string        // a pullable ref of the agent's own image (repo@digest); pulled when gone
 	Socket      string        // host path of the docker socket, default /var/run/docker.sock
+	DockerLogin string        // host path of a docker config.json with registry logins, for pull and up; empty → none
 	WaitTimeout time.Duration // for `up --wait`, default 2m
 	PullTimeout time.Duration // default 10m
 	Log         *slog.Logger  // nil → slog.Default()
@@ -484,13 +485,21 @@ func helperArgs(o Options, t inventory.Target, name string, compose ...string) [
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
 		"-v", o.Socket + ":/var/run/docker.sock",
 		"-v", t.WorkingDir + ":" + t.WorkingDir + ":ro",
+	}
+	// up pulls too, under `pull_policy: always`; config never does. --mount, not -v: -v would create a missing file as
+	// a directory on the host. DOCKER_HOST: the file may name a currentContext the helper does not have.
+	if o.DockerLogin != "" && len(compose) > 0 && (compose[0] == "pull" || compose[0] == "up") {
+		args = append(args, "-e", "DOCKER_HOST=unix:///var/run/docker.sock",
+			"--mount", "type=bind,source="+o.DockerLogin+",target=/tmp/.docker/config.json,readonly")
+	}
+	args = append(args,
 		"--workdir", t.WorkingDir,
 		"--entrypoint", "/usr/local/bin/docker",
 		// Nothing keeps the helper's image on the host between deploys: the daemon pulls it back.
 		"--pull", "missing",
 		o.HelperImage,
 		"compose", "-p", t.Project, "--project-directory", t.WorkingDir,
-	}
+	)
 	for _, f := range t.ConfigFiles {
 		args = append(args, "-f", f)
 	}

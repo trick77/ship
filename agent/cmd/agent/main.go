@@ -74,7 +74,8 @@ func serve() error {
 
 	inv := inventory.Reader{Docker: cli, StacksDir: cfg.StacksDir, Hostname: host}
 	runner := deploy.New(ctx, deploy.Options{
-		Docker: cli, Inventory: inv, HelperImage: helper, Socket: cfg.Socket, WaitTimeout: cfg.WaitTimeout, Log: log,
+		Docker: cli, Inventory: inv, HelperImage: helper, Socket: cfg.Socket,
+		DockerLogin: cfg.DockerLogin, WaitTimeout: cfg.WaitTimeout, Log: log,
 	})
 	h := api.Handler(api.Options{
 		Token: cfg.Token, Host: daemonName(ctx, cli, env, host, log), Inventory: inv, Deploys: runner, Log: log,

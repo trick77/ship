@@ -20,6 +20,7 @@ type Config struct {
 	Token       string        // BACKEND_DEPLOY_TOKEN, or the content of BACKEND_DEPLOY_TOKEN_FILE
 	StacksDir   string        // BACKEND_STACKS_DIR: absolute host path, cleaned
 	Socket      string        // BACKEND_DOCKER_SOCKET: host path of the docker socket
+	DockerLogin string        // BACKEND_DOCKER_CONFIG_FILE: host path of a docker config.json; empty → no login
 	WaitTimeout time.Duration // BACKEND_WAIT_TIMEOUT
 	HelperImage string        // BACKEND_HELPER_IMAGE; empty → the agent's own image
 	LogLevel    string        // LOG_LEVEL
@@ -37,6 +38,7 @@ func Load(lookup func(string) string, readFile func(string) ([]byte, error)) (Co
 		Token:       token(r, lookup, readFile),
 		StacksDir:   r.Required("BACKEND_STACKS_DIR"),
 		Socket:      r.String("BACKEND_DOCKER_SOCKET", "/var/run/docker.sock"),
+		DockerLogin: r.String("BACKEND_DOCKER_CONFIG_FILE", ""),
 		WaitTimeout: r.Duration("BACKEND_WAIT_TIMEOUT", 2*time.Minute),
 		HelperImage: r.String("BACKEND_HELPER_IMAGE", ""),
 		LogLevel:    r.String("LOG_LEVEL", ""),
@@ -49,6 +51,9 @@ func Load(lookup func(string) string, readFile func(string) ([]byte, error)) (Co
 	}
 	if !filepath.IsAbs(c.Socket) {
 		r.Fail("BACKEND_DOCKER_SOCKET: %q is not an absolute path", c.Socket)
+	}
+	if c.DockerLogin != "" && !filepath.IsAbs(c.DockerLogin) {
+		r.Fail("BACKEND_DOCKER_CONFIG_FILE: %q is not an absolute path", c.DockerLogin)
 	}
 	if c.WaitTimeout <= 0 {
 		r.Fail("BACKEND_WAIT_TIMEOUT: must be positive")

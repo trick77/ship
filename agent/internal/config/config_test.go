@@ -54,6 +54,7 @@ func TestAllSet(t *testing.T) {
 		"BACKEND_ADDR": "127.0.0.1:9000", "BACKEND_DEPLOY_TOKEN_FILE": tokPath,
 		"BACKEND_STACKS_DIR": "/srv//stacks/../stacks", "BACKEND_DOCKER_SOCKET": "/run/docker.sock",
 		"BACKEND_WAIT_TIMEOUT": "90s", "BACKEND_HELPER_IMAGE": "ghcr.io/x/agent:1", "LOG_LEVEL": "debug",
+		"BACKEND_DOCKER_CONFIG_FILE": "/root/.docker/config.json",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +62,7 @@ func TestAllSet(t *testing.T) {
 	want := Config{
 		Addr: "127.0.0.1:9000", Token: fileTok, StacksDir: "/srv/stacks", Socket: "/run/docker.sock",
 		WaitTimeout: 90 * time.Second, HelperImage: "ghcr.io/x/agent:1", LogLevel: "debug",
+		DockerLogin: "/root/.docker/config.json",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -104,6 +106,8 @@ func TestFaults(t *testing.T) {
 			[]string{`BACKEND_STACKS_DIR: "stacks" is not an absolute path`}},
 		{"relative socket", base(map[string]string{"BACKEND_DOCKER_SOCKET": "docker.sock"}),
 			[]string{`BACKEND_DOCKER_SOCKET: "docker.sock" is not an absolute path`}},
+		{"relative docker config", base(map[string]string{"BACKEND_DOCKER_CONFIG_FILE": ".docker/config.json"}),
+			[]string{`BACKEND_DOCKER_CONFIG_FILE: ".docker/config.json" is not an absolute path`}},
 		{"bad wait timeout", base(map[string]string{"BACKEND_WAIT_TIMEOUT": "soon"}),
 			[]string{"BACKEND_WAIT_TIMEOUT: \"soon\" is not a duration"}},
 		{"zero wait timeout", base(map[string]string{"BACKEND_WAIT_TIMEOUT": "0s"}),
