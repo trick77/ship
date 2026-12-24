@@ -1,5 +1,5 @@
 // Package logging sets up slog once per process: the level from LOG_LEVEL-style config, a text handler by default,
-// or the Splunk JSON shape for services Splunk ingests. Attrs bound to a context (With) appear on every line logged
+// ECS JSON for services whose container logs are collected, or the Splunk JSON shape for services Splunk ingests. Attrs bound to a context (With) appear on every line logged
 // with that context, in either format, so a request id set at the edge reaches every line about that request.
 //
 // The error key is "err", always: Err builds it, so a search for one key finds every failure.
@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+
+	"github.com/trick77/ship/kit/version"
 )
 
 // Format picks the line shape.
@@ -23,6 +25,9 @@ const (
 	Text Format = iota
 	// Splunk is one JSON object per line, timestamp first, reserved Splunk keys renamed (see SplunkHandler).
 	Splunk
+	// ECS is one ECS Logging JSON object per line (see ECSHandler), and text on a
+	// terminal outside a container. Secrets are masked in both.
+	ECS
 )
 
 // Options configures Setup. The zero value is info-level text on stderr.
@@ -35,8 +40,14 @@ type Options struct {
 	Format   Format
 	// Writer defaults to os.Stderr.
 	Writer io.Writer
-	// Service and Env are stamped on every Splunk line; ignored by Text.
-	Service, Env string
+	// Service is stamped on every Splunk and ECS line, and required by ECS; ignored by Text.
+	Service string
+	// Env is stamped on every Splunk line.
+	Env string
+	// Version is stamped on every ECS line; empty is version.String().
+	Version string
+	// Redact masks a service's own token shapes with ECS, after the package's Redact; nil is none.
+	Redact func(string) string
 }
 
 // Setup builds the logger, installs it as slog's default and returns it. Call it before the first log line, or that
@@ -63,6 +74,21 @@ func Setup(o Options) (*slog.Logger, error) {
 		h = contextHandler{inner: slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})}
 	case Splunk:
 		h = NewSplunkHandler(w, lvl, o.Service, o.Env)
+	case ECS:
+		if o.Service == "" {
+			return nil, errors.New("ECS logging needs Options.Service")
+		}
+		v := o.Version
+		if v == "" {
+			v = version.String()
+		}
+		// A container may have a terminal (docker compose run), its log is collected all the same.
+		if isTerminal(w) && !inContainer() {
+			h = contextHandler{inner: slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl,
+				ReplaceAttr: redactAttr(masker(o.Redact))})}
+		} else {
+			h = NewECSHandler(w, lvl, o.Service, v, o.Redact)
+		}
 	default:
 		return nil, fmt.Errorf("unknown log format %d", o.Format)
 	}
