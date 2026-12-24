@@ -114,7 +114,7 @@ func TestHealthLogsTransitions(t *testing.T) {
 
 	quiet("ready")
 	failing["db"] = true
-	logged("db fails", "level=WARN", `msg="Readiness check failed"`, "check=db", "db refused")
+	logged("db fails", "level=WARN", `msg="readiness check failed"`, "check=db", "db refused")
 	quiet("db still failing")
 	quiet("db still failing")
 	failing["cache"] = true
@@ -122,7 +122,7 @@ func TestHealthLogsTransitions(t *testing.T) {
 	failing["cache"] = false
 	logged("back to db", "level=WARN", "check=db")
 	failing["db"] = false
-	logged("ready again", "level=INFO", `msg="Readiness restored"`, "check=db")
+	logged("ready again", "level=INFO", `msg="readiness restored"`, "check=db")
 	quiet("still ready")
 }
 
@@ -158,7 +158,7 @@ func TestHealthTransitionEdges(t *testing.T) {
 		t.Errorf("unnamed check's failure taken for ready: %s", got)
 	}
 	cacheDown = false
-	if got := probe(); !strings.Contains(got, "Readiness restored") {
+	if got := probe(); !strings.Contains(got, "readiness restored") {
 		t.Errorf("restore not logged: %s", got)
 	}
 }
@@ -174,7 +174,7 @@ func TestHealthTransitionsConcurrent(t *testing.T) {
 		wg.Go(func() { probeReady(t.Context(), mux) })
 	}
 	wg.Wait()
-	if n := strings.Count(logs.String(), "Readiness check failed"); n != 1 {
+	if n := strings.Count(logs.String(), "readiness check failed"); n != 1 {
 		t.Errorf("transition logged %d times: %s", n, logs.String())
 	}
 }

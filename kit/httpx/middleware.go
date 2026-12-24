@@ -475,7 +475,7 @@ func RecoverWith(log *slog.Logger, o RecoverOptions) func(http.Handler) http.Han
 				if o.Path != nil {
 					path = o.Path(r)
 				}
-				log.ErrorContext(r.Context(), "Panic recovered", "panic", rec, "path", path,
+				log.ErrorContext(r.Context(), "panic recovered", "panic", rec, "path", path,
 					"stack", string(debug.Stack()))
 				// Headers already sent: a 500 now would be a superfluous WriteHeader and an error body glued to the
 				// handler's output, and returning would let net/http end the cut-off body as a complete response.

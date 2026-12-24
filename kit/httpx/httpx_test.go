@@ -795,6 +795,37 @@ func TestServeBindError(t *testing.T) {
 	if err := Serve(context.Background(), NewServer(l.Addr().String(), http.NotFoundHandler()), time.Second); err == nil {
 		t.Error("Serve on a taken port = nil")
 	}
+	err = ServeReady(context.Background(), NewServer(l.Addr().String(), http.NotFoundHandler()), time.Second,
+		func(net.Addr) { t.Error("ready called on a taken port") })
+	if err == nil {
+		t.Error("ServeReady on a taken port = nil")
+	}
+}
+
+func TestServeReady_whenBound_thenReportsTheAddressItAnswersOn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bound := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	srv := NewServer("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	go func() { done <- ServeReady(ctx, srv, waittest.HangGuard, func(a net.Addr) { bound <- a }) }()
+	addr := waittest.Recv(t, "ready called", bound)
+	// No polling: the port takes connections from ready on.
+	if got := healthcheck("http://"+addr.String()+"/", io.Discard); got != 0 {
+		t.Errorf("request right after ready = %d, want 0", got)
+	}
+	cancel()
+	if err := waittest.Recv(t, "ServeReady returned", done); err != nil {
+		t.Errorf("ServeReady = %v, want nil on clean shutdown", err)
+	}
+}
+
+func TestServe_whenContextAlreadyEnded_thenCleanShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Serve(ctx, NewServer("127.0.0.1:0", http.NotFoundHandler()), waittest.HangGuard); err != nil {
+		t.Errorf("Serve = %v, want nil", err)
+	}
 }
 
 // Behind a real server a panic after the header reaches the client as a broken response, never a complete 200.

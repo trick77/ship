@@ -117,9 +117,9 @@ func (rd *readiness) transition(ctx context.Context, check string, err error) {
 	defer rd.mu.Unlock()
 	switch {
 	case err != nil && (!rd.down || check != rd.failing):
-		rd.log.WarnContext(ctx, "Readiness check failed", "check", check, logging.Err(err))
+		rd.log.WarnContext(ctx, "readiness check failed", "check", check, logging.Err(err))
 	case err == nil && rd.down:
-		rd.log.InfoContext(ctx, "Readiness restored", "check", rd.failing)
+		rd.log.InfoContext(ctx, "readiness restored", "check", rd.failing)
 	}
 	rd.down, rd.failing = err != nil, check
 }
