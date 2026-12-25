@@ -97,7 +97,8 @@ func (r runner) historySecrets(rng string) ([]string, error) {
 	for _, m := range msgs {
 		hits = append(hits, scanSecrets("commit message", []byte(strings.TrimLeft(m, "\n")))...)
 	}
-	patch, err := gitx.Git(r.root, log("-p", "-U0", "--no-color", "--no-ext-diff", "--no-renames",
+	// --text, --no-textconv: a .gitattributes (-diff, binary, a textconv) would hide a file's lines.
+	patch, err := gitx.Git(r.root, log("-p", "-U0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", "--no-renames",
 		"--diff-merges=first-parent", "--src-prefix=a/", "--dst-prefix=b/", "--format=commit %h")...)
 	if err != nil {
 		return nil, err
