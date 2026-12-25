@@ -127,7 +127,8 @@ Gates beyond the build and tests, all hard failures:
   critical advisory in what the UI ships; dev dependencies only build it.
 - `go mod tidy -diff`: go.mod/go.sum as tidy leaves them.
 - Secret scan: the tree and every line and message the commits not yet on origin/<base> add, for API key shapes
-  (`sk-`, `tp-`, GitHub tokens, AWS key ids) and `.env` files. A fixture line carrying `ship:allow-secret` passes.
+  (`sk-`, `tp-`, `xai-`, GitHub, Slack and Telegram bot tokens, AWS key ids, Google API keys, PEM private keys) and
+  `.env` files. A fixture line carrying `ship:allow-secret` passes.
 - shellcheck -x on `*.sh`, sh/bash shebang files and `shell:`; needs `shellcheck` on PATH (GitHub's ubuntu runners
   have it).
 - `postgres:`: `SHIP_TEST_DSN` set already (a server of one's own) is used as is; else check starts the container

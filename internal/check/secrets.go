@@ -14,10 +14,20 @@ import (
 )
 
 // secretRe matches the key shapes the family's code talks to: sk-… (OpenAI, Z.ai, MiMo, LiteLLM, Anthropic), tp-…
-// (MiMo Token Plan), GitHub tokens, AWS access key ids. The length bound keeps prose like "sk-" from tripping it; the
-// word boundary keeps http-… and disk-… out.
-var secretRe = regexp.MustCompile(`\b(?:sk|tp)-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{36,}|` +
-	`\bgithub_pat_[A-Za-z0-9_]{22,}|\bAKIA[0-9A-Z]{16}\b`)
+// (MiMo Token Plan), xai-… (xAI), GitHub tokens, AWS access key ids, Slack tokens, Google API keys, Telegram bot
+// tokens, a PEM private key file. Only shapes a vendor fixes: a length bound keeps prose like "sk-" from tripping it,
+// the word boundary keeps http-… and disk-… out. No guess at "a long random string after api_key =": that flags
+// every fixture and teaches people to mark lines without reading them.
+//
+// The PEM header counts only alone on its line, indented or not, as a key file or a YAML block has it: inside a
+// string it is a redaction test's fixture (18 lines in four of the family's repos, none of them a key). An xAI key
+// has no hyphen after its prefix, which keeps model names (xai-grok-4-fast-reasoning) out; a Slack token's first
+// segment is digits, which keeps xoxb-your-bot-token out.
+var secretRe = regexp.MustCompile(`\b(?:sk|tp)-[A-Za-z0-9_-]{16,}|\bxai-[A-Za-z0-9]{40,}|\bgh[pousr]_[A-Za-z0-9]{36,}|` +
+	`\bgithub_pat_[A-Za-z0-9_]{22,}|\bAKIA[0-9A-Z]{16}\b|` +
+	`^\s*-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\s*$|\bxox[abeprs]-[0-9]{6,}-[A-Za-z0-9-]{10,}|` +
+	`\bAIza[0-9A-Za-z_-]{35}|` +
+	`[0-9]{8,10}:AA[A-Za-z0-9_-]{33}`) // no \b: a Telegram URL reads /bot<id>:<secret>
 
 // AllowSecret on a line exempts it from the secret scan: a fixture or a documented example, never a real key.
 const AllowSecret = "ship:allow-secret" //nolint:gosec // a marker, not a credential
@@ -108,7 +118,8 @@ func scanPatch(patch string) ([]string, error) {
 			file = gitx.DiffPath(h)
 		}
 	}, func(line string, _ int) {
-		if m := secretIn(line); m != "" {
+		// Without the diff marker: the PEM header is anchored to the start of the file's own line.
+		if m := secretIn(strings.TrimPrefix(line, "+")); m != "" {
 			hits = append(hits, fmt.Sprintf("commit %s %s: %s", commit, file, m))
 		}
 	})
