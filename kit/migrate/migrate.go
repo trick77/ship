@@ -8,6 +8,11 @@
 // again next time. A file whose first line is the no-transaction marker runs statement by statement outside one
 // (TimescaleDB refuses continuous aggregates inside a transaction block).
 //
+// Such a no-transaction file is split at its semicolons, and the splitter knows quotes and comments but not
+// BEGIN … END: a body with semicolons of its own (a SQLite trigger, a Postgres BEGIN ATOMIC function) goes between
+// the lines "-- +goose StatementBegin" and "-- +goose StatementEnd". A file in a transaction is sent whole and needs
+// neither.
+//
 // Concurrent replicas are serialised by the dialect's lock (a Postgres session advisory lock), held on one dedicated
 // connection for the whole run, because a session lock belongs to one session and a pool hands out a different
 // connection per call. SQLite takes none; see SQLite for what a second migrator meets.
