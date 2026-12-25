@@ -74,6 +74,10 @@ func Handler(dist fs.FS, o Options) http.Handler {
 			return
 		}
 		name := strings.TrimPrefix(p, "/")
+		// A nested page: http.FileServer redirects /docs/index.html here and serves it for /docs/ alone.
+		if strings.HasSuffix(name, "/") {
+			name += "index.html"
+		}
 		if shellErr == nil && name != "" && name != "index.html" {
 			if st, err := fs.Stat(dist, name); err == nil && !st.IsDir() {
 				// Another page of the build (admin.html) is as privileged as the shell.
@@ -127,7 +131,7 @@ func Built(dist fs.FS) bool {
 // Files serves exactly the named files (FS-relative, no leading slash) and 404s anything else, for assets a
 // signed-out browser needs outside an auth gate: the login page's icon, the web manifest (fetched without
 // credentials by spec). A fixed list, not a prefix, so dropping a file into public/ cannot widen it. Cached a day:
-// the names are not fingerprinted.
+// the names are not fingerprinted. An index.html cannot be named: http.FileServer redirects it to its directory.
 func Files(dist fs.FS, names ...string) http.Handler {
 	allowed := make(map[string]bool, len(names))
 	for _, n := range names {

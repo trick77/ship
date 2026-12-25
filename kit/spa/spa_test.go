@@ -59,6 +59,34 @@ func TestFallbackMode(t *testing.T) {
 	}
 }
 
+// http.FileServer redirects /docs/index.html to /docs/, which has to serve the page then, behind the gate.
+func TestNestedIndex(t *testing.T) {
+	dist := fstest.MapFS{
+		"index.html":      {Data: []byte("shell")},
+		"docs/index.html": {Data: []byte("docs page")},
+		"img/a.svg":       {Data: []byte("<svg/>")},
+	}
+	h := Handler(dist, Options{Routes: func(p string) bool { return p == "/" }})
+	if rec := serve(h, "/docs/index.html"); rec.Code != http.StatusMovedPermanently || rec.Header().Get("Location") != "./" {
+		t.Errorf("/docs/index.html = %d %v", rec.Code, rec.Header())
+	}
+	if rec := serve(h, "/docs/"); rec.Code != 200 || rec.Body.String() != "docs page" {
+		t.Errorf("/docs/ = %d %q", rec.Code, rec.Body.String())
+	}
+	for _, p := range []string{"/img/", "/docs//", "//"} {
+		if rec := serve(h, p); rec.Code != 404 {
+			t.Errorf("%s = %d %q, want 404", p, rec.Code, rec.Body.String())
+		}
+	}
+	gated := Handler(dist, Options{Gate: func(w http.ResponseWriter, _ *http.Request) bool {
+		w.WriteHeader(http.StatusForbidden)
+		return false
+	}})
+	if rec := serve(gated, "/docs/"); rec.Code != http.StatusForbidden || rec.Body.Len() != 0 {
+		t.Errorf("gated /docs/ = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAllowlistMode(t *testing.T) {
 	h := Handler(built, Options{
 		Routes:    func(p string) bool { return p == "/" || p == "/trends" || strings.HasPrefix(p, "/runs/") },
