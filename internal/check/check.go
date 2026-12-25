@@ -301,9 +301,10 @@ func (r runner) subjects() error {
 
 func (r runner) goDir() string { return filepath.Join(r.root, r.c.Go.Dir) }
 
-// sh runs a shell command in dir, output streamed.
+// sh runs a shell command in dir, output streamed. -e: a multi-line one fails at its first failing line, not only
+// at the last.
 func (r runner) sh(dir, command string) error {
-	cmd := exec.Command("sh", "-c", command) //nolint:gosec // runs the repo's own ship.yaml commands, by design
+	cmd := exec.Command("sh", "-e", "-c", command) //nolint:gosec // runs the repo's own ship.yaml commands, by design
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	cmd.Env = gitx.CleanEnv()
