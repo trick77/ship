@@ -39,7 +39,7 @@ type Options struct {
 	Log       *slog.Logger // nil → slog.Default()
 	// AllowFrom names the callers let in, by the address the proxy saw; empty → everyone.
 	AllowFrom []netip.Prefix
-	// Ready is the readiness check behind /readyz; nil mounts no probes.
+	// Ready is the readiness check behind /readyz.
 	Ready func(context.Context) error
 }
 
@@ -62,9 +62,7 @@ func Handler(o Options) http.Handler {
 	mux.Handle("GET /v1/inventory", s.auth(s.inventory))
 	mux.Handle("POST /v1/deploys", s.auth(s.start))
 	mux.Handle("GET /v1/deploys/{id}", s.auth(s.get))
-	if o.Ready != nil {
-		httpx.Health(mux, o.Log, httpx.Check{Name: "docker", Run: o.Ready})
-	}
+	httpx.Health(mux, o.Log, httpx.Check{Name: "docker", Run: o.Ready})
 	return httpx.Chain(mux,
 		httpx.AccessLog(o.Log, httpx.AccessLogOptions{
 			ClientIP: func(r *http.Request) string { return httpx.ClientIP(r, trustedHops) },

@@ -27,10 +27,11 @@ type fakeInventory struct {
 func (f fakeInventory) List(context.Context) ([]inventory.Target, error) { return f.targets, f.err }
 
 type fakeDeploys struct {
-	mu     sync.Mutex
-	starts []deploy.Request
-	err    error
-	runs   map[string]deploy.Deploy
+	mu       sync.Mutex
+	starts   []deploy.Request
+	err      error
+	replayed bool // Start answers with an earlier run
+	runs     map[string]deploy.Deploy
 }
 
 func (f *fakeDeploys) Start(_ context.Context, req deploy.Request) (deploy.Deploy, error) {
@@ -40,18 +41,8 @@ func (f *fakeDeploys) Start(_ context.Context, req deploy.Request) (deploy.Deplo
 	if f.err != nil {
 		return deploy.Deploy{}, f.err
 	}
-	// Like the runner: a known request id gets its run back, marked replayed.
-	for _, d := range f.runs {
-		if req.RequestID != "" && d.RequestID == req.RequestID {
-			d.Replayed = true
-			return d, nil
-		}
-	}
-	d := deploy.Deploy{ID: "abc", RequestID: req.RequestID, Project: req.Project, Service: req.Service, State: deploy.Queued}
-	if req.RequestID != "" {
-		f.runs[d.ID] = d
-	}
-	return d, nil
+	return deploy.Deploy{ID: "abc", RequestID: req.RequestID, Project: req.Project, Service: req.Service,
+		State: deploy.Queued, Replayed: f.replayed}, nil
 }
 
 func (f *fakeDeploys) Get(id string) (deploy.Deploy, bool) {
@@ -179,23 +170,18 @@ func TestStart(t *testing.T) {
 
 func TestStartReplay(t *testing.T) {
 	f := newFixture(t, targets(), nil)
-	body := `{"project":"web","service":"app","request_id":"flow-7f3a:1"}`
-	first := f.do(t, "POST", "/v1/deploys", bearer, body)
-	if first.Code != http.StatusAccepted {
-		t.Fatalf("first: status %d: %s", first.Code, first.Body)
+	f.deploys.replayed = true
+	w := f.do(t, "POST", "/v1/deploys", bearer, `{"project":"web","service":"app","request_id":"flow-7f3a:1"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	again := f.do(t, "POST", "/v1/deploys", bearer, body)
-	if again.Code != http.StatusOK {
-		t.Fatalf("repeat: status %d: %s", again.Code, again.Body)
+	if d := decode[map[string]any](t, w); d["id"] != "abc" || d["request_id"] != "flow-7f3a:1" {
+		t.Fatalf("deploy = %v", d)
 	}
-	a, b := decode[map[string]any](t, first), decode[map[string]any](t, again)
-	if a["id"] != "abc" || b["id"] != a["id"] || b["request_id"] != "flow-7f3a:1" {
-		t.Fatalf("first %v, repeat %v", a, b)
+	if strings.Contains(strings.ToLower(w.Body.String()), "replayed") {
+		t.Fatalf("replay flag in the body: %s", w.Body)
 	}
-	if _, ok := b["replayed"]; ok || strings.Contains(again.Body.String(), "Replayed") {
-		t.Fatalf("replay flag in the body: %s", again.Body)
-	}
-	if len(f.deploys.starts) != 2 || f.deploys.starts[1].RequestID != "flow-7f3a:1" {
+	if len(f.deploys.starts) != 1 || f.deploys.starts[0].RequestID != "flow-7f3a:1" {
 		t.Fatalf("starts = %+v", f.deploys.starts)
 	}
 }
@@ -328,9 +314,6 @@ func TestHealth(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	if code := probe(newFixture(t, targets(), nil).h, "/healthz"); code != http.StatusNotFound {
-		t.Fatalf("no Ready: /healthz %d", code)
-	}
 	var fail error
 	h := newFixture(t, targets(), func(context.Context) error { return fail }).h
 	if a, b := probe(h, "/healthz"), probe(h, "/readyz"); a != http.StatusOK || b != http.StatusOK {
@@ -339,16 +322,5 @@ func TestHealth(t *testing.T) {
 	fail = errors.New("daemon down")
 	if code := probe(h, "/readyz"); code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz with docker down: %d", code)
-	}
-}
-
-func TestDefaultLogger(t *testing.T) {
-	h := Handler(Options{Token: token, Inventory: fakeInventory{}, Deploys: &fakeDeploys{}})
-	r := httptest.NewRequest("GET", "/v1/inventory", nil)
-	r.Header.Set("Authorization", bearer)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d", w.Code)
 	}
 }

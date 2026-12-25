@@ -1,17 +1,6 @@
 // Command ship is the gate, hook and release tool shared by the trick77 and ipverse Go repos. Each repo runs the
 // newest one its CI passed, branch stable's head (go run github.com/trick77/ship@<stable's sha> <command>), and
 // describes itself in ship.yaml.
-//
-//	ship check                     everything CI checks, locally
-//	ship check -cache-key          print the token the workflows' Go cache key ends in, check nothing
-//	ship lint                      golangci-lint alone, at the version check runs
-//	ship lint -version             golangci-lint's version, built as lint builds it, lint nothing
-//	ship vuln                      govulncheck alone, at the version check runs
-//	ship conform [-fix]            the repo against ship's canon
-//	ship init [-diff]              write the files ship owns
-//	ship hooks                     install the pre-push hook
-//	ship pre-push                  the hook's gate (git runs it)
-//	ship release [patch|minor|major|auto] [-cache gha] [-dry-run] [-dir kit] [-images]
 package main
 
 import (
@@ -45,7 +34,8 @@ const usage = `usage: ship <command>
   hooks                                       install the pre-push hook running the gate
   pre-push                                    the hook's gate (git runs it)
   release [patch|minor|major|auto] [flags]    tag, build and push images, GitHub release; auto: patch, or what
-                                              the commits since the last tag ask for (Release: minor|major)
+                                              the commits since the last tag ask for (Release: minor|major);
+                                              flags: -cache gha, -dry-run, -dir <module>, -images
 `
 
 func main() {
@@ -106,28 +96,23 @@ func run(args []string) (err error) {
 		return nil
 	}
 	switch args[0] {
-	case "check":
-		ensureHook(root)
+	case "check", "lint", "vuln":
+		if args[0] == "check" {
+			ensureHook(root)
+		}
 		c, err := config.Load(root)
 		if err != nil {
 			return err
+		}
+		switch {
+		case lintVersion:
+			return check.LintVersion(root, c)
+		case args[0] == "lint":
+			return check.Lint(root, c)
+		case args[0] == "vuln":
+			return check.Vuln(root, c)
 		}
 		return check.Run(root, c)
-	case "lint":
-		c, err := config.Load(root)
-		if err != nil {
-			return err
-		}
-		if lintVersion {
-			return check.LintVersion(root, c)
-		}
-		return check.Lint(root, c)
-	case "vuln":
-		c, err := config.Load(root)
-		if err != nil {
-			return err
-		}
-		return check.Vuln(root, c)
 	case "conform", "init":
 		return conformCmd(root, args[0], args[1:])
 	case "hooks":

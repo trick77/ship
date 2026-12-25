@@ -62,8 +62,9 @@ func (r runner) secrets() error {
 	}
 	hits = append(hits, h...)
 	if len(hits) > 0 {
+		slices.Sort(hits)
 		return fmt.Errorf("%d secret-shaped hit(s); rewrite them out (history: %s), or mark a "+
-			"fixture line %s:\n  %s", len(hits), r.reword(), AllowSecret, strings.Join(sortedUnique(hits), "\n  "))
+			"fixture line %s:\n  %s", len(hits), r.reword(), AllowSecret, strings.Join(slices.Compact(hits), "\n  "))
 	}
 	return nil
 }
@@ -167,17 +168,4 @@ func readText(p string) ([]byte, error) {
 		return nil, nil
 	}
 	return b, nil
-}
-
-func sortedUnique(s []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, x := range s {
-		if !seen[x] {
-			seen[x] = true
-			out = append(out, x)
-		}
-	}
-	slices.Sort(out)
-	return out
 }

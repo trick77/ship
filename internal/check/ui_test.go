@@ -24,32 +24,14 @@ func TestUI_whenRealReactProject_thenGatesWork(t *testing.T) {
 		t.Skip("npm not installed")
 	}
 	dir := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write := func(p, s string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	copyTree(t, filepath.Join("..", "..", "testdata", "ui"), filepath.Join(dir, "ui"))
-	git("init", "-q", "-b", "master")
-	git("config", "user.email", "t@example.com")
-	git("config", "user.name", "t")
-	git("config", "commit.gpgsign", "false")
-	write("go.mod", "module example.com/m\n\ngo 1.24\n")
-	write("lib/a.go", "package lib\n\nfunc A() int {\n\treturn 1\n}\n")
-	write(".git/ship/go.out", "mode: atomic\nexample.com/m/lib/a.go:3.14,5.2 1 1\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "base")
-	git("update-ref", "refs/remotes/origin/master", "HEAD")
+	initRepo(t, dir)
+	writeFile(t, dir, "go.mod", "module example.com/m\n\ngo 1.24\n")
+	writeFile(t, dir, "lib/a.go", "package lib\n\nfunc A() int {\n\treturn 1\n}\n")
+	writeFile(t, dir, ".git/ship/go.out", "mode: atomic\nexample.com/m/lib/a.go:3.14,5.2 1 1\n")
+	docGit(t, dir, "add", "-A")
+	docGit(t, dir, "commit", "-q", "-m", "base")
+	docGit(t, dir, "update-ref", "refs/remotes/origin/master", "HEAD")
 
 	c, err := config.Parse([]byte("ui:\n  lint: npm run lint\n"))
 	if err != nil {
@@ -72,8 +54,8 @@ func TestUI_whenRealReactProject_thenGatesWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	untested := "\nexport function whisper(s: string): string {\n  const lower = s.toLowerCase();\n  return lower + \"...\";\n}\n"
-	write("ui/src/Greeting.tsx", string(src)+untested)
-	git("commit", "-qam", "untested")
+	writeFile(t, dir, "ui/src/Greeting.tsx", string(src)+untested)
+	docGit(t, dir, "commit", "-qam", "untested")
 	if err := r.uiTest(); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +64,7 @@ func TestUI_whenRealReactProject_thenGatesWork(t *testing.T) {
 	}
 
 	// A type error fails the build (tsc -b) and the lint script before any test runs.
-	write("ui/src/Broken.ts", "export const n: number = \"not a number\";\n")
+	writeFile(t, dir, "ui/src/Broken.ts", "export const n: number = \"not a number\";\n")
 	if err := r.uiBuild(); err == nil {
 		t.Fatal("type error built")
 	}
@@ -130,10 +112,7 @@ func TestUI_whenRootProjectNoGo_thenGatesWork(t *testing.T) {
 			writeFile(t, dir, f.Path, string(f.Want))
 		}
 	}
-	git("init", "-q", "-b", "master")
-	git("config", "user.email", "t@example.com")
-	git("config", "user.name", "t")
-	git("config", "commit.gpgsign", "false")
+	initRepo(t, dir)
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
 	git("update-ref", "refs/remotes/origin/master", "HEAD")

@@ -4,21 +4,7 @@ name: Vuln
 # in private ones (Actions minutes). ship check runs govulncheck on every push (hook) and CI run, but a vulnerability
 # published after the last one fails nothing until the next: this scan catches it. A failed scheduled run mails
 # whoever last changed the caller's cron line, not the repo; a public repo without activity for 60 days has its
-# schedule disabled by GitHub (re-enable it by hand). A caller's vuln.yaml (ship init writes it):
-#
-#   on:
-#     schedule:                     # public only
-#       - cron: "17 5 * * 1"
-#     workflow_dispatch:
-#   permissions:
-#     contents: read
-#   concurrency:
-#     group: vuln-${{ github.ref }}
-#     cancel-in-progress: true
-#   jobs:
-#     vuln:
-#       uses: trick77/ship/.github/workflows/vuln.yaml@master
-#       with: { go-dir: backend }   # only when go.dir is not the root
+# schedule disabled by GitHub (re-enable it by hand). The caller is internal/scaffold/templates/vuln.yaml.
 on:
   workflow_call:
     inputs:

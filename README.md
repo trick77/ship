@@ -64,6 +64,7 @@ images:               # release builds these; none = tag + GitHub release only
 visibility: private   # conform checks it against GitHub's; unset = GitHub's
 allow:                # conform exceptions, why required (see Conform)
   - { rule: distroless, image: -agent, why: smartctl needs root }
+  - { rule: scaffold, path: ui/eslint.config.js, why: the thin-space number rule }
 dependabot:           # ignores for ship's dependabot.yaml: under every entry of the ecosystem, why as a comment;
   ignore:             # an ecosystem the file has no entry for fails init and conform
     - { ecosystem: npm, dependency: mermaid, versions: [">=12.1.0"], why: drops a diagram type }
@@ -297,14 +298,7 @@ it until the allow goes; `-diff` lists it by name, never counted); conform still
 | `agents` | AGENTS.md has the commit-subject line and the hooks line (not in ship itself) | yes |
 | `postgres` | `compose:<service>` resolves; a literal `postgres:` (a version too) names no repository a root compose service's `image:` names (`duplicates compose service <s>'s image, use compose:<s>`): two pins drift | yes |
 
-An exception lives in `ship.yaml`, its why required (an entry without one fails the parse):
-
-```yaml
-visibility: private   # optional: checked against GitHub's
-allow:
-  - { rule: distroless, image: -agent, why: smartctl's passthrough ioctls need root and busybox }
-  - { rule: scaffold, path: ui/eslint.config.js, why: the thin-space number rule }
-```
+An exception lives in `ship.yaml`'s `allow:`, its why required (an entry without one fails the parse).
 
 ## Adopting ship
 

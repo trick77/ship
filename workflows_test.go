@@ -17,14 +17,23 @@ import (
 	"github.com/trick77/ship/internal/config"
 )
 
+// readWorkflow decodes .github/workflows/<name>.yaml into w.
+func readWorkflow(t *testing.T, name string, w any) {
+	t.Helper()
+	p := filepath.Join(".github/workflows", name+".yaml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(b, w); err != nil {
+		t.Fatalf("%s: %v", p, err)
+	}
+}
+
 // ship-release's dir choices and CI's release matrix cannot be computed (workflow_dispatch options and a matrix
 // without an extra job are literals): both follow ship.yaml's go.modules.
 func TestShipRelease_whenDispatched_thenEveryModuleOffered(t *testing.T) {
 	c, err := config.Load(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(".github/workflows/ship-release.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,9 +48,7 @@ func TestShipRelease_whenDispatched_thenEveryModuleOffered(t *testing.T) {
 			} `yaml:"workflow_dispatch"`
 		} `yaml:"on"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "ship-release", &w)
 	// config cleans go.modules: options equal to the cleaned list reach release -dir clean (kit/auth).
 	want := append([]string{"ship"}, c.Go.Modules...)
 	if got := w.On.WorkflowDispatch.Inputs.Dir.Options; !slices.Equal(got, want) {
@@ -52,10 +59,6 @@ func TestShipRelease_whenDispatched_thenEveryModuleOffered(t *testing.T) {
 // CI releases on master each module ship.yaml lists, ship itself as "": a module missing here is never tagged.
 func TestCIRelease_whenMaster_thenEveryModuleReleased(t *testing.T) {
 	c, err := config.Load(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(".github/workflows/ci.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,9 +74,7 @@ func TestCIRelease_whenMaster_thenEveryModuleReleased(t *testing.T) {
 			} `yaml:"release"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "ci", &w)
 	// The check job is the only gate before ship's own tags.
 	if !slices.Contains(w.Jobs.Release.Needs, "check") {
 		t.Errorf("ci.yaml release needs %v, want check", w.Jobs.Release.Needs)
@@ -87,10 +88,6 @@ func TestCIRelease_whenMaster_thenEveryModuleReleased(t *testing.T) {
 // A consumer's PR runs check.yaml only when Dependabot opened it, never in a fork: the hook gated every other one. A
 // lost term runs what was tested already, or leaves a bump untested.
 func TestCheck_whenPullRequest_thenDependabotsAlone(t *testing.T) {
-	b, err := os.ReadFile(".github/workflows/check.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var w struct {
 		Jobs struct {
 			Check struct {
@@ -98,9 +95,7 @@ func TestCheck_whenPullRequest_thenDependabotsAlone(t *testing.T) {
 			} `yaml:"check"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "check", &w)
 	want := "github.event_name != 'pull_request' || inputs.ship != '' || " +
 		"(github.event.pull_request.user.login == 'dependabot[bot]' && !github.event.repository.fork)"
 	if w.Jobs.Check.If != want {
@@ -112,10 +107,6 @@ func TestCheck_whenPullRequest_thenDependabotsAlone(t *testing.T) {
 // only after a green gate (no !cancelled(): a red one is seen here), majors merged too; a merge dispatches CI on
 // master, whose release job runs on that. A lost needs or a broader if merges an ungated or a human's PR.
 func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
-	b, err := os.ReadFile(".github/workflows/ci.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	type job struct {
 		Needs []string          `yaml:"needs"`
 		If    string            `yaml:"if"`
@@ -126,9 +117,7 @@ func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 	var w struct {
 		Jobs map[string]job `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "ci", &w)
 	j := w.Jobs["dependabot"]
 	if !slices.Equal(j.Needs, []string{"check"}) {
 		t.Errorf("needs %v, want [check]", j.Needs)
@@ -158,10 +147,6 @@ func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 // own pushes outside a fork, only the head the gate checked, only once nothing asked for the worklist. A broader if
 // or a lost guard merges a human's PR in every repo at once.
 func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
-	b, err := os.ReadFile(".github/workflows/dependabot.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var w struct {
 		On struct {
 			WorkflowCall struct {
@@ -181,9 +166,7 @@ func TestDependabotWorkflow_whenAutoMerge_thenGuarded(t *testing.T) {
 			} `yaml:"dependabot"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "dependabot", &w)
 	// Consumers call it without majors: a default of true merges every consumer's majors unseen.
 	if d := w.On.WorkflowCall.Inputs.Majors.Default; d == nil || *d {
 		t.Error("input majors must default to false")
@@ -233,20 +216,14 @@ func TestSetupGo_whenRun_thenNewestPatchOfGoMod(t *testing.T) {
 		With map[string]string `yaml:"with"`
 	}
 	var scripts []string
-	files := []string{".github/workflows/check.yaml", ".github/workflows/release.yaml", ".github/workflows/vuln.yaml"}
+	files := []string{"check", "release", "vuln"}
 	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
 		var w struct {
 			Jobs map[string]struct {
 				Steps []step `yaml:"steps"`
 			} `yaml:"jobs"`
 		}
-		if err := yaml.Unmarshal(b, &w); err != nil {
-			t.Fatal(err)
-		}
+		readWorkflow(t, f, &w)
 		var found bool
 		for _, j := range w.Jobs {
 			for i, s := range j.Steps {
@@ -351,19 +328,13 @@ type cacheStep struct {
 // jobSteps are the steps of a workflow's one job and the job's timeout in minutes.
 func jobSteps(t *testing.T, name string) ([]cacheStep, int) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(".github/workflows", name+".yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var w struct {
 		Jobs map[string]struct {
 			Timeout int         `yaml:"timeout-minutes"`
 			Steps   []cacheStep `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, name, &w)
 	return w.Jobs[name].Steps, w.Jobs[name].Timeout
 }
 
@@ -593,10 +564,6 @@ func TestGoCacheKey_whenRun_thenTokenOrNone(t *testing.T) {
 // an unchecked commit in every repo at once; a force moves them back. The script runs as the runner does (bash -e)
 // against a stand-in gh.
 func TestCIStable_whenMasterPassed_thenMovedForwardOnly(t *testing.T) {
-	b, err := os.ReadFile(".github/workflows/ci.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var w struct {
 		Jobs map[string]struct {
 			Needs []string `yaml:"needs"`
@@ -606,9 +573,7 @@ func TestCIStable_whenMasterPassed_thenMovedForwardOnly(t *testing.T) {
 			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
-	if err := yaml.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
-	}
+	readWorkflow(t, "ci", &w)
 	j := w.Jobs["stable"]
 	if !slices.Equal(j.Needs, []string{"check"}) {
 		t.Errorf("needs %v, want [check]", j.Needs)

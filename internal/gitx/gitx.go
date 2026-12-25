@@ -35,13 +35,7 @@ func GitZ(dir string, args ...string) ([]string, error) {
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
 	}
-	var names []string
-	for _, n := range strings.Split(out.String(), "\x00") {
-		if n != "" {
-			names = append(names, n)
-		}
-	}
-	return names, nil
+	return strings.FieldsFunc(out.String(), func(r rune) bool { return r == 0 }), nil
 }
 
 // repoVars point git at one repo; git sets some of them for hooks.
@@ -70,13 +64,10 @@ func PinWorkTree() error {
 		return nil
 	}
 	top := ""
+	b, err := os.ReadFile(filepath.Join(gd, "gitdir")) //nolint:gosec // git's own pointer file
 	switch {
 	case !filepath.IsAbs(gd):
-	case fileExists(filepath.Join(gd, "gitdir")):
-		b, err := os.ReadFile(filepath.Join(gd, "gitdir")) //nolint:gosec // git's own pointer file
-		if err != nil {
-			return err
-		}
+	case err == nil:
 		link := strings.TrimSpace(string(b))
 		if !filepath.IsAbs(link) { // worktree.useRelativePaths: from the git dir, not from here
 			link = filepath.Join(Resolve(gd), link)
@@ -90,11 +81,6 @@ func PinWorkTree() error {
 			"rerun `ship hooks` (the README's ship function: stable's sha, not a lagging proxy), or set GIT_WORK_TREE", gd)
 	}
 	return os.Setenv("GIT_WORK_TREE", top)
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p) //nolint:gosec // a path inside GIT_DIR, which git itself set
-	return err == nil
 }
 
 // Root is the repo's top-level directory containing dir.
@@ -167,7 +153,7 @@ type Commit struct{ Hash, Author, Subject string }
 // Commits lists the non-merge commits of rev (a range like base..HEAD), newest first; with paths (pathspecs), only
 // those touching them.
 func Commits(root, rev string, paths ...string) ([]Commit, error) {
-	out, err := Git(root, limit([]string{"log", "--no-merges", "--format=%h%x1f%an%x1f%s", rev}, paths)...)
+	out, err := Git(root, append([]string{"log", "--no-merges", "--format=%h%x1f%an%x1f%s", rev, "--"}, paths...)...)
 	if err != nil || out == "" {
 		return nil, err
 	}
@@ -184,15 +170,7 @@ func Commits(root, rev string, paths ...string) ([]Commit, error) {
 // Messages lists the full commit messages of rev (a range like base..HEAD), oldest first, merges included; with
 // paths (pathspecs), only those touching them.
 func Messages(root, rev string, paths ...string) ([]string, error) {
-	return GitZ(root, limit([]string{"log", "--reverse", "--format=%B%x00", rev}, paths)...)
-}
-
-// limit appends paths as pathspecs after --, none when empty.
-func limit(args, paths []string) []string {
-	if len(paths) == 0 {
-		return args
-	}
-	return append(append(args, "--"), paths...)
+	return GitZ(root, append([]string{"log", "--reverse", "--format=%B%x00", rev, "--"}, paths...)...)
 }
 
 // Changed returns the lines the working tree adds or changes against base, per repo-relative path: committed,

@@ -266,7 +266,7 @@ func Ready(root string, refs []Ref) error {
 		}
 		if sha != head {
 			return fmt.Errorf("pushing %s (%s) but HEAD is %s: check out what you push, check tests HEAD",
-				r.Local, short(sha), short(head))
+				r.Local, sha[:12], head[:12])
 		}
 	}
 	dirty, err := gitx.Dirty(root)
@@ -277,11 +277,4 @@ func Ready(root string, refs []Ref) error {
 		return fmt.Errorf("uncommitted changes, check would test them, not the commit pushed:\n%s", dirty)
 	}
 	return nil
-}
-
-func short(s string) string {
-	if len(s) > 12 {
-		return s[:12]
-	}
-	return s
 }

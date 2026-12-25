@@ -1,15 +1,8 @@
 name: Cleanup images
 
 # Reusable: keep the newest tagged versions of each ghcr package, delete the rest (orphaned untagged included;
-# multi-arch and attestation children of kept images are protected; cosign signatures are never touched). A
-# caller's cleanup-images.yaml:
-#
-#   on: workflow_dispatch
-#   jobs:
-#     cleanup:
-#       uses: trick77/ship/.github/workflows/cleanup-images.yaml@master
-#       with: { packages: '["core", "core-dashboard"]'   # ghcr.io/<owner>/<repo><suffix>, as ship release names them }
-#       permissions: { contents: read, packages: write }
+# multi-arch and attestation children of kept images are protected; cosign signatures are never touched). The
+# caller is internal/scaffold/templates/cleanup-images.yaml.
 on:
   workflow_call:
     inputs:

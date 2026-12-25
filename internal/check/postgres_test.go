@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 )
 
 // fakeDocker answers run with a container id, port with a loopback port, exec (pg_isready) with $EXEC_RC.
@@ -119,9 +118,7 @@ func TestPostgres_whenCompose_thenServiceImage(t *testing.T) {
 	t.Setenv(TestDSN, "")
 	log := fakeBin(t, "docker", fakeDocker)
 	dir := t.TempDir()
-	if _, err := gitx.Git(dir, "init", "-q"); err != nil {
-		t.Fatal(err)
-	}
+	docGit(t, dir, "init", "-q")
 	r := runner{root: dir, c: &config.Config{Postgres: "compose:db"}}
 	if _, _, err := r.postgres(); err == nil || !strings.Contains(err.Error(), "compose:db: no compose file") {
 		t.Fatalf("no compose file: %v", err)

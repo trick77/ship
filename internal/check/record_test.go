@@ -232,18 +232,24 @@ func TestSaveRecord_writesIntoGitDirAndPrunes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(runs, oldest)); !os.IsNotExist(err) {
 		t.Fatalf("oldest record kept: %v", err)
 	}
-	b, err := os.ReadFile(filepath.Join(runs, strconv.FormatInt(rec.Started.UnixNano(), 10)+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got Record
-	if err := json.Unmarshal(b, &got); err != nil {
-		t.Fatal(err)
-	}
+	got := readRecord(t, filepath.Join(runs, strconv.FormatInt(rec.Started.UnixNano(), 10)+".json"))
 	if got.Head != "abc" || got.Result != "fail" || len(got.Failed) != 1 || got.Failed[0].Name != "TestX" ||
 		!got.Started.Equal(rec.Started) {
 		t.Fatalf("record read back: %+v", got)
 	}
+}
+
+func readRecord(t *testing.T, p string) Record {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec Record
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
 }
 
 func TestRun_whenStepFails_thenRecordWritten(t *testing.T) {
@@ -260,22 +266,13 @@ func TestRun_whenStepFails_thenRecordWritten(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("records: %v %v", entries, err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, ".git", RunsDir, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec Record
-	if err := json.Unmarshal(b, &rec); err != nil {
-		t.Fatal(err)
-	}
+	rec := readRecord(t, filepath.Join(dir, ".git", RunsDir, entries[0].Name()))
 	if rec.Result != "fail" || len(rec.Steps) != 1 || rec.Steps[0] != (Step{Name: "conform", Status: "fail"}) ||
 		len(rec.Head) < 40 || rec.Ended.Before(rec.Started) || rec.Dirty {
 		t.Fatalf("record: %+v", rec)
 	}
 	// An edit not committed: the run checked more than HEAD.
-	if err := os.WriteFile(filepath.Join(dir, "lib", "a.go"), []byte("package lib\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "lib/a.go", "package lib\n")
 	if err := Run(dir, c); err == nil {
 		t.Fatal("bare fixture passed the gate")
 	}
@@ -283,14 +280,7 @@ func TestRun_whenStepFails_thenRecordWritten(t *testing.T) {
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("records: %v %v", entries, err)
 	}
-	b, err = os.ReadFile(filepath.Join(dir, ".git", RunsDir, entries[1].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var dirty Record
-	if err := json.Unmarshal(b, &dirty); err != nil {
-		t.Fatal(err)
-	}
+	dirty := readRecord(t, filepath.Join(dir, ".git", RunsDir, entries[1].Name()))
 	if !dirty.Dirty || dirty.Head != rec.Head {
 		t.Fatalf("dirty record: %+v", dirty)
 	}

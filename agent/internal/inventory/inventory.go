@@ -95,7 +95,8 @@ type container struct {
 	} `json:"State"`
 }
 
-type image struct {
+// Image is what docker image inspect prints of one image.
+type Image struct {
 	ID          string   `json:"Id"`
 	RepoDigests []string `json:"RepoDigests"`
 	Config      struct {
@@ -209,20 +210,20 @@ func number(c container) int {
 
 // images inspects every image the services run in one call. A failure leaves the image's fields empty: docker
 // still prints the images it found.
-func (r Reader) images(ctx context.Context, groups map[key][]container) map[string]image {
+func (r Reader) images(ctx context.Context, groups map[key][]container) map[string]Image {
 	var ids []string
 	for _, g := range groups {
 		if id := g[0].Image; id != "" && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
-	found := map[string]image{}
+	found := map[string]Image{}
 	if len(ids) == 0 {
 		return found
 	}
 	slices.Sort(ids)
 	out, err := r.Docker.Run(ctx, docker.Env(), append([]string{"image", "inspect"}, ids...)...)
-	var imgs []image
+	var imgs []Image
 	if jsonErr := json.Unmarshal(out.Stdout, &imgs); err == nil {
 		err = jsonErr
 	}
@@ -237,7 +238,7 @@ func (r Reader) images(ctx context.Context, groups map[key][]container) map[stri
 	return found
 }
 
-func (r Reader) target(g []container, images map[string]image) Target {
+func (r Reader) target(g []container, images map[string]Image) Target {
 	c := g[0]
 	l := c.Config.Labels
 	t := Target{
@@ -276,7 +277,7 @@ func (r Reader) target(g []container, images map[string]image) Target {
 // labelReason is empty when the compose file set ship.deploy=true. Docker merges the image's labels into the
 // container's, so a label the image carries with the same value counts as the image's, not compose's: an image
 // must not opt a service in. An image that could not be inspected leaves the origin unknown: not opted in.
-func labelReason(labels map[string]string, img image, inspected bool) string {
+func labelReason(labels map[string]string, img Image, inspected bool) string {
 	switch {
 	case labels[DeployLabel] != "true":
 		return ReasonNoLabel

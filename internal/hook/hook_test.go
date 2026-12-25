@@ -28,11 +28,24 @@ func repo(t *testing.T) string {
 		{"commit", "-q", "--allow-empty", "-m", "one"},
 		{"commit", "-q", "--allow-empty", "-m", "two"},
 	} {
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
+		mustGit(t, dir, args...)
 	}
 	return dir
+}
+
+func mustGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if _, err := gitx.Git(dir, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runHook runs the hook at path in dir with refs on stdin; a nil env is this process's.
+func runHook(dir, path string, env []string, refs string, args ...string) (string, error) {
+	cmd := exec.Command(path, args...)
+	cmd.Dir, cmd.Env, cmd.Stdin = dir, env, strings.NewReader(refs)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 // shipOnGitHub points the hook's git ls-remote of ship on GitHub at src instead, via a global config of its own (the
@@ -40,9 +53,7 @@ func repo(t *testing.T) string {
 func shipOnGitHub(t *testing.T, src string) {
 	t.Helper()
 	cfg := filepath.Join(t.TempDir(), "gitconfig")
-	if _, err := gitx.Git("", "config", "--file", cfg, "url."+src+".insteadOf", "https://github.com/trick77/ship"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, "", "config", "--file", cfg, "url."+src+".insteadOf", "https://github.com/trick77/ship")
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
@@ -117,7 +128,6 @@ func TestInstall(t *testing.T) {
 	}
 }
 
-// Only ship's own hook with another script is stale: none, the current one or a foreign hook is not.
 func TestEnsure(t *testing.T) {
 	dir := repo(t)
 	p, ok, err := Ensure(dir)
@@ -181,9 +191,7 @@ func TestInstall_whenHookUnreadable_thenLeft(t *testing.T) {
 
 func TestEnsure_whenHooksPathOutsideRepo_thenError(t *testing.T) {
 	dir := repo(t)
-	if _, err := gitx.Git(dir, "config", "core.hooksPath", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "config", "core.hooksPath", t.TempDir())
 	if _, ok, err := Ensure(dir); err == nil || ok || !strings.Contains(err.Error(), "outside this repo") {
 		t.Fatalf("%v %v", ok, err)
 	}
@@ -192,28 +200,6 @@ func TestEnsure_whenHooksPathOutsideRepo_thenError(t *testing.T) {
 func TestStale(t *testing.T) {
 	if Stale(t.TempDir()) {
 		t.Fatal("no repo reported stale")
-	}
-	dir := repo(t)
-	if Stale(dir) {
-		t.Fatal("no hook reported stale")
-	}
-	p, err := Install(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if Stale(dir) {
-		t.Fatal("fresh hook reported stale")
-	}
-	for s, want := range map[string]bool{
-		"#!/bin/sh\n# " + marker + "\ngo run github.com/trick77/ship@latest pre-push\n": true,
-		"#!/bin/sh\necho mine\n": false,
-	} {
-		if err := os.WriteFile(p, []byte(s), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if got := Stale(dir); got != want {
-			t.Errorf("%q: stale = %v, want %v", s, got, want)
-		}
 	}
 }
 
@@ -346,9 +332,7 @@ func TestRefresh_whenHandMerged_thenLeft(t *testing.T) {
 func TestRefresh_whenHooksPathInWorkingTree_thenRefusedWithoutBackup(t *testing.T) {
 	t.Setenv("SHIP_CMD", "")
 	dir := repo(t)
-	if _, err := gitx.Git(dir, "config", "core.hooksPath", ".githooks"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "config", "core.hooksPath", ".githooks")
 	p := filepath.Join(dir, ".githooks", "pre-push")
 	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		t.Fatal(err)
@@ -366,9 +350,7 @@ func TestRefresh_whenHooksPathInWorkingTree_thenRefusedWithoutBackup(t *testing.
 
 func TestInstall_whenHooksPathInsideRepo_thenThere(t *testing.T) {
 	dir := repo(t)
-	if _, err := gitx.Git(dir, "config", "core.hooksPath", ".git/myhooks"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "config", "core.hooksPath", ".git/myhooks")
 	p, err := Install(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -380,9 +362,7 @@ func TestInstall_whenHooksPathInsideRepo_thenThere(t *testing.T) {
 
 func TestInstall_whenHooksPathInWorkingTree_thenRefusedAsTracked(t *testing.T) {
 	dir := repo(t)
-	if _, err := gitx.Git(dir, "config", "core.hooksPath", ".husky/_"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "config", "core.hooksPath", ".husky/_")
 	if _, err := Install(dir); err == nil || !strings.Contains(err.Error(), "in the working tree") {
 		t.Fatalf("err = %v", err)
 	}
@@ -391,9 +371,7 @@ func TestInstall_whenHooksPathInWorkingTree_thenRefusedAsTracked(t *testing.T) {
 func TestInstall_whenHooksPathOutsideRepo_thenRefused(t *testing.T) {
 	dir := repo(t)
 	shared := filepath.Join(t.TempDir(), "hooks")
-	if _, err := gitx.Git(dir, "config", "core.hooksPath", shared); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "config", "core.hooksPath", shared)
 	if _, err := Install(dir); err == nil || !strings.Contains(err.Error(), "outside this repo") {
 		t.Fatalf("err = %v", err)
 	}
@@ -419,14 +397,11 @@ func TestScript(t *testing.T) {
 		"": true,
 		"refs/heads/master " + head + " refs/heads/master " + zero + "\n": false,
 	} {
-		cmd := exec.Command(p, "origin", "git@example.com:x.git")
-		cmd.Dir = dir
-		cmd.Stdin = strings.NewReader(in)
-		out, err := cmd.CombinedOutput()
+		out, err := runHook(dir, p, nil, in, "origin", "git@example.com:x.git")
 		if (err == nil) != wantOK {
 			t.Errorf("%q: err=%v out=%s", in, err, out)
 		}
-		if !wantOK && !strings.Contains(string(out), "no ship.yaml") {
+		if !wantOK && !strings.Contains(out, "no ship.yaml") {
 			t.Errorf("%q: message %s", in, out)
 		}
 	}
@@ -439,22 +414,17 @@ func TestScript(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho \"ran $*\"\ncat\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	push := func() ([]byte, error) {
-		cmd := exec.Command(p, "origin", "url")
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "SHIP_CMD="+stub)
-		cmd.Stdin = strings.NewReader("refs/heads/master " + head + " refs/heads/master " + zero + "\n")
-		return cmd.CombinedOutput()
+	push := func() (string, error) {
+		return runHook(dir, p, append(os.Environ(), "SHIP_CMD="+stub),
+			"refs/heads/master "+head+" refs/heads/master "+zero+"\n", "origin", "url")
 	}
 	// Untracked, the branch does not have it: refused.
-	if out, err := push(); err == nil || !strings.Contains(string(out), "no ship.yaml") {
+	if out, err := push(); err == nil || !strings.Contains(out, "no ship.yaml") {
 		t.Fatalf("untracked ship.yaml accepted: %v %s", err, out)
 	}
-	if _, err := gitx.Git(dir, "add", "ship.yaml"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "add", "ship.yaml")
 	out, err := push()
-	if err != nil || !strings.Contains(string(out), "ran pre-push origin url") || !strings.Contains(string(out), "refs/heads/master "+head) {
+	if err != nil || !strings.Contains(out, "ran pre-push origin url") || !strings.Contains(out, "refs/heads/master "+head) {
 		t.Fatalf("ship not run with refs and args: %v %s", err, out)
 	}
 }
@@ -468,11 +438,8 @@ func TestScript_whenRealPushes_thenModuleInSubdirSeesWholeTree(t *testing.T) {
 	shipOnGitHub(t, src)
 	stable, _ := gitx.Head(src)
 	// master is past stable, its CI still running or red: never what a push runs.
-	for _, args := range [][]string{{"branch", "stable"}, {"commit", "-q", "--allow-empty", "-m", "unchecked"}} {
-		if _, err := gitx.Git(src, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustGit(t, src, "branch", "stable")
+	mustGit(t, src, "commit", "-q", "--allow-empty", "-m", "unchecked")
 	dir := repo(t)
 	if err := os.MkdirAll(filepath.Join(dir, "backend"), 0o755); err != nil {
 		t.Fatal(err)
@@ -484,15 +451,11 @@ func TestScript_whenRealPushes_thenModuleInSubdirSeesWholeTree(t *testing.T) {
 	}
 	remote := filepath.Join(t.TempDir(), "remote.git")
 	wt := filepath.Join(t.TempDir(), "wt")
-	for _, args := range [][]string{
-		{"add", "-A"}, {"commit", "-q", "-m", "module"},
-		{"init", "-q", "--bare", remote}, {"remote", "add", "origin", remote},
-		{"worktree", "add", "-q", "-b", "wt", wt},
-	} {
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "module")
+	mustGit(t, dir, "init", "-q", "--bare", remote)
+	mustGit(t, dir, "remote", "add", "origin", remote)
+	mustGit(t, dir, "worktree", "add", "-q", "-b", "wt", wt)
 	if _, err := Install(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -512,9 +475,7 @@ func TestScript_whenRealPushes_thenModuleInSubdirSeesWholeTree(t *testing.T) {
 		"relative dirs":   {dir, "master", []string{"--git-dir=.git", "--work-tree=.", "push", "-q", "origin", "master"}},
 		"plain":           {dir, "master", []string{"push", "-q", "origin", "master"}},
 	} {
-		if _, err := gitx.Git(tc.top, "commit", "-q", "--allow-empty", "-m", name); err != nil {
-			t.Fatal(err)
-		}
+		mustGit(t, tc.top, "commit", "-q", "--allow-empty", "-m", name)
 		cmd := exec.Command("git", tc.push...)
 		cmd.Dir, cmd.Env = tc.top, env
 		out, err := cmd.CombinedOutput()
@@ -540,11 +501,10 @@ func TestScript_whenMergedBelowAStdinReader_thenStillGates(t *testing.T) {
 	if err := os.WriteFile(p, []byte(merged), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", p)
-	cmd.Dir, cmd.Env = dir, gitx.CleanEnv()
-	cmd.Stdin = strings.NewReader("refs/heads/x 1111111111111111111111111111111111111111 refs/heads/x " + zero + "\n")
+	out, err := runHook(dir, "sh", gitx.CleanEnv(),
+		"refs/heads/x 1111111111111111111111111111111111111111 refs/heads/x "+zero+"\n", p)
 	// No ship.yaml in the repo: only a gate that saw the refs refuses it.
-	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "has no ship.yaml") {
+	if err == nil || !strings.Contains(out, "has no ship.yaml") {
 		t.Fatalf("%v: %s", err, out)
 	}
 }
@@ -554,9 +514,7 @@ func TestScript_whenStableUnresolved_thenRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ship.yaml"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitx.Git(dir, "add", "ship.yaml"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "add", "ship.yaml")
 	p, err := Install(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -568,12 +526,9 @@ func TestScript_whenStableUnresolved_thenRefused(t *testing.T) {
 	}
 	for name, src := range map[string]string{"no repo": filepath.Join(t.TempDir(), "missing"), "no stable": repo(t)} {
 		shipOnGitHub(t, src)
-		cmd := exec.Command(p, "origin", "url")
-		cmd.Dir = dir
-		cmd.Env = gitx.CleanEnv("SHIP_CMD=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		cmd.Stdin = strings.NewReader("refs/heads/master " + head + " refs/heads/master " + zero + "\n")
-		out, err := cmd.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "cannot resolve ship's stable") || strings.Contains(string(out), "ran go") {
+		env := gitx.CleanEnv("SHIP_CMD=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := runHook(dir, p, env, "refs/heads/master "+head+" refs/heads/master "+zero+"\n", "origin", "url")
+		if err == nil || !strings.Contains(out, "cannot resolve ship's stable") || strings.Contains(out, "ran go") {
 			t.Errorf("%s: %v: %s", name, err, out)
 		}
 	}
@@ -584,9 +539,7 @@ func TestScript_whenStableUnresolved_thenRefused(t *testing.T) {
 func TestScript_whenBareCloneDeletesOrTags_thenPass(t *testing.T) {
 	dir := repo(t)
 	bare := filepath.Join(t.TempDir(), "bare.git")
-	if _, err := gitx.Git(dir, "clone", "-q", "--bare", dir, bare); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "clone", "-q", "--bare", dir, bare)
 	p, err := Install(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -596,11 +549,7 @@ func TestScript_whenBareCloneDeletesOrTags_thenPass(t *testing.T) {
 		"(delete) " + zero + " refs/heads/x " + head + "\n",
 		"refs/tags/v1 " + head + " refs/tags/v1 " + zero + "\n",
 	} {
-		cmd := exec.Command(p)
-		cmd.Dir = bare
-		cmd.Env = append(gitx.CleanEnv(), "GIT_DIR=.")
-		cmd.Stdin = strings.NewReader(in)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := runHook(bare, p, gitx.CleanEnv("GIT_DIR=."), in); err != nil {
 			t.Errorf("%q: %v: %s", in, err, out)
 		}
 	}

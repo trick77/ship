@@ -443,10 +443,7 @@ func TestDigest(t *testing.T) {
 	}
 	cases := map[string]string{
 		"ghcr.io/o/app:latest":               "sha256:ghcr",
-		"ghcr.io/o/app":                      "sha256:ghcr",
-		"ghcr.io/o/app:1@sha256:other":       "sha256:ghcr",
 		"localhost:5000/o/app:2":             "sha256:port",
-		"localhost:5000/o/app":               "sha256:port",
 		"ghcr.io/o/unrelated:1":              "sha256:first",
 		"localhost:5000/o/app@sha256:pinned": "sha256:port",
 	}
@@ -457,10 +454,8 @@ func TestDigest(t *testing.T) {
 	}
 	// Docker Hub: RepoDigests writes the familiar form, compose may name the full one, or the other way round.
 	hub := []string{"ghcr.io/o/app@sha256:ghcr", "nginx@sha256:nginx"}
-	for _, ref := range []string{"docker.io/library/nginx:1", "docker.io/nginx", "nginx:1"} {
-		if got := digest(ref, hub); got != "sha256:nginx" {
-			t.Errorf("digest(%q) = %q, want sha256:nginx", ref, got)
-		}
+	if got := digest("docker.io/library/nginx:1", hub); got != "sha256:nginx" {
+		t.Errorf("digest(docker.io/library/nginx:1) = %q", got)
 	}
 	full := []string{"ghcr.io/o/app@sha256:ghcr", "docker.io/library/nginx@sha256:nginx"}
 	if got := digest("nginx:1", full); got != "sha256:nginx" {

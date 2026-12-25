@@ -91,11 +91,11 @@ type Options struct {
 	Docker      docker.Runner
 	Inventory   Finder
 	HelperImage string        // a pullable ref of the agent's own image (repo@digest); pulled when gone
-	Socket      string        // host path of the docker socket, default /var/run/docker.sock
+	Socket      string        // host path of the docker socket
 	DockerLogin string        // host path of a docker config.json with registry logins, for pull and up; empty → none
-	WaitTimeout time.Duration // for `up --wait`, default 2m
+	WaitTimeout time.Duration // for `up --wait`
 	PullTimeout time.Duration // default 10m
-	Log         *slog.Logger  // nil → slog.Default()
+	Log         *slog.Logger
 }
 
 const (
@@ -130,17 +130,8 @@ type Runner struct {
 // New returns a Runner. Cancelling ctx fails every run before its `up` and stops its config and pull helpers; an
 // `up` already running ends only on its own; at its timeout the run fails without it.
 func New(ctx context.Context, o Options) *Runner {
-	if o.Socket == "" {
-		o.Socket = "/var/run/docker.sock"
-	}
-	if o.WaitTimeout <= 0 {
-		o.WaitTimeout = 2 * time.Minute
-	}
 	if o.PullTimeout <= 0 {
 		o.PullTimeout = 10 * time.Minute
-	}
-	if o.Log == nil {
-		o.Log = slog.Default()
 	}
 	return &Runner{o: o, ctx: ctx, upGrace: time.Minute}
 }
@@ -169,10 +160,6 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	if !t.Deployable {
 		return Deploy{}, &NotDeployableError{Reason: t.Reason}
 	}
-	id, err := newID()
-	if err != nil {
-		return Deploy{}, err
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// Again under the lock that registers: a twin request may have registered while Find ran.
@@ -183,7 +170,7 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 		return Deploy{}, ErrBusy
 	}
 	d := &Deploy{
-		ID:            id,
+		ID:            newID(),
 		RequestID:     req.RequestID,
 		Project:       t.Project,
 		Service:       t.Service,
@@ -195,7 +182,7 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	r.add(d)
 	r.wg.Add(1)
 	go r.run(d, t, req)
-	return copyOf(d), nil
+	return *d, nil
 }
 
 // busy tells whether project has a run in progress. r.mu is held.
@@ -215,7 +202,7 @@ func (r *Runner) replay(req Request) (Deploy, bool, error) {
 		if d.Project != req.Project || d.Service != req.Service {
 			return Deploy{}, false, ErrRequestReused
 		}
-		c := copyOf(d)
+		c := *d
 		c.Replayed = true
 		return c, true, nil
 	}
@@ -228,7 +215,7 @@ func (r *Runner) Get(id string) (Deploy, bool) {
 	defer r.mu.Unlock()
 	for _, d := range r.ring {
 		if d.ID == id {
-			return copyOf(d), true
+			return *d, true
 		}
 	}
 	return Deploy{}, false
@@ -240,7 +227,7 @@ func (r *Runner) Last(project, service string) (Deploy, bool) {
 	defer r.mu.Unlock()
 	for i := len(r.ring) - 1; i >= 0; i-- {
 		if d := r.ring[i]; d.Project == project && d.Service == service {
-			return copyOf(d), true
+			return *d, true
 		}
 	}
 	return Deploy{}, false
@@ -282,7 +269,7 @@ func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 		} else {
 			d.State, d.After = Done, after
 		}
-		final = copyOf(d)
+		final = *d
 	})
 	r.o.Log.Info("deploy", "run_id", final.ID, "ip", req.By, "project", final.Project, "service", final.Service,
 		"image", ref, "before", final.Before.ImageID, "after", final.After.ImageID, "version", final.After.Version,
@@ -323,7 +310,7 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 		return ref, Snapshot{}, err
 	}
 	inspectCtx, inspectCancel := context.WithTimeout(r.ctx, inspectTimeout)
-	got, err := r.imageVersion(inspectCtx, ref)
+	_, got, err := r.inspectImage(inspectCtx, ref)
 	inspectCancel()
 	if err != nil {
 		err = fmt.Errorf("inspect: %w", err)
@@ -370,7 +357,7 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	if req.ExpectVersion != "" {
 		// The inventory leaves the version empty both for an image without the label and for a failed inspect.
 		if after.Version == "" {
-			if after.Version, err = r.imageVersion(upCtx, after.ImageID); err != nil {
+			if _, after.Version, err = r.inspectImage(upCtx, after.ImageID); err != nil {
 				return ref, Snapshot{}, fmt.Errorf("after: inspect: %w", err)
 			}
 		}
@@ -529,13 +516,7 @@ func (r *Runner) imageID(ref string) (string, error) {
 	return strings.TrimSpace(string(o.Stdout)), nil
 }
 
-// imageVersion reads the version label of the image that ref, a ref or an image id, names now; empty without one.
-func (r *Runner) imageVersion(ctx context.Context, ref string) (string, error) {
-	_, version, err := r.inspectImage(ctx, ref)
-	return version, err
-}
-
-// inspectImage reads id and version label of the image ref names now.
+// inspectImage reads id and version label (empty without one) of the image that ref, a ref or an image id, names now.
 func (r *Runner) inspectImage(ctx context.Context, ref string) (id, version string, err error) {
 	if ref == "" {
 		return "", "", errors.New("no image id")
@@ -544,12 +525,7 @@ func (r *Runner) inspectImage(ctx context.Context, ref string) (id, version stri
 	if err != nil {
 		return "", "", short(ctx, err)
 	}
-	var imgs []struct {
-		ID     string `json:"Id"`
-		Config struct {
-			Labels map[string]string `json:"Labels"`
-		} `json:"Config"`
-	}
+	var imgs []inventory.Image
 	if err := json.Unmarshal(o.Stdout, &imgs); err != nil {
 		return "", "", err
 	}
@@ -669,21 +645,10 @@ func snapshot(t inventory.Target) Snapshot {
 	return Snapshot{ImageID: t.ImageID, Digest: t.Digest, Version: t.Version}
 }
 
-func copyOf(d *Deploy) Deploy {
-	c := *d
-	if d.EndedAt != nil {
-		e := *d.EndedAt
-		c.EndedAt = &e
-	}
-	return c
-}
-
-func newID() (string, error) {
+func newID() string {
 	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("deploy: id: %w", err)
-	}
-	return hex.EncodeToString(b), nil
+	_, _ = rand.Read(b) // never returns an error
+	return hex.EncodeToString(b)
 }
 
 // tail keeps the last logTail bytes of the helper output.
