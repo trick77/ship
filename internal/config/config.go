@@ -414,6 +414,11 @@ func (c *Config) validate() error {
 	if c.UI != nil && c.UI.Embed != "" && !inRepo(c.UI.Embed) {
 		return fmt.Errorf("%s: ui.embed: %q is not a directory inside the repo", File, c.UI.Embed)
 	}
+	// At the root its .gitignore line would be ./, which matches nothing; check removes the file, never outside the repo.
+	if c.UI != nil && !inRepo(c.UI.LcovDir()) {
+		return fmt.Errorf("%s: ui.lcov: %q, want a file in a directory inside the repo, like coverage/ui/lcov.info",
+			File, c.UI.Lcov)
+	}
 	for i, s := range c.Steps {
 		if s.Name == "" || s.Run == "" {
 			return fmt.Errorf("%s: steps[%d] needs name and run", File, i)
@@ -492,7 +497,7 @@ var (
 	// pgImage is a tagged or digest-pinned image ref: an untagged one would be :latest, a moving target.
 	pgImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$`)
 	// pgCompose names a compose service, spelled as compose allows.
-	pgCompose = regexp.MustCompile(`^compose:[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+	pgCompose = regexp.MustCompile(`^compose:[a-zA-Z0-9._-]+$`)
 )
 
 // PostgresCompose returns the service a postgres: compose:<service> names; ok false for any other form.
