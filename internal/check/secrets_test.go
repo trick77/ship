@@ -128,6 +128,26 @@ func TestScanPatch_whenKeyFileAdded_thenHit(t *testing.T) {
 	}
 }
 
+// .gitattributes must not hide a line from the history scan: -diff and binary print no patch, a textconv another text.
+func TestSecrets_whenAttributesHideDiff_thenStillCaught(t *testing.T) {
+	for _, attr := range []string{"-diff", "binary", "diff=blank"} {
+		t.Run(attr, func(t *testing.T) {
+			dir, c := fixture(t, "", "mode: set\n", "")
+			docGit(t, dir, "config", "diff.blank.textconv", "true")
+			writeFile(t, dir, ".gitattributes", "*.lock "+attr+"\n")
+			writeFile(t, dir, "a.lock", "k "+key("sk-")+"\n")
+			docGit(t, dir, "add", "-A")
+			docGit(t, dir, "commit", "-q", "-m", "lock: add")
+			docGit(t, dir, "rm", "-q", "a.lock")
+			docGit(t, dir, "commit", "-q", "-m", "lock: drop")
+			err := (runner{root: dir, c: c}).secrets()
+			if err == nil || !strings.Contains(err.Error(), "a.lock: sk-Ab3…") {
+				t.Fatalf("key in history passed: %v", err)
+			}
+		})
+	}
+}
+
 func TestScanPatch_whenAddedLineLooksLikeHeader_thenScanned(t *testing.T) {
 	patch := "commit abc\n--- a/x\n+++ b/x\n@@ -1,0 +1,2 @@\n+++ " + key("sk-") + "\n+ok\n"
 	hits, err := scanPatch(patch)
