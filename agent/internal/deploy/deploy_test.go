@@ -388,6 +388,165 @@ func TestUnverifiedPullRetags(t *testing.T) {
 	}
 }
 
+// A pull that fails or is cancelled may have moved the tag already: the ref goes back to the image it named before.
+func TestFailedPullRetags(t *testing.T) {
+	const ref = "reg.local/app:latest"
+	failed := &docker.ExitError{Code: 1, Stderr: "manifest unknown"}
+	back := [][]string{{"tag", "sha256:old", ref}}
+	for _, tc := range []struct {
+		name     string
+		ref      string
+		expect   string
+		before   string // the ref's image before the pull, empty when absent
+		after    string // and after it, empty when the inspect fails
+		shutdown bool   // the pull hangs until the runner's context ends
+		timeout  bool   // the pull hangs until its timeout
+		tagErr   error
+		wantTags [][]string
+		want     string
+	}{
+		{name: "moved", ref: ref, expect: "1.4.0", before: "sha256:old", after: "sha256:new", wantTags: back,
+			want: "pull: exit status 1: manifest unknown"},
+		{name: "moved, re-tag fails", ref: ref, expect: "1.4.0", before: "sha256:old", after: "sha256:new",
+			tagErr: &docker.ExitError{Code: 1, Stderr: "no such image"}, wantTags: back,
+			want: "pull: exit status 1: manifest unknown; re-tag: exit status 1: no such image"},
+		{name: "moved, shutdown", ref: ref, expect: "1.4.0", before: "sha256:old", after: "sha256:new", shutdown: true,
+			wantTags: back, want: "pull: context canceled"},
+		{name: "moved, timeout", ref: ref, expect: "1.4.0", before: "sha256:old", after: "sha256:new", timeout: true,
+			wantTags: back, want: "pull: context deadline exceeded"},
+		{name: "unknown after", ref: ref, expect: "1.4.0", before: "sha256:old", wantTags: back,
+			want: "pull: exit status 1: manifest unknown"},
+		{name: "not moved", ref: ref, expect: "1.4.0", before: "sha256:old", after: "sha256:old",
+			want: "pull: exit status 1: manifest unknown"},
+		{name: "absent before", ref: ref, expect: "1.4.0", after: "sha256:new",
+			want: "pull: exit status 1: manifest unknown"},
+		{name: "digest", ref: "reg.local/app@sha256:abc", expect: "1.4.0", before: "sha256:old", after: "sha256:new",
+			want: "pull: exit status 1: manifest unknown"},
+		{name: "nothing expected", ref: ref, before: "sha256:old", after: "sha256:new",
+			want: "pull: exit status 1: manifest unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			image := tc.before
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["config"] = configures(tc.ref)
+			d.steps["id"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if err := ctx.Err(); err != nil {
+					return docker.Output{}, err
+				}
+				if image == "" {
+					return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
+				}
+				return reply(image+"\n", nil)(ctx, args)
+			}
+			d.steps["pull"] = do(func(ctx context.Context, _ []string) error {
+				image = tc.after
+				if tc.shutdown {
+					cancel()
+				}
+				if tc.shutdown || tc.timeout {
+					<-ctx.Done()
+					return errors.New("signal: killed")
+				}
+				return failed
+			})
+			d.steps["rm"] = reply("", nil)
+			d.steps["tag"] = do(func(ctx context.Context, _ []string) error { return cmp.Or(ctx.Err(), tc.tagErr) })
+			o := Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)}
+			if tc.timeout {
+				o.PullTimeout = time.Millisecond
+			}
+			got := run(t, New(ctx, o), Request{Project: "p", Service: "app", ExpectVersion: tc.expect})
+			if got.State != Failed || got.Error != tc.want || len(d.called("up")) != 0 {
+				t.Fatalf("got %+v, want error %q", got, tc.want)
+			}
+			if tags := d.called("tag"); !reflect.DeepEqual(tags, tc.wantTags) {
+				t.Fatalf("tag calls = %v, want %v", tags, tc.wantTags)
+			}
+		})
+	}
+}
+
+// upTimesOut runs a deploy of p whose up outlives its deadline, then gives later runs the default one.
+func upTimesOut(t *testing.T, r *Runner, d *fakeDocker) Deploy {
+	t.Helper()
+	up := d.steps["up"]
+	d.steps["up"] = do(func(ctx context.Context, _ []string) error {
+		<-ctx.Done()
+		return errors.New("signal: killed")
+	})
+	wait, grace := r.o.WaitTimeout, r.upGrace
+	r.o.WaitTimeout, r.upGrace = time.Millisecond, 0
+	got := run(t, r, Request{Project: "p", Service: "app"})
+	r.o.WaitTimeout, r.upGrace = wait, grace
+	d.steps["up"] = up
+	return got
+}
+
+// Removed between the old container's stop and the new one's create, up would leave the service down.
+func TestUpTimeoutLeavesHelper(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["rm"] = reply("", nil)
+	got := upTimesOut(t, newRunner(t, d, newFinder(), nil), d)
+	if rm := d.called("rm"); len(rm) != 0 {
+		t.Errorf("rm calls = %v", rm)
+	}
+	if got.State != Failed || got.Error != "up: still running after 1ms, left to finish: context deadline exceeded" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// Two ups of one project would fight over its containers, and a pull would swap the image under the first: the next
+// run waits for the one left behind before anything else.
+func TestNextRunWaitsForLeftUp(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["rm"] = reply("", nil)
+	r := newRunner(t, d, newFinder(), nil)
+	left := []string{"wait", "ship-deploy-" + upTimesOut(t, r, d).ID + "-up"}
+	req := Request{Project: "p", Service: "app"}
+
+	run(t, r, Request{Project: "q", Service: "app"})
+	if w := d.called("wait"); len(w) != 0 {
+		t.Fatalf("another project waited: %v", w)
+	}
+
+	configs := len(d.called("config"))
+	d.steps["wait"] = reply("", &docker.ExitError{Code: 1, Stderr: "daemon hiccup"})
+	if got := run(t, r, req); got.State != Failed || got.Error != "earlier up: exit status 1: daemon hiccup" {
+		t.Fatalf("wait failed: %+v", got)
+	}
+
+	d.steps["wait"] = do(func(ctx context.Context, _ []string) error {
+		<-ctx.Done()
+		return errors.New("signal: killed")
+	})
+	wait, grace := r.o.WaitTimeout, r.upGrace
+	r.o.WaitTimeout, r.upGrace = time.Millisecond, 0
+	got := run(t, r, req)
+	r.o.WaitTimeout, r.upGrace = wait, grace
+	if got.State != Failed || got.Error != "earlier up: context deadline exceeded" {
+		t.Fatalf("wait timed out: %+v", got)
+	}
+	if n := len(d.called("config")); n != configs {
+		t.Fatalf("%d helpers ran beside the earlier up", n-configs)
+	}
+
+	// --rm has removed it by now.
+	d.steps["wait"] = reply("", &docker.ExitError{Code: 1, Stderr: "Error response from daemon: No such container: x"})
+	for range 2 {
+		if got := run(t, r, req); got.State != Done {
+			t.Fatalf("after the earlier up: %+v", got)
+		}
+	}
+	if w := d.called("wait"); !reflect.DeepEqual(w, [][]string{left, left, left}) {
+		t.Fatalf("wait calls = %v, want 3 of %v", w, left)
+	}
+	if rm := d.called("rm"); len(rm) != 0 {
+		t.Fatalf("rm calls = %v", rm)
+	}
+}
+
 func TestUpFails(t *testing.T) {
 	d := &fakeDocker{steps: happySteps()}
 	d.steps["up"] = reply("up out", &docker.ExitError{Code: 1, Stderr: "container p-app-1 is unhealthy"})
