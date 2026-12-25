@@ -33,27 +33,22 @@ type job struct {
 	} `yaml:"steps"`
 }
 
-// loadWorkflow parses a workflow; nil when the file does not exist.
-func (e *env) loadWorkflow(p string) (*workflow, error) {
+// loadYAML parses p, a workflow or dependabot.yaml; nil when the file does not exist.
+func loadYAML[T any](e *env, p string) (*T, error) {
 	b, err := e.read(p)
 	if err != nil || b == nil {
 		return nil, err
 	}
-	var w workflow
-	if err := yaml.Unmarshal(b, &w); err != nil {
+	var v T
+	if err := yaml.Unmarshal(b, &v); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
-	return &w, nil
+	return &v, nil
 }
 
 // caller finds the job calling ship's reusable workflow name (any ref), sorted by job name for a stable pick.
 func (w *workflow) caller(name string) (job, bool) {
-	names := make([]string, 0, len(w.Jobs))
-	for n := range w.Jobs {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	for _, n := range names {
+	for _, n := range slices.Sorted(maps.Keys(w.Jobs)) {
 		if j := w.Jobs[n]; strings.HasPrefix(j.Uses, reusable+name+"@") {
 			return j, true
 		}
@@ -77,7 +72,7 @@ func (e *env) workflows() result {
 		callers = append(callers, struct{ file, name string }{scaffold.Cleanup, "cleanup-images.yaml"})
 	}
 	for _, c := range callers {
-		w, err := e.loadWorkflow(c.file)
+		w, err := loadYAML[workflow](e, c.file)
 		switch {
 		case err != nil:
 			fs = append(fs, finding{what: err.Error(), file: c.file})
@@ -152,7 +147,7 @@ func (e *env) releaseCaller(w *workflow, j job) []finding {
 func (e *env) foreignCleanup() []finding {
 	var fs []finding
 	for _, p := range e.workflowFiles() {
-		w, err := e.loadWorkflow(p)
+		w, err := loadYAML[workflow](e, p)
 		if err != nil {
 			fs = append(fs, finding{what: err.Error(), file: p})
 			continue
@@ -198,7 +193,7 @@ func (e *env) visibilityRule() result {
 		fs = append(fs, finding{what: fmt.Sprintf("visibility: %s, GitHub says %s", e.c.Visibility, e.vis),
 			file: "ship.yaml"})
 	}
-	w, err := e.loadWorkflow(scaffold.CI)
+	w, err := loadYAML[workflow](e, scaffold.CI)
 	if err != nil {
 		fs = append(fs, finding{what: err.Error(), file: scaffold.CI})
 	} else if w != nil {
@@ -215,7 +210,7 @@ func (e *env) visibilityRule() result {
 	if e.vis != "private" {
 		return result{findings: fs, note: e.visNote}
 	}
-	d, err := e.loadDependabot()
+	d, err := loadYAML[dependabotFile](e, scaffold.Dependabot)
 	if err != nil {
 		fs = append(fs, finding{what: err.Error(), file: scaffold.Dependabot})
 	} else if d != nil {
@@ -230,7 +225,7 @@ func (e *env) visibilityRule() result {
 			}
 		}
 	}
-	if w, err := e.loadWorkflow(scaffold.Vuln); err != nil {
+	if w, err := loadYAML[workflow](e, scaffold.Vuln); err != nil {
 		fs = append(fs, finding{what: err.Error(), file: scaffold.Vuln})
 	} else if w != nil {
 		var on map[string]yaml.Node
@@ -278,24 +273,12 @@ func (u update) groupsAll() bool {
 	return covered["major"] && covered["minor"] && covered["patch"]
 }
 
-func (e *env) loadDependabot() (*dependabotFile, error) {
-	b, err := e.read(scaffold.Dependabot)
-	if err != nil || b == nil {
-		return nil, err
-	}
-	var d dependabotFile
-	if err := yaml.Unmarshal(b, &d); err != nil {
-		return nil, fmt.Errorf("%s: %w", scaffold.Dependabot, err)
-	}
-	return &d, nil
-}
-
 // dependabot: deps-prefixed bumps (`deps: bump …`, a Go-style subject) for every ecosystem the repo has.
 func (e *env) dependabot() result {
 	if e.exists(".github/dependabot.yml") {
 		return result{findings: []finding{{what: "rename to dependabot.yaml", file: ".github/dependabot.yml"}}}
 	}
-	d, err := e.loadDependabot()
+	d, err := loadYAML[dependabotFile](e, scaffold.Dependabot)
 	switch {
 	case err != nil:
 		return result{findings: []finding{{what: err.Error(), file: scaffold.Dependabot}}}

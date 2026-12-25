@@ -350,19 +350,8 @@ func outsideBlock(have []byte) string {
 	return s
 }
 
-func lineStart(s, prefix string) int {
-	for i := 0; i < len(s); {
-		if strings.HasPrefix(s[i:], prefix) {
-			return i
-		}
-		n := strings.IndexByte(s[i:], '\n')
-		if n < 0 {
-			return -1
-		}
-		i += n + 1
-	}
-	return -1
-}
+// lineStart is the offset of the first line of s starting with prefix, -1 without one.
+func lineStart(s, prefix string) int { return strings.Index("\n"+s, "\n"+prefix) }
 
 // replaceBlock is have with its owned block replaced, or why ship cannot (Manual); neither when have has no block. A
 // marker without its other half, or a second begin before the end, leaves open where the block stops: replaced or

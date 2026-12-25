@@ -1,11 +1,13 @@
 package conform
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -166,12 +168,6 @@ func (e *env) importsDB(dir string, listed map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-// rowType is a row type found in one module: where its first scan is, where it is declared, its doc.
-type rowType struct {
-	obj *types.TypeName
-	at  token.Position
 }
 
 // modelModule loads the module at dir (./..., no tests) and checks its row types and model.go files. A package that
@@ -344,27 +340,20 @@ func deref(t types.Type) types.Type {
 	return t
 }
 
-// rowFindings: each row type outside model.go or without its Table line, by file and name.
+// rowFindings: each row type (rows: with its first scan) outside model.go or without its Table line, by file and name.
 func (e *env) rowFindings(fset *token.FileSet, rows map[*types.TypeName]token.Position, docs map[token.Pos]*ast.CommentGroup) []finding {
-	rs := make([]rowType, 0, len(rows))
-	for obj, at := range rows {
-		rs = append(rs, rowType{obj, at})
-	}
-	file := func(r rowType) string { return e.rel(fset.Position(r.obj.Pos()).Filename) }
-	slices.SortFunc(rs, func(a, b rowType) int {
-		if c := strings.Compare(file(a), file(b)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.obj.Name(), b.obj.Name())
+	file := func(obj *types.TypeName) string { return e.rel(fset.Position(obj.Pos()).Filename) }
+	objs := slices.SortedFunc(maps.Keys(rows), func(a, b *types.TypeName) int {
+		return cmp.Or(strings.Compare(file(a), file(b)), strings.Compare(a.Name(), b.Name()))
 	})
 	var fs []finding
-	for _, r := range rs {
-		f, name := file(r), r.obj.Name()
+	for _, obj := range objs {
+		f, name, at := file(obj), obj.Name(), rows[obj]
 		switch {
 		case path.Base(f) != ModelFile:
 			fs = append(fs, finding{what: fmt.Sprintf("%s is a row type (scanned at %s:%d), declare it in %s",
-				name, r.at.Filename, r.at.Line, ModelFile), file: f})
-		case !hasTableLine(docs[r.obj.Pos()]):
+				name, at.Filename, at.Line, ModelFile), file: f})
+		case !hasTableLine(docs[obj.Pos()]):
 			fs = append(fs, finding{what: fmt.Sprintf("row type %s: no %q doc line (- when it maps no one table)",
 				name, "Table: <name>"), file: f})
 		}

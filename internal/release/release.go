@@ -8,6 +8,7 @@
 package release
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -76,13 +77,7 @@ func Latest(tags []string, prefix string) Version {
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
 func less(a, b Version) bool {
-	if a.Major != b.Major {
-		return a.Major < b.Major
-	}
-	if a.Minor != b.Minor {
-		return a.Minor < b.Minor
-	}
-	return a.Patch < b.Patch
+	return cmp.Or(cmp.Compare(a.Major, b.Major), cmp.Compare(a.Minor, b.Minor), cmp.Compare(a.Patch, b.Patch)) < 0
 }
 
 // Next bumps v.

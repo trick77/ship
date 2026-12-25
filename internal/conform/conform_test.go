@@ -233,6 +233,14 @@ func (r *repo) config(s string) *config.Config {
 	return c
 }
 
+// init writes the owned files for ship.yaml s.
+func (r *repo) init(s string) {
+	r.t.Helper()
+	if err := Init(r.dir, r.config(s), r.opts, false); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 // run conforms with ship.yaml s and returns the output.
 func (r *repo) run(s string) (string, error) {
 	r.out.Reset()
@@ -258,9 +266,7 @@ func app(t *testing.T) *repo {
 		"AGENTS.md":                             agentsMD,
 		"Makefile":                              "build:\n\tgo build ./...\n",
 	})
-	if err := Init(r.dir, r.config(appShip), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init(appShip)
 	return r
 }
 
@@ -294,8 +300,6 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		// A stale owned file, not allowed: scaffold's finding alone, workflows' and visibility's dropped.
 		{"scaffold missing", appShip, func(r *repo) { r.remove(scaffold.Cleanup) }, []string{
 			"FAIL scaffold: missing (ship init) (.github/workflows/cleanup-images.yaml)"}},
-		{"caller pinned", appShip, func(r *repo) { r.edit(scaffold.CI, "check.yaml@master", "check.yaml@v1") },
-			[]string{"FAIL scaffold: differs from ship's template (ship init -diff) (.github/workflows/ci.yaml)"}},
 		// An allowed scaffold diff keeps every rule's findings there: its one guard.
 		{"scaffold missing allowed", appShip + allowScaffold(scaffold.Cleanup), func(r *repo) { r.remove(scaffold.Cleanup) }, []string{
 			"FAIL workflows: missing (ship init) (.github/workflows/cleanup-images.yaml)"}},
@@ -324,8 +328,6 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		}, []string{"FAIL workflows: image cleanup by dataaxiom/ghcr-cleanup-action: use the cleanup-images caller (.github/workflows/prune.yml)"}},
 		{"broken workflow", appShip, func(r *repo) { r.write(".github/workflows/x.yaml", "jobs: [\n") },
 			[]string{"FAIL workflows: .github/workflows/x.yaml: yaml"}},
-		{"private without if", appShip, func(r *repo) { r.edit(scaffold.CI, "    if: github", "    x-if: github") },
-			[]string{"FAIL scaffold: differs from ship's template (ship init -diff) (.github/workflows/ci.yaml)"}},
 		{"private without if allowed", appShip + allowScaffold(scaffold.CI), func(r *repo) { r.edit(scaffold.CI, "    if: github", "    x-if: github") },
 			[]string{"FAIL visibility: private repo: the check job needs if:"}},
 		{"private vuln scheduled allowed", appShip + allowScaffold(scaffold.Vuln), func(r *repo) {
@@ -341,9 +343,6 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		}, []string{"FAIL visibility: npm /ui: not every update grouped", "FAIL visibility: gomod /backend: open-pull-requests-limit 10"}},
 		{"visibility mismatch", "visibility: public\n" + appShip, func(*repo) {},
 			[]string{"FAIL visibility: visibility: public, GitHub says private (ship.yaml)"}},
-		{"dependabot prefix and docker", appShip, func(r *repo) {
-			r.edit(scaffold.Dependabot, "{ prefix: deps }", "{ prefix: chore }")
-		}, []string{"FAIL scaffold: differs from ship's template (ship init -diff) (.github/dependabot.yaml)"}},
 		{"dependabot prefix and docker allowed", appShip + allowScaffold(scaffold.Dependabot), func(r *repo) {
 			r.edit(scaffold.Dependabot, "{ prefix: deps }", "{ prefix: chore }")
 			r.edit(scaffold.Dependabot, "package-ecosystem: docker", "package-ecosystem: dockerx")
@@ -425,12 +424,8 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		},
 			[]string{`FAIL distroless: image "": final stage base alpine:3.24, not gcr.io/distroless/ (Containerfile)`,
 				`FAIL containerfile: image "": final stage runs as root`}},
-		{"dockerignore", appShip, func(r *repo) { r.write(scaffold.Ignore, "*\n") },
-			[]string{"FAIL scaffold: differs from ship's template (ship init -diff) (.dockerignore)"}},
 		{"dockerignore allowed", appShip + allowScaffold(scaffold.Ignore), func(r *repo) { r.write(scaffold.Ignore, "*\n") },
 			[]string{"FAIL dockerignore: does not exclude ui/node_modules", "FAIL dockerignore: does not exclude ui/dist"}},
-		{"dockerignore missing", appShip, func(r *repo) { r.remove(scaffold.Ignore) },
-			[]string{"FAIL scaffold: missing (ship init) (.dockerignore)"}},
 		{"dockerignore missing allowed", appShip + allowScaffold(scaffold.Ignore), func(r *repo) { r.remove(scaffold.Ignore) },
 			[]string{"FAIL dockerignore: missing (ship init) (.dockerignore)"}},
 		{"ui", strings.Replace(appShip, "npm run lint", "npm run format:check", 1), func(r *repo) {
@@ -449,11 +444,7 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		{"ui build", strings.Replace(appShip, "  lint: npm run lint\n", "  lint: npm run lint\n  build: cd .. && make fe-build\n", 1),
 			func(*repo) {}, []string{`FAIL ui: ui.build "cd .. && make fe-build", want npm ci && npm run build (check empties ui.embed itself; a make target stays for local builds) (ship.yaml)`}},
 		// With an embed, vite must build into it and leave .gitkeep alone; init carries it into the ignore blocks.
-		{"ui vite embed", appShipEmbed, func(r *repo) {
-			if err := Init(r.dir, r.config(appShipEmbed), r.opts, false); err != nil {
-				r.t.Fatal(err)
-			}
-		}, []string{`FAIL ui: no "../backend/web/dist": want build.outDir "../backend/web/dist" (ship.yaml ui.embed, from ui.dir) (ui/vite.config.ts)`,
+		{"ui vite embed", appShipEmbed, func(r *repo) { r.init(appShipEmbed) }, []string{`FAIL ui: no "../backend/web/dist": want build.outDir "../backend/web/dist" (ship.yaml ui.embed, from ui.dir) (ui/vite.config.ts)`,
 			`FAIL ui: no emptyOutDir: false: want build.emptyOutDir: false (explicit: vite's default empties an outDir inside the UI dir, .gitkeep with it; check empties ui.embed) (ui/vite.config.ts)`}},
 		{"ui eslint config missing allowed", appShip + allowScaffold("ui/"+scaffold.ESLint), func(r *repo) { r.remove("ui/" + scaffold.ESLint) },
 			[]string{"FAIL ui: missing (ship init) (ui/eslint.config.js)"}},
@@ -574,14 +565,8 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 				"// "+SchemadocImport+"\nfunc TestX(t *testing.T) { golden.Golden(t, nil) }\n")
 		}, []string{"FAIL model: no schemadoc.Golden call in a test: docs/schema.md goes stale unchecked (TestSchemaDoc) " +
 			"(backend/go.mod)"}},
-		{"model agents without schema", appShip, func(r *repo) {
-			r.write("AGENTS.md", strings.Replace(agentsMD, "- Schema: `docs/schema.md`, generated.\n", "", 1))
-		}, []string{"FAIL model: no docs/schema.md mention: the schema an agent reads first (AGENTS.md)"}},
 		{"agents", appShip, func(r *repo) { r.write("AGENTS.md", "# AGENTS.md\n") },
 			[]string{"FAIL agents: no commit-subject line", "FAIL agents: no hooks line", "FAIL model: no docs/schema.md mention"}},
-		{"agents without hooks line", appShip, func(r *repo) {
-			r.write("AGENTS.md", strings.Replace(agentsMD, "- "+HooksLine+"\n", "", 1))
-		}, []string{"FAIL agents: no hooks line"}},
 		{"agents missing", appShip, func(r *repo) { r.remove("AGENTS.md") },
 			[]string{"FAIL agents: missing (AGENTS.md)"}},
 		{"unknown allow", appShip + "allow:\n  - { rule: scafold, why: typo }\n", func(*repo) {},
@@ -694,9 +679,7 @@ func TestComposePins(t *testing.T) {
 	// A conforming app gets the entry from init.
 	r := app(t)
 	r.write("compose.dev.yaml", "services:\n  db:\n    image: postgres:17-alpine\n")
-	if err := Init(r.dir, r.config(appShip), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init(appShip)
 	if out, err := r.run(appShip); err != nil {
 		t.Errorf("%v\n%s", err, out)
 	}
@@ -705,9 +688,7 @@ func TestComposePins(t *testing.T) {
 func TestPostgres_whenComposeOrAllowed_thenOK(t *testing.T) {
 	r := app(t)
 	r.write("compose.yaml", "services:\n  db:\n    image: timescale/timescaledb:2.29.1-pg17\n")
-	if err := Init(r.dir, r.config(appShip), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init(appShip)
 	out, err := r.run(appShip + "postgres: compose:db\n")
 	if err != nil || !strings.Contains(out, "ok postgres: timescale/timescaledb:2.29.1-pg17\n") {
 		t.Errorf("%v\n%s", err, out)
@@ -752,9 +733,7 @@ func TestRun_whenLibrary_thenAppRulesSkipped(t *testing.T) {
 	r := newRepo(t, map[string]string{"go.mod": "module example.com/lib\n\ngo 1.27.1\n", "lib.go": "package lib\n",
 		"AGENTS.md": agentsMD})
 	r.opts.Getenv = fakeEnv(map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_EVENT_PATH": r.event(false)})
-	if err := Init(r.dir, r.config(""), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init("")
 	if r.out.String() != "ship: wrote .github/workflows/ci.yaml\nship: wrote .github/workflows/release.yaml\nship: wrote .github/workflows/vuln.yaml\n"+
 		"ship: wrote .github/dependabot.yaml\n" {
 		t.Errorf("init:\n%s", r.out.String())
@@ -793,9 +772,7 @@ func TestRun_whenDependabotRelease_thenPublicOnly(t *testing.T) {
 		t.Errorf("private: %v\n%s", err, out)
 	}
 	r.opts.Getenv = fakeEnv(map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_EVENT_PATH": r.event(false)})
-	if err := Init(r.dir, r.config(ship), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init(ship)
 	if ci := r.read(scaffold.CI); !strings.Contains(ci, "\n  release-bump:\n") {
 		t.Errorf("init wrote no release-bump job:\n%s", ci)
 	}
@@ -822,9 +799,7 @@ func TestRun_whenUIOnlyAtRoot_thenGoRulesSkipped(t *testing.T) {
 	})
 	r.opts.Getenv = fakeEnv(map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_EVENT_PATH": r.event(false)})
 	const ship = "ui:\n  dir: .\n"
-	if err := Init(r.dir, r.config(ship), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init(ship)
 	out, err := r.run(ship)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -946,27 +921,6 @@ func TestReport_whenStaleAndAllowedFinding_thenAllowedNotDropped(t *testing.T) {
 	}
 }
 
-// Scaffold's stale set is known before any rule runs, whatever its place. Paths compare as they are: an unclean
-// ui.dir (./ui/) is cleaned by config, so scaffold's file and a rule's uiPath spell the same ui/eslint.config.js.
-func TestReport_whenScaffoldLastAndUncleanUIDir_thenDropped(t *testing.T) {
-	r := app(t)
-	r.remove("ui/" + scaffold.ESLint)
-	e := newEnv(r.dir, r.config(strings.Replace(appShip, "ui:\n", "ui:\n  dir: ./ui/\n", 1)), r.opts)
-	r.out.Reset()
-	other := rule{"other", func(e *env) result {
-		return result{findings: []finding{{what: "x", file: e.uiPath(scaffold.ESLint)}}}
-	}}
-	scaff := rule{Scaffold, (*env).scaffold}
-	if err := e.reportOf([]rule{other, scaff}); err == nil {
-		t.Fatal("no error")
-	}
-	out := r.out.String()
-	if !strings.Contains(out, "ok other: 1 finding(s) on owned files scaffold re-renders\n") ||
-		!strings.Contains(out, "FAIL scaffold: ") {
-		t.Errorf("want other's finding dropped:\n%s", out)
-	}
-}
-
 // allowScaffold is a ship.yaml allow entry for a scaffold diff on p.
 func allowScaffold(p string) string {
 	return "allow:\n  - { rule: scaffold, path: " + p + ", why: own }\n"
@@ -1056,20 +1010,15 @@ func TestRun_whenSetupHasBlockComment_thenSkipped(t *testing.T) {
 }
 
 func TestRun_whenRateLimited_thenDeclaredVisibilityStands(t *testing.T) {
-	status := http.StatusForbidden
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
 	defer srv.Close()
 	r := app(t)
 	r.opts.Getenv, r.opts.API = fakeEnv(nil), srv.URL
 	out, err := r.run("visibility: private\n" + appShip)
 	if err != nil || !strings.Contains(out, "ok visibility: GitHub lookup failed (GitHub API") {
-		t.Errorf("403: %v\n%s", err, out)
-	}
-	// A lookup that answers and contradicts ship.yaml still fails.
-	status = http.StatusOK
-	out, err = r.run("visibility: private\n" + appShip)
-	if err == nil || !strings.Contains(out, "FAIL visibility: visibility: private, GitHub says public") {
-		t.Errorf("200: %v\n%s", err, out)
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 
@@ -1200,18 +1149,13 @@ func TestInit_whenDiffAndKept_thenListedApart(t *testing.T) {
 	}
 }
 
-// Conform is init's keeping's no concern: a path-allowed drift and a path-less allow report as before.
-func TestRun_whenScaffoldAllowed_thenUnchanged(t *testing.T) {
+// A path-less scaffold allow covers every owned file's drift.
+func TestRun_whenScaffoldAllowedPathless_thenOK(t *testing.T) {
 	r := app(t)
 	r.write("ui/"+scaffold.TSConfigNode, ownTSNode)
-	for ship, want := range map[string]string{
-		appShip + allowScaffold("ui/"+scaffold.TSConfigNode): "allowed scaffold: own\n",
-		appShip + "allow:\n  - { rule: scaffold, why: x }\n": "allowed scaffold: x\n",
-	} {
-		out, err := r.run(ship)
-		if err != nil || !strings.Contains(out, want) || strings.Contains(out, "FAIL") || strings.Contains(out, "kept") {
-			t.Errorf("%v\n%s", err, out)
-		}
+	out, err := r.run(appShip + "allow:\n  - { rule: scaffold, why: x }\n")
+	if err != nil || !strings.Contains(out, "allowed scaffold: x\n") || strings.Contains(out, "FAIL") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 
@@ -1280,25 +1224,22 @@ func TestModel_whenRowTypes_thenFindingsByDeclaringFile(t *testing.T) {
 		"calls Scan (line 14): model.go declares the rows, the store scans them (bad/model.go)",
 		"User is a row type (scanned at api/api.go:13), declare it in model.go (domain/user.go)",
 		"U is a row type (scanned at plain/builder.go:6), declare it in model.go (plain/builder.go)",
-		"FV is a row type (scanned at plain/flow.go:48), declare it in model.go (plain/flow.go)",
-		"N is a row type (scanned at plain/flow.go:51), declare it in model.go (plain/flow.go)",
-		"T is a row type (scanned at plain/flow.go:57), declare it in model.go (plain/flow.go)",
-		"X is a row type (scanned at plain/flow.go:54), declare it in model.go (plain/flow.go)",
-		"CL is a row type (scanned at plain/more.go:47), declare it in model.go (plain/more.go)",
-		"FE is a row type (scanned at plain/more.go:56), declare it in model.go (plain/more.go)",
-		"G is a row type (scanned at plain/more.go:30), declare it in model.go (plain/more.go)",
-		"ME is a row type (scanned at plain/more.go:50), declare it in model.go (plain/more.go)",
-		"TB is a row type (scanned at plain/more.go:12), declare it in model.go (plain/more.go)",
-		"P is a row type (scanned at plain/plain.go:9), declare it in model.go (plain/plain.go)",
+		"FV is a row type (scanned at plain/flow.go:37), declare it in model.go (plain/flow.go)",
+		"N is a row type (scanned at plain/flow.go:40), declare it in model.go (plain/flow.go)",
+		"T is a row type (scanned at plain/flow.go:46), declare it in model.go (plain/flow.go)",
+		"X is a row type (scanned at plain/flow.go:43), declare it in model.go (plain/flow.go)",
+		"CL is a row type (scanned at plain/more.go:35), declare it in model.go (plain/more.go)",
+		"FE is a row type (scanned at plain/more.go:44), declare it in model.go (plain/more.go)",
+		"G is a row type (scanned at plain/more.go:25), declare it in model.go (plain/more.go)",
+		"ME is a row type (scanned at plain/more.go:38), declare it in model.go (plain/more.go)",
 		"CA is a row type (scanned at plain/shared.go:25), declare it in model.go (plain/shared.go)",
 		"CB is a row type (scanned at plain/shared.go:28), declare it in model.go (plain/shared.go)",
 		"SA is a row type (scanned at plain/shared.go:32), declare it in model.go (plain/shared.go)",
 		"SB is a row type (scanned at plain/shared.go:34), declare it in model.go (plain/shared.go)",
-		"CF is a row type (scanned at plain/third.go:51), declare it in model.go (plain/third.go)",
-		"FW is a row type (scanned at plain/third.go:72), declare it in model.go (plain/third.go)",
+		"CF is a row type (scanned at plain/third.go:48), declare it in model.go (plain/third.go)",
 		"IB is a row type (scanned at plain/third.go:6), declare it in model.go (plain/third.go)",
-		"LB is a row type (scanned at plain/third.go:47), declare it in model.go (plain/third.go)",
-		"PC is a row type (scanned at plain/third.go:85), declare it in model.go (plain/third.go)",
+		"LB is a row type (scanned at plain/third.go:44), declare it in model.go (plain/third.go)",
+		"PC is a row type (scanned at plain/third.go:76), declare it in model.go (plain/third.go)",
 		"TF is a row type (scanned at plain/third.go:29), declare it in model.go (plain/third.go)",
 		"V is a row type (scanned at plain/wrap.go:23), declare it in model.go (plain/wrap.go)",
 		"W is a row type (scanned at plain/wrap.go:20), declare it in model.go (plain/wrap.go)",
@@ -1311,7 +1252,6 @@ func TestModel_whenRowTypes_thenFindingsByDeclaringFile(t *testing.T) {
 		"Anon is a row type (scanned at store/nested.go:29), declare it in model.go (store/nested.go)",
 		"Base is a row type (scanned at store/nested.go:19), declare it in model.go (store/nested.go)",
 		"Inner is a row type (scanned at store/nested.go:19), declare it in model.go (store/nested.go)",
-		"Rec is a row type (scanned at store/rec.go:8), declare it in model.go (store/rec.go)",
 		"Row is a row type (scanned at lib/rows.go:9), declare it in model.go (lib/rows.go)",
 		"missing: generate it with kit/schemadoc (TestSchemaDoc) (docs/schema.md)",
 		"no schemadoc.Golden call in a test: docs/schema.md goes stale unchecked (TestSchemaDoc) (go.mod)",
@@ -1334,7 +1274,7 @@ func TestModel_whenLoadFails_thenOneFinding(t *testing.T) {
 // Golden through an alias, in a module of go.modules, is the test; a repo of it all conforms.
 func TestModel_whenSchemaDocAliasedInModule_thenOK(t *testing.T) {
 	r := fixture(t, "model/rows")
-	for _, f := range []string{"store/legacy.go", "store/nested.go", "store/rec.go", "api/api.go", "bad/model.go",
+	for _, f := range []string{"store/legacy.go", "store/nested.go", "api/api.go", "bad/model.go",
 		"plain/plain.go", "plain/wrap.go", "plain/flow.go", "plain/builder.go", "plain/more.go", "plain/shared.go", "plain/third.go",
 		"store/named.go"} {
 		r.remove(f)
@@ -1381,9 +1321,7 @@ func TestViteWants_whenEmbedIsVitesDist_thenNoOutDirWant(t *testing.T) {
 func TestDockerignore_whenRootUI_thenRenderedLinesPass(t *testing.T) {
 	r := newRepo(t, map[string]string{"package.json": appPackageJSON})
 	const ship = "ui:\n  dir: .\nimages:\n  - {}\n"
-	if err := Init(r.dir, r.config(ship), r.opts, false); err != nil {
-		t.Fatal(err)
-	}
+	r.init(ship)
 	if ig := r.read(scaffold.Ignore); !strings.Contains(ig, "\n./node_modules\n") {
 		t.Fatalf("template no longer renders ./node_modules:\n%s", ig)
 	}

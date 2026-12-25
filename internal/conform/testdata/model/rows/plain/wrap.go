@@ -34,20 +34,3 @@ func joined(s scanner) (j J, err error) {
 	err = s.Scan(append(wDest(&j.W), boxed(stamp{}))...)
 	return
 }
-
-// O is filled by a sql.Scanner-like Scan(any) next to a row's Scan: not a row type.
-type O struct{ G int }
-
-func scanned() (o O, err error) { return o, one{}.Scan(&o.G) }
-
-type null struct{ s *string }
-
-func nullable(s *string) null { return null{s} }
-
-// R is a query's argument through a wrapper returning no scanner: not a row type.
-type R struct{ Name string }
-
-func insert(r R, exec func(args ...any)) {
-	args := []any{nullable(&r.Name)}
-	exec(args...)
-}

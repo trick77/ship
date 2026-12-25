@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/scanner"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,12 +200,7 @@ func (p Patch) Gate(min float64) error {
 		return nil
 	}
 	var b strings.Builder
-	files := make([]string, 0, len(p.Missing))
-	for f := range p.Missing {
-		files = append(files, f)
-	}
-	slices.Sort(files)
-	for _, f := range files {
+	for _, f := range slices.Sorted(maps.Keys(p.Missing)) {
 		fmt.Fprintf(&b, "\n  %s: missing lines %s", f, ranges(p.Missing[f]))
 	}
 	return fmt.Errorf("patch coverage %.1f%% of %d changed lines, min %.1f%%:%s", pct, p.Total, min, b.String())

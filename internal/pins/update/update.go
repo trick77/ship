@@ -133,9 +133,6 @@ func newer(to, cur, prefix string) bool {
 // Dependabot's (dependabot.yaml default-days), a test keeps them one.
 const cooldown = 7 * 24 * time.Hour
 
-// walk caps the releases newest tries, from the highest down.
-const walk = 10
-
 // newest is the highest of versions (prefix + X.Y.Z; others ignored) ok accepts, walking down from the highest:
 // a project releasing faster than the cooldown still moves, to its newest release old enough. errNotYet when none.
 func newest(versions []string, prefix string, ok func(v string) (bool, error)) (string, error) {
@@ -145,7 +142,7 @@ func newest(versions []string, prefix string, ok func(v string) (bool, error)) (
 			cands = append(cands, v)
 		}
 	}
-	for i := 0; i < walk && len(cands) > 0; i++ {
+	for len(cands) > 0 {
 		v := prefix + release.Latest(cands, prefix).String()
 		good, err := ok(v)
 		if err != nil {
@@ -171,7 +168,7 @@ func githubLatest(get Get, repo, prefix string, version func(tag string) string,
 	if t := os.Getenv("GITHUB_TOKEN"); t != "" {
 		h["Authorization"] = "Bearer " + t
 	}
-	// 10, walk's: no more is tried. Each release carries its assets (~100 KB): a page of 30 runs to MBs.
+	// 10: no more is tried. Each release carries its assets (~100 KB): a page of 30 runs to MBs.
 	b, err := get("https://api.github.com/repos/"+repo+"/releases?per_page=10", h)
 	if err != nil {
 		return "", err

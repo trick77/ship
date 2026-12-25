@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
 )
 
@@ -38,20 +37,12 @@ func TestNotes(t *testing.T) {
 
 func TestRun_whenTaggedBefore_thenNotesSinceThatTag(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// An annotated tag: ls-remote lists the tag object, its ^{} line the commit the notes start from.
-	git("tag", "-a", "-m", "v1", "v1.0.0")
-	git("commit", "-q", "--allow-empty", "-m", "hook: pin GIT_DIR")
-	git("commit", "-q", "--allow-empty", "-m", "no area")
-	git("push", "-q", "--no-verify", "origin", "master", "v1.0.0")
-	c, _ := config.Parse([]byte("tag_prefix: v\n"))
-	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "minor", DryRun: true}) })
+	mustGit(t, work, "tag", "-a", "-m", "v1", "v1.0.0")
+	mustGit(t, work, "commit", "-q", "--allow-empty", "-m", "hook: pin GIT_DIR")
+	mustGit(t, work, "commit", "-q", "--allow-empty", "-m", "no area")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master", "v1.0.0")
+	out, err := runDir(t, work, "", "minor")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -484,7 +484,7 @@ func (e *env) handrolled() result {
 	listed := e.listed()
 	var files []string
 	for f := range listed {
-		if strings.HasSuffix(f, ".go") && !strings.HasSuffix(f, "_test.go") && e.inModule(f, listed) {
+		if strings.HasSuffix(f, ".go") && !strings.HasSuffix(f, "_test.go") && inModuleAt(e.c.Go.Dir, f, listed) {
 			files = append(files, f)
 		}
 	}
@@ -513,13 +513,8 @@ func (e *env) handrolled() result {
 	return result{findings: fs}
 }
 
-// inModule: f belongs to the go.dir module, not to a nested one (kit in ship's repo) or a dir the go tool skips.
-func (e *env) inModule(f string, listed map[string]bool) bool {
-	return inModuleAt(e.c.Go.Dir, f, listed)
-}
-
-// inModuleAt: f belongs to the module at dir (repo-relative, slash form), not to one nested below it, nor is it a file
-// (_x.go) or in a dir the go tool skips.
+// inModuleAt: f belongs to the module at dir (repo-relative, slash form), not to one nested below it (kit in ship's
+// repo), nor is it a file (_x.go) or in a dir the go tool skips.
 func inModuleAt(dir, f string, listed map[string]bool) bool {
 	rel := f
 	if dir != "." {

@@ -141,29 +141,21 @@ func (in instr) stageRefs() []string {
 
 // closure is the final stage and every stage it builds on (FROM <stage>, stageRefs).
 func closure(stages []stage, final int) []int {
-	seen := map[int]bool{}
-	queue := []int{final}
+	need := map[int]bool{final: true}
 	var out []int
-	for len(queue) > 0 {
-		i := queue[0]
-		queue = queue[1:]
-		if seen[i] {
+	for i := final; i >= 0; i-- { // a stage refers to earlier ones only
+		if !need[i] {
 			continue
 		}
-		seen[i] = true
 		out = append(out, i)
-		if j := stageIndex(stages[:i], stages[i].base); j >= 0 {
-			queue = append(queue, j)
-		}
+		need[stageIndex(stages[:i], stages[i].base)] = true
 		for _, in := range stages[i].instrs {
 			for _, ref := range in.stageRefs() {
-				if j := stageIndex(stages[:i], ref); j >= 0 {
-					queue = append(queue, j)
-				}
+				need[stageIndex(stages[:i], ref)] = true
 			}
 		}
 	}
-	slices.Sort(out)
+	slices.Reverse(out)
 	return out
 }
 

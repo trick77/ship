@@ -6,11 +6,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TB is filled through a builder's tuple result.
-type TB struct{ A int }
-
-func (r *TB) dests() ([]any, error) { return []any{&r.A}, nil }
-
 // Ans is read by fmt.Scan, a package's Scan that reads no row: not a row type.
 type Ans struct{ Answer string }
 
@@ -32,14 +27,7 @@ func destsOf[T any](g *G) []any { return []any{&g.A} }
 // FE is filled by pgx's ForEachRow through its scans slice.
 type FE struct{ A int }
 
-func more(s scanner, rows pgx.Rows, h *helper) (tb TB, a Ans, cl CL, me ME, g G, fe FE, err error) {
-	d, err := tb.dests()
-	if err != nil {
-		return
-	}
-	if err = s.Scan(d...); err != nil {
-		return
-	}
+func more(s scanner, rows pgx.Rows, h *helper) (a Ans, cl CL, me ME, g G, fe FE, err error) {
 	if _, err = fmt.Scan(&a.Answer); err != nil {
 		return
 	}

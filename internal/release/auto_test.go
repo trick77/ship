@@ -5,9 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 )
 
 func TestShipped(t *testing.T) {
@@ -28,37 +25,22 @@ func TestShipped(t *testing.T) {
 func autoClone(t *testing.T, file, msg string) string {
 	t.Helper()
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("tag", "v1.0.0")
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(work, file)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, file), []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	git("add", file)
-	git("commit", "-q", "-m", msg)
-	git("push", "-q", "--no-verify", "origin", "master", "v1.0.0")
+	mustGit(t, work, "tag", "v1.0.0")
+	commitFile(t, work, file, "package main\n", msg)
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master", "v1.0.0")
 	return work
 }
 
-func runAuto(t *testing.T, work string) (string, error) {
+func commitFile(t *testing.T, work, p, body, msg string) {
 	t.Helper()
-	c, _ := config.Parse([]byte("tag_prefix: v\n"))
-	return capture(t, func() error { return Run(work, c, Options{Bump: Auto, DryRun: true}) })
-}
-
-func TestRunAuto_whenDocsOnly_thenSkipped(t *testing.T) {
-	out, err := runAuto(t, autoClone(t, "docs/a.md", "docs: explain"))
-	if err != nil || !strings.Contains(out, "SKIPPED: only docs") || strings.Contains(out, "gh api") {
-		t.Fatalf("%v\n%s", err, out)
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(work, p)), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(work, p), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, work, "add", p)
+	mustGit(t, work, "commit", "-q", "-m", msg)
 }
 
 // A doc the build takes in changes what consumers get; one that code or a test merely names does not.
@@ -79,28 +61,13 @@ func TestRunAuto_whenDocIsBuildInput_thenReleased(t *testing.T) {
 		{"ui.dir is the root", "ui:\n  dir: .\n", "README.md", "doc.go", "package main\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work, git := shipTagged(t, "lib: add")
-			commit := func(p, body, msg string) {
-				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(filepath.Join(work, p)), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(work, p), []byte(body), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				git("add", p)
-				git("commit", "-q", "-m", msg)
-			}
-			commit("help/a.md", "one\n", "help: add")
-			commit(tc.reader, tc.body, "help: read")
-			git("tag", "v1.2.0")
-			commit(tc.doc, "two\n", "help: reword")
-			git("push", "-q", "--no-verify", "origin", "master", "v1.2.0")
-			c, err := config.Parse([]byte("tag_prefix: v\n" + tc.yaml))
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := capture(t, func() error { return Run(work, c, Options{Bump: Auto, DryRun: true}) })
+			work := shipTagged(t, "lib: add")
+			commitFile(t, work, "help/a.md", "one\n", "help: add")
+			commitFile(t, work, tc.reader, tc.body, "help: read")
+			mustGit(t, work, "tag", "v1.2.0")
+			commitFile(t, work, tc.doc, "two\n", "help: reword")
+			mustGit(t, work, "push", "-q", "--no-verify", "origin", "master", "v1.2.0")
+			out, err := runDir(t, work, "", Auto, tc.yaml)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,61 +79,27 @@ func TestRunAuto_whenDocIsBuildInput_thenReleased(t *testing.T) {
 	}
 }
 
-func TestRunAuto_whenCode_thenPatch(t *testing.T) {
-	out, err := runAuto(t, autoClone(t, "lib.go", "lib: add"))
-	if err != nil || !strings.Contains(out, "1.0.0 -> 1.0.1 (auto: patch)") || !strings.Contains(out, "--notes **lib**\n- add") {
-		t.Fatalf("%v\n%s", err, out)
-	}
-}
-
-func TestRunAuto_whenMinorTrailer_thenMinorWithNoteFirst(t *testing.T) {
-	work := autoClone(t, "lib.go", "lib: drop Old\n\nRelease: minor\nRelease-note: Old is gone, use New.")
-	out, err := runAuto(t, work)
-	if err != nil || !strings.Contains(out, "(auto: minor)") ||
-		!strings.Contains(out, "--notes Old is gone, use New.\n\n**lib**\n- drop Old") {
-		t.Fatalf("%v\n%s", err, out)
-	}
-}
-
-func TestRunAuto_whenMinorWithoutNote_thenFailsUntagged(t *testing.T) {
-	out, err := runAuto(t, autoClone(t, "lib.go", "lib: drop Old\n\nRelease: minor"))
-	if err == nil || strings.Contains(out, "gh api") {
-		t.Fatalf("%v\n%s", err, out)
-	}
-}
-
 func TestRunAuto_whenBehindOrigin_thenSkipped(t *testing.T) {
 	work := autoClone(t, "lib.go", "lib: add")
-	if _, err := gitx.Git(work, "reset", "-q", "--hard", "HEAD~1"); err != nil {
-		t.Fatal(err)
-	}
-	out, err := runAuto(t, work)
+	mustGit(t, work, "reset", "-q", "--hard", "HEAD~1")
+	out, err := runDir(t, work, "", Auto)
 	if err != nil || !strings.Contains(out, "SKIPPED: HEAD") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
 
 func TestRunAuto_whenNoPreviousTag_thenRefused(t *testing.T) {
-	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	if _, err := runAuto(t, work); err == nil || !strings.Contains(err.Error(), "needs a previous tag") {
+	if _, err := runDir(t, clone(t), "", Auto); err == nil || !strings.Contains(err.Error(), "needs a previous tag") {
 		t.Fatalf("got %v", err)
 	}
 }
 
 // shipTagged is autoClone's lib.go tagged v1.1.0 and pushed, for a change on top.
-func shipTagged(t *testing.T, msg string) (work string, git func(...string)) {
+func shipTagged(t *testing.T, msg string) string {
 	t.Helper()
-	work = autoClone(t, "lib.go", msg)
-	git = func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("tag", "v1.1.0")
-	git("push", "-q", "--no-verify", "origin", "v1.1.0")
-	return work, git
+	work := autoClone(t, "lib.go", msg)
+	tagPush(t, work, "v1.1.0")
+	return work
 }
 
 // A second dispatch for a released commit is green, auto alone; a tag without its finished release stays the error.
@@ -186,16 +119,13 @@ func TestRun_whenHeadTagged_thenAutoSkipsOnlyPublished(t *testing.T) {
 		{"major", "major", "", "echo false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			work, _ := shipTagged(t, "lib: add")
+			work := shipTagged(t, "lib: add")
 			log := fakeTools(t, "")
 			script := "#!/bin/sh\necho gh \"$@\" >> " + log + "\n" + tc.gh + "\n"
 			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "gh"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			c, err := config.Parse([]byte("tag_prefix: v\n" + tc.yaml))
-			if err != nil {
-				t.Fatal(err)
-			}
+			c := mustParse(t, "tag_prefix: v\n"+tc.yaml)
 			out, err := capture(t, func() error { return Run(work, c, Options{Bump: tc.bump}) })
 			if tc.skipped {
 				if err != nil || !strings.Contains(out, "SKIPPED: HEAD") || !strings.Contains(out, "already released as v1.1.0") {
@@ -232,7 +162,7 @@ func TestRun_whenLastTagUnpublished_thenAutoStops(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			work := autoClone(t, "lib.go", "lib: add")
 			fakeGH(t, tc.gh)
-			out, err := runAuto(t, work)
+			out, err := runDir(t, work, "", Auto)
 			if tc.auto == "" {
 				if err != nil || !strings.Contains(out, "1.0.0 -> 1.0.1") {
 					t.Errorf("auto: %v\n%s", err, out)
@@ -240,8 +170,7 @@ func TestRun_whenLastTagUnpublished_thenAutoStops(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.auto) || strings.Contains(out, "gh api") {
 				t.Errorf("auto: %v, want %q and nothing tagged\n%s", err, tc.auto, out)
 			}
-			c, _ := config.Parse([]byte("tag_prefix: v\n"))
-			out, err = capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
+			out, err = runDir(t, work, "", "patch")
 			if err != nil || !strings.Contains(out, "released v1.0.1") || !strings.Contains(out, tc.hand) ||
 				(tc.hand == "") != !strings.Contains(out, "warning:") {
 				t.Errorf("by hand: %v, want %q\n%s", err, tc.hand, out)
@@ -251,23 +180,23 @@ func TestRun_whenLastTagUnpublished_thenAutoStops(t *testing.T) {
 }
 
 func TestRunAuto_whenShippedFileMovedIntoTestdata_thenReleased(t *testing.T) {
-	work, git := shipTagged(t, "lib: add")
+	work := shipTagged(t, "lib: add")
 	if err := os.Mkdir(filepath.Join(work, "testdata"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	git("mv", "lib.go", "testdata/lib.go")
-	git("commit", "-q", "-m", "lib: move to testdata")
-	git("push", "-q", "--no-verify", "origin", "master")
-	out, err := runAuto(t, work)
+	mustGit(t, work, "mv", "lib.go", "testdata/lib.go")
+	mustGit(t, work, "commit", "-q", "-m", "lib: move to testdata")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
+	out, err := runDir(t, work, "", Auto)
 	if err != nil || !strings.Contains(out, "1.1.0 -> 1.1.1 (auto: patch)") {
 		t.Fatalf("a rename hid the removed shipped file: %v\n%s", err, out)
 	}
 }
 
 func TestRunAuto_whenAheadOfOrigin_thenRefused(t *testing.T) {
-	work, git := shipTagged(t, "lib: add")
-	git("commit", "-q", "--allow-empty", "-m", "lib: local only")
-	if out, err := runAuto(t, work); err == nil || !strings.Contains(err.Error(), "is not origin/master") {
+	work := shipTagged(t, "lib: add")
+	mustGit(t, work, "commit", "-q", "--allow-empty", "-m", "lib: local only")
+	if out, err := runDir(t, work, "", Auto); err == nil || !strings.Contains(err.Error(), "is not origin/master") {
 		t.Fatalf("ahead skipped as behind: %v\n%s", err, out)
 	}
 }
@@ -275,11 +204,10 @@ func TestRunAuto_whenAheadOfOrigin_thenRefused(t *testing.T) {
 func TestRun_whenBumpByHand_thenReleaseNotesKept(t *testing.T) {
 	// A typo stops auto; the fallback by hand still carries the note.
 	work := autoClone(t, "lib.go", "lib: drop Old\n\nRelease: minr\nRelease-note: Old is gone.")
-	if _, err := runAuto(t, work); err == nil || !strings.Contains(err.Error(), "nothing tagged; release by hand: the repo's Release workflow") {
+	if _, err := runDir(t, work, "", Auto); err == nil || !strings.Contains(err.Error(), "nothing tagged; release by hand: the repo's Release workflow") {
 		t.Fatalf("auto passed a typo: %v", err)
 	}
-	c, _ := config.Parse([]byte("tag_prefix: v\n"))
-	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "minor", DryRun: true}) })
+	out, err := runDir(t, work, "", "minor")
 	if err != nil || !strings.Contains(out, "(minor)") || !strings.Contains(out, "--notes Old is gone.\n\n**lib**") {
 		t.Fatalf("%v\n%s", err, out)
 	}

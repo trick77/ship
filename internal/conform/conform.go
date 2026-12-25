@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -46,9 +45,8 @@ const (
 // Options are conform's outside world, injectable for tests. Zero values are the real one.
 type Options struct {
 	Out io.Writer
-	// HTTP asks GitHub for the repo's visibility; API is its base URL.
-	HTTP *http.Client
-	API  string
+	// API is GitHub's base URL, asked for the repo's visibility.
+	API string
 	// Getenv reads GITHUB_ACTIONS and GITHUB_EVENT_PATH.
 	Getenv func(string) string
 	Now    func() time.Time
@@ -57,9 +55,6 @@ type Options struct {
 func (o Options) withDefaults() Options {
 	if o.Out == nil {
 		o.Out = os.Stdout
-	}
-	if o.HTTP == nil {
-		o.HTTP = &http.Client{Timeout: 10 * time.Second}
 	}
 	if o.API == "" {
 		o.API = "https://api.github.com"
@@ -187,36 +182,31 @@ func Init(root string, c *config.Config, o Options, diff bool) error {
 	if e.renderErr != nil {
 		return e.renderErr
 	}
-	var files, kept []scaffold.File
+	var files []scaffold.File
+	kept := "" // the kept files' lines
 	for _, f := range e.files {
-		if _, ok := keptBy(c, f); ok && f.Differs() {
-			kept = append(kept, f)
+		why, ok := keptBy(c, f)
+		if !ok || !f.Differs() {
+			files = append(files, f)
 			continue
 		}
-		files = append(files, f)
-	}
-	printKept := func() {
-		for _, f := range kept {
-			why, _ := keptBy(c, f)
-			l := fmt.Sprintf("ship: kept %s (allowed: %s)", f.Path, why)
-			if f.Manual != "" {
-				l += "; " + f.Manual
-			}
-			_, _ = fmt.Fprintln(e.o.Out, l)
+		kept += fmt.Sprintf("ship: kept %s (allowed: %s)", f.Path, why)
+		if f.Manual != "" {
+			kept += "; " + f.Manual
 		}
+		kept += "\n"
 	}
 	if diff {
 		differs := scaffold.PrintDiff(e.o.Out, files)
-		if len(kept) > 0 {
-			_, _ = fmt.Fprintln(e.o.Out, "ship: kept (allowed, not written):")
+		if kept != "" {
+			_, _ = fmt.Fprint(e.o.Out, "ship: kept (allowed, not written):\n", kept)
 		}
-		printKept()
 		if differs {
 			return errors.New("init -diff: owned files differ from ship's templates (ship init writes them)")
 		}
 		return nil
 	}
-	printKept()
+	_, _ = io.WriteString(e.o.Out, kept)
 	wrote, err := scaffold.Write(root, files)
 	for _, p := range wrote {
 		_, _ = fmt.Fprintln(e.o.Out, "ship: wrote", p)
@@ -245,10 +235,9 @@ func Fix(root string, c *config.Config, o Options) error {
 	return Run(root, c, o)
 }
 
-func (e *env) report() error { return e.reportOf(rules()) }
-
-// reportOf runs rs and prints their verdicts in order.
-func (e *env) reportOf(rs []rule) error {
+// report runs the rules and prints their verdicts in order.
+func (e *env) report() error {
+	rs := rules()
 	known := map[string]bool{}
 	fails := 0
 	// stale are the owned files scaffold fails, not allowed: ship init rewrites them, so another rule's finding there

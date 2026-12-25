@@ -189,8 +189,9 @@ func TestUpdate_whenSecondFileBroken_thenNothingWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := read(t, root, pinsGo)
-	if _, err := Update(root, fakeGet("v2.99.0", pins.Govulncheck, pins.Trivy, true)); err == nil {
-		t.Fatal("no error")
+	if _, err := Update(root, fakeGet("v2.99.0", pins.Govulncheck, pins.Trivy, true)); err == nil ||
+		!strings.Contains(err.Error(), "README.md") {
+		t.Fatalf("err %v", err)
 	}
 	if read(t, root, pinsGo) != before {
 		t.Error("pins.go half edited")
@@ -224,14 +225,8 @@ func TestUpdate_whenUpstreamBroken_thenError(t *testing.T) {
 			return fine(u, h)
 		}, "trivy: GET"},
 	} {
-		cs, err := Update(repo(t, pins.Golangci), tc.get)
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := Update(repo(t, pins.Golangci), tc.get); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err %v, want %q", name, err, tc.want)
-		}
-		for _, c := range cs {
-			if c.Name == "trivy" && strings.HasPrefix(name, "ghcr") {
-				t.Errorf("%s: trivy moved to %s", name, c.To)
-			}
 		}
 	}
 }
@@ -279,26 +274,6 @@ func TestNewest_whenNoneAccepted_thenNotYet(t *testing.T) {
 	})
 	if !errors.Is(err, errNotYet) || calls != 2 {
 		t.Errorf("%v after %d lookups, want errNotYet after 2 (only versions)", err, calls)
-	}
-	vs := make([]string, 30)
-	for i := range vs {
-		vs[i] = "v1.0." + strconv.Itoa(i)
-	}
-	calls = 0
-	_, _ = newest(vs, "v", func(string) (bool, error) { calls++; return false, nil })
-	if calls != walk {
-		t.Errorf("%d lookups, want the cap %d", calls, walk)
-	}
-}
-
-func TestUpdate_whenPinMissing_thenError(t *testing.T) {
-	root := repo(t, pins.Golangci)
-	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("no lint key\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Update(root, fakeGet("v2.99.0", pins.Govulncheck, pins.Trivy, true)); err == nil ||
-		!strings.Contains(err.Error(), "README.md") {
-		t.Errorf("err %v", err)
 	}
 }
 

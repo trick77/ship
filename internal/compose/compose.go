@@ -5,6 +5,7 @@ package compose
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,13 +49,8 @@ func Parse(f string, b []byte) ([]Service, error) {
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", f, err)
 	}
-	names := make([]string, 0, len(doc.Services))
-	for n := range doc.Services {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	out := make([]Service, 0, len(names))
-	for _, n := range names {
+	out := make([]Service, 0, len(doc.Services))
+	for _, n := range slices.Sorted(maps.Keys(doc.Services)) {
 		out = append(out, Service{Name: n, Image: doc.Services[n].Image, File: f})
 	}
 	return out, nil

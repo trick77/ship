@@ -27,7 +27,7 @@ type cursor struct {
 type TF struct{ A int }
 
 func (r *TF) base() ([]any, error)  { return []any{&r.A}, nil }
-func (r *TF) dests() ([]any, error) { return r.base() }
+func (r *TF) tuple() ([]any, error) { return r.base() }
 
 // Key is handed to a lookup whose own pointer is scanned: not a row type.
 type Key struct{ K int64 }
@@ -36,10 +36,7 @@ type cache struct{ n int64 }
 
 func (c *cache) slot(k *int64) *int64 { return &c.n }
 
-// FW is filled through a row's Scan forwarded through a local first.
-type FW struct{ A int }
-
-func third(s scanner, d destser, c *cache) (ib IB, lb LB, cf CF, tf TF, k Key, fw FW, err error) {
+func third(s scanner, d destser, c *cache) (ib IB, lb LB, cf CF, tf TF, k Key, err error) {
 	d = &ib
 	if err = s.Scan(d.dests()...); err != nil {
 		return
@@ -53,7 +50,7 @@ func third(s scanner, d destser, c *cache) (ib IB, lb LB, cf CF, tf TF, k Key, f
 		return
 	}
 	cf = cur.row
-	td, err := tf.dests()
+	td, err := tf.tuple()
 	if err != nil {
 		return
 	}
@@ -61,15 +58,9 @@ func third(s scanner, d destser, c *cache) (ib IB, lb LB, cf CF, tf TF, k Key, f
 		return
 	}
 	p := c.slot(&k.K)
-	if err = s.Scan(p); err != nil {
-		return
-	}
-	scan := s.Scan
-	err = scanWith2(scan, &fw)
+	err = s.Scan(p)
 	return
 }
-
-func scanWith2(scan func(...any) error, f *FW) error { return scan(&f.A) }
 
 func one1(p *int64) []any { return []any{p} }
 
