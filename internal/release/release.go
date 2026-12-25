@@ -161,7 +161,7 @@ func Run(root string, c *config.Config, o Options) error {
 		}
 		return fmt.Errorf("-dir %s: no go.mod there", dir)
 	}
-	paths := scope(c, dir)
+	paths := Scope(c, dir)
 	// Tags as origin has them: a local-only or since-deleted tag must neither burn a number nor block a release.
 	tags, atHead, tagCommit, err := remoteTags(root, head)
 	if err != nil {

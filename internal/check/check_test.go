@@ -339,6 +339,32 @@ func TestSubjects(t *testing.T) {
 	}
 }
 
+// Each module is released from its own commits: a note in another one's does not reach its release.
+func TestSubjects_whenNoteInOtherReleaseScope_thenFail(t *testing.T) {
+	dir, c := fixture(t, "tag_prefix: v\ngo:\n  modules: [kit]\n", "mode: set\n", "")
+	t.Setenv(PRTitle, "")
+	r := runner{root: dir, c: c}
+	commit := func(p, msg string) {
+		t.Helper()
+		writeFile(t, dir, p, msg)
+		docGit(t, dir, "add", "-A")
+		docGit(t, dir, "commit", "-q", "-m", msg)
+	}
+	docGit(t, dir, "commit", "-q", "--amend", "-m", "lib: add B")
+	commit("lib/n.txt", "lib: drop A\n\nRelease: minor\nRelease-note: A is gone.")
+	if err := r.subjects(); err != nil {
+		t.Fatal(err)
+	}
+	commit("kit/n.txt", "kit: drop K\n\nRelease: minor")
+	if err := r.subjects(); err == nil || !strings.Contains(err.Error(), "release lines of kit") {
+		t.Fatalf("kit's missing note passed on the root's: %v", err)
+	}
+	commit("kit/m.txt", "kit: say so\n\nRelease-note: K is gone.")
+	if err := r.subjects(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeFile(t *testing.T, dir, p, s string) {
 	t.Helper()
 	full := filepath.Join(dir, p)

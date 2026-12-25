@@ -166,16 +166,16 @@ func TestScope_whenModules_thenExcluded(t *testing.T) {
 		{"backend/kit/auth", []string{"backend/kit/auth"}},
 		{"lib", []string{"lib"}},
 	} {
-		if got := scope(c, tc.dir); !slices.Equal(got, tc.want) {
+		if got := Scope(c, tc.dir); !slices.Equal(got, tc.want) {
 			t.Errorf("%q: %q, want %q", tc.dir, got, tc.want)
 		}
 	}
 	none, _ := config.Parse(nil)
-	if got := scope(none, ""); got != nil {
+	if got := Scope(none, ""); got != nil {
 		t.Errorf("no modules: %q, want the whole repo", got)
 	}
 	c.Images = []config.Image{{}}
-	if got := scope(c, ""); got != nil {
+	if got := Scope(c, ""); got != nil {
 		t.Errorf("images: %q, want the whole repo", got)
 	}
 }
