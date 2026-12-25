@@ -7,14 +7,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
 
-// maxCookieGroups keeps a useful group list without nearing the ~4KB cookie limit: past it the browser silently
-// drops the cookie and the user loops through login with nothing logged.
-const maxCookieGroups = 16
+const (
+	// maxCookie is what browsers allow a cookie's name and value together: past it they silently drop the cookie and
+	// the user loops through login with nothing logged.
+	maxCookie = 4096
+	// maxCookieGroups keeps a useful group list without nearing maxCookie, unless the names are long.
+	maxCookieGroups = 16
+)
 
 // SessionConfig configures Sessions.
 type SessionConfig struct {
@@ -77,16 +83,28 @@ func DeriveKey(secret, label string) []byte {
 	return sum[:]
 }
 
-// Issue writes the session cookie for c.
+// Issue writes the session cookie for c. Groups that would push it over the browsers' size limit are left out, never
+// KeepGroup; claims too large without them are an error.
 func (s *Sessions) Issue(w http.ResponseWriter, c Claims) error {
 	exp := s.now().Add(s.cfg.TTL)
-	body, err := json.Marshal(sessionPayload{Claims: trimGroups(c, s.cfg.KeepGroup), Expires: exp.Unix()})
-	if err != nil {
-		return err
+	c = trimGroups(c, s.cfg.KeepGroup)
+	for {
+		body, err := json.Marshal(sessionPayload{Claims: c, Expires: exp.Unix()})
+		if err != nil {
+			return err
+		}
+		v := base64.RawURLEncoding.EncodeToString(body)
+		v += "." + s.sign(v)
+		size := len(s.cfg.Name) + len(v)
+		if size <= maxCookie {
+			http.SetCookie(w, s.cookie(v, exp))
+			return nil
+		}
+		var ok bool
+		if c.Groups, ok = dropGroup(c.Groups, s.cfg.KeepGroup); !ok {
+			return fmt.Errorf("session cookie of %d bytes, browsers drop one over %d", size, maxCookie)
+		}
 	}
-	v := base64.RawURLEncoding.EncodeToString(body)
-	http.SetCookie(w, s.cookie(v+"."+s.sign(v), exp))
-	return nil
 }
 
 // Clear expires the cookie. Every attribute but the value matches Issue: a browser keys a cookie by name, domain and
@@ -192,6 +210,17 @@ func (s *Sessions) sign(v string) string {
 	m := hmac.New(sha256.New, s.cfg.Key)
 	m.Write([]byte(v))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// dropGroup returns groups without the last one that is not keep; false when there is none.
+func dropGroup(groups []string, keep string) ([]string, bool) {
+	for i, g := range slices.Backward(groups) {
+		if keep == "" || !strings.EqualFold(g, keep) {
+			// A copy: the slice is the caller's.
+			return slices.Concat(groups[:i], groups[i+1:]), true
+		}
+	}
+	return groups, false
 }
 
 // trimGroups caps the group list. The group the app checks must survive the cut, or a member would be rejected:
