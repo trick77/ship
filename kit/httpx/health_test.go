@@ -199,6 +199,67 @@ func TestHealthCheckHangs(t *testing.T) {
 	})
 }
 
+// A probing client that gives up says nothing about the dependency: no failure, and no restore after one.
+func TestHealthClientGone(t *testing.T) {
+	var logs bytes.Buffer
+	var down bool
+	mux := http.NewServeMux()
+	Health(mux, slog.New(slog.NewTextHandler(&logs, nil)), Check{Name: "db", Run: func(ctx context.Context) error {
+		if down {
+			return errors.New("db refused")
+		}
+		return ctx.Err()
+	}})
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if rec := probeReady(gone, mux); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the check did not see the cancel: %d", rec.Code)
+	}
+	probeReady(t.Context(), mux)
+	if logs.Len() != 0 {
+		t.Errorf("a client that left was logged: %s", logs.String())
+	}
+	// A failure seen with the client gone is logged by the next probe that stays.
+	down = true
+	probeReady(gone, mux)
+	probeReady(t.Context(), mux)
+	if n := strings.Count(logs.String(), "db refused"); n != 1 {
+		t.Errorf("failure logged %d times: %s", n, logs.String())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Healthcheck outlasts a hanging check: it reports the 503, and the server gets to log the dependency.
+func TestHealthcheckOutlastsCheckTimeout(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	synctest.Test(t, func(t *testing.T) {
+		var logs, out bytes.Buffer
+		mux := http.NewServeMux()
+		Health(mux, slog.New(slog.NewTextHandler(&logs, nil)), Check{Name: "slow", Run: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}})
+		// In memory: the fake clock stands still while a bubble waits on a real socket.
+		http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := probeReady(r.Context(), mux)
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			return rec.Result(), nil
+		})
+		if got := healthcheck("http://127.0.0.1/readyz", &out); got != 1 || out.String() != "healthcheck: 503 Service Unavailable\n" {
+			t.Errorf("healthcheck = %d %q, want the 503", got, out.String())
+		}
+		if !strings.Contains(logs.String(), "check=slow") {
+			t.Errorf("hanging check not logged: %s", logs.String())
+		}
+	})
+}
+
 // Only a direct caller on this host sees the probes: anyone else, or anything a proxy forwarded, gets 404.
 func TestHealthOnlyLocal(t *testing.T) {
 	var ran atomic.Int32
