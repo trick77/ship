@@ -110,13 +110,16 @@ type Runner struct {
 	o   Options
 	ctx context.Context
 	wg  sync.WaitGroup
+	// upGrace is what `up` gets on top of WaitTimeout, which covers its health wait alone: pull, stop, create.
+	upGrace time.Duration
 
 	mu   sync.Mutex
-	ring []*Deploy // oldest first
+	ring []*Deploy         // oldest first
+	left map[string]string // project → its `up` helper that outlived its run
 }
 
 // New returns a Runner. Cancelling ctx fails every run before its `up` and stops its config and pull helpers; an
-// `up` already running ends only on its own (or its timeout).
+// `up` already running ends only on its own; at its timeout the run fails without it.
 func New(ctx context.Context, o Options) *Runner {
 	if o.Socket == "" {
 		o.Socket = "/var/run/docker.sock"
@@ -130,7 +133,7 @@ func New(ctx context.Context, o Options) *Runner {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Runner{o: o, ctx: ctx}
+	return &Runner{o: o, ctx: ctx, upGrace: time.Minute, left: map[string]string{}}
 }
 
 // Start validates req, registers a queued run and starts it in its own goroutine. A req whose RequestID names a run
@@ -272,6 +275,9 @@ func (r *Runner) run(d *Deploy, t inventory.Target, req Request) {
 // steps runs the deploy and returns the image ref compose resolved for the service (empty when that failed).
 func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (string, Snapshot, error) {
 	r.set(d, func(d *Deploy) { d.State = Pulling })
+	if err := r.earlierUp(d.Project); err != nil {
+		return "", Snapshot{}, fmt.Errorf("earlier up: %w", err)
+	}
 	if err := r.helperPresent(out); err != nil {
 		return "", Snapshot{}, fmt.Errorf("helper image: %w", err)
 	}
@@ -281,12 +287,19 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	if err != nil {
 		return "", Snapshot{}, fmt.Errorf("config: %w", err)
 	}
-	prev := r.imageID(ref)
+	prev := r.imageID(r.ctx, ref)
 	pullCtx, pullCancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
 	err = r.helper(pullCtx, t, out, helperName(d, "pull"), "pull", t.Service)
 	pullCancel()
 	if err != nil {
-		return ref, Snapshot{}, fmt.Errorf("pull: %w", err)
+		err = fmt.Errorf("pull: %w", err)
+		// A pull that failed or was cancelled late has moved the tag already.
+		if req.ExpectVersion != "" && !r.stillNames(ref, prev) {
+			if tagErr := r.retag(ref, prev); tagErr != nil {
+				err = fmt.Errorf("%w; re-tag: %w", err, tagErr)
+			}
+		}
+		return ref, Snapshot{}, err
 	}
 	got, err := r.imageVersion(r.ctx, ref)
 	if err != nil {
@@ -312,11 +325,19 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	}
 	r.set(d, func(d *Deploy) { d.State = Starting })
 	// Outlives a cancelled runner (shutdown): compose killed mid-recreate can leave the service stopped.
-	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(r.ctx), r.o.WaitTimeout+time.Minute)
+	upTimeout := r.o.WaitTimeout + r.upGrace
+	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(r.ctx), upTimeout)
 	defer upCancel()
 	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
-	if err := r.helper(upCtx, t, out, helperName(d, "up"),
+	name := helperName(d, "up")
+	if err := r.helper(upCtx, t, out, name,
 		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
+		if upCtx.Err() != nil {
+			r.mu.Lock()
+			r.left[d.Project] = name
+			r.mu.Unlock()
+			return ref, Snapshot{}, fmt.Errorf("up: still running after %s, left to finish: %w", upTimeout, err)
+		}
 		return ref, Snapshot{}, fmt.Errorf("up: %w", err)
 	}
 	now, ok, err := r.o.Inventory.Find(upCtx, t.Project, t.Service)
@@ -347,11 +368,33 @@ func sameVersion(got, want string) bool {
 	return got != "" && strings.TrimPrefix(got, "v") == strings.TrimPrefix(want, "v")
 }
 
+// earlierUp waits, as long as an up may take, for the `up` helper an earlier run of project left running: a second up
+// would fight it over the containers, a pull would swap the image it is about to start.
+func (r *Runner) earlierUp(project string) error {
+	r.mu.Lock()
+	name := r.left[project]
+	r.mu.Unlock()
+	if name == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, r.o.WaitTimeout+r.upGrace)
+	defer cancel()
+	_, err := r.o.Docker.Run(ctx, docker.Env(), "wait", name)
+	// Gone already: --rm removes it when it exits.
+	if e, ok := errors.AsType[*docker.ExitError](err); err != nil && (!ok || !strings.Contains(e.Stderr, "No such container")) {
+		return short(ctx, err)
+	}
+	r.mu.Lock()
+	delete(r.left, project)
+	r.mu.Unlock()
+	return nil
+}
+
 // helperPresent pulls the helper's image back when the host lost it, under PullTimeout: left to the config helper's
 // `--pull missing`, the pull of the whole agent image would run inside configTimeout. Only a repo@digest is pulled:
 // a tag could name another image by now, an id cannot be pulled.
 func (r *Runner) helperPresent(out *tail) error {
-	if !strings.Contains(r.o.HelperImage, "@") || r.imageID(r.o.HelperImage) != "" {
+	if !strings.Contains(r.o.HelperImage, "@") || r.imageID(r.ctx, r.o.HelperImage) != "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
@@ -412,8 +455,8 @@ func (r *Runner) builtImage(ctx context.Context, d *Deploy, t inventory.Target, 
 }
 
 // imageID is the image ref points at now, empty when the ref is not present locally.
-func (r *Runner) imageID(ref string) string {
-	o, err := r.o.Docker.Run(r.ctx, docker.Env(), "image", "inspect", "--format", "{{.Id}}", ref)
+func (r *Runner) imageID(ctx context.Context, ref string) string {
+	o, err := r.o.Docker.Run(ctx, docker.Env(), "image", "inspect", "--format", "{{.Id}}", ref)
 	if err != nil {
 		return ""
 	}
@@ -444,6 +487,13 @@ func (r *Runner) imageVersion(ctx context.Context, ref string) (string, error) {
 	return imgs[0].Config.Labels[versionLabel], nil
 }
 
+// stillNames tells whether ref names prev now; false when docker cannot tell. Outlives a cancelled runner, as retag.
+func (r *Runner) stillNames(ref, prev string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), retagTimeout)
+	defer cancel()
+	return r.imageID(ctx, ref) == prev
+}
+
 // retag points ref back at prev, the image it named before the pull, so a later `up` cannot pick up the rejected
 // pull. Nothing to restore when the ref was absent before or is pinned by digest. Outlives a cancelled runner
 // (shutdown): the tag would stay on the rejected pull.
@@ -465,10 +515,11 @@ func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name
 }
 
 // compose runs `compose <compose...>` in a helper container under ctx, appends its stderr to out, success or not,
-// and returns its stdout. When ctx ended, the helper is removed.
+// and returns its stdout. When ctx ended, the helper is removed, except for `up`: removed between the old container's
+// stop and the new one's create, it would leave the service down.
 func (r *Runner) compose(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) ([]byte, error) {
 	o, err := r.o.Docker.Run(ctx, docker.Env(), helperArgs(r.o, t, name, compose...)...)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && compose[0] != "up" {
 		// Killing the docker client leaves the helper running: --rm only fires when the container exits.
 		rmCtx, rmCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		_, _ = r.o.Docker.Run(rmCtx, docker.Env(), "rm", "-f", name)
