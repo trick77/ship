@@ -45,6 +45,23 @@ func TestParse_whenAllowPathUnclean_thenCleaned(t *testing.T) {
 	}
 }
 
+// Findings on an image carry its containerfile as configured: an allow path must match it however either is spelled.
+func TestParse_whenContainerfileUnclean_thenCleaned(t *testing.T) {
+	for _, p := range []string{"./docker/Containerfile", "docker//Containerfile", "x/../docker/Containerfile"} {
+		c, err := Parse([]byte("images:\n  - { containerfile: " + p + " }\n" +
+			"allow:\n  - { rule: distroless, path: docker/Containerfile, why: own }\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if f := c.Images[0].Containerfile; f != "docker/Containerfile" {
+			t.Errorf("%s: containerfile %q", p, f)
+		}
+		if _, ok := c.Allowed("distroless", &c.Images[0].Suffix, c.Images[0].Containerfile); !ok {
+			t.Errorf("%s: not allowed", p)
+		}
+	}
+}
+
 func TestParse_whenAllowWithoutWhyOrBadVisibility_thenError(t *testing.T) {
 	for _, s := range []string{"allow:\n  - { rule: scaffold }\n", "allow:\n  - { why: x }\n", "visibility: internal\n",
 		"allow:\n  - { rule: scaffold, why: \"  \" }\n", "allow:\n  - { rule: scaffold, path: ../x, why: y }\n",
