@@ -1,12 +1,14 @@
 package migrate
 
-import "strings"
-
-// goose's annotations around a statement with semicolons of its own, each at the start of a line.
-const (
-	gooseBegin = "-- +goose StatementBegin"
-	gooseEnd   = "-- +goose StatementEnd"
+import (
+	"regexp"
+	"strings"
 )
+
+// goose's annotations around a statement with semicolons of its own, each on a line of its own, indented or not.
+const gooseBegin = "-- +goose StatementBegin"
+
+var gooseEndRE = regexp.MustCompile(`\n[ \t]*-- \+goose StatementEnd`)
 
 // splitStatements splits body on top-level semicolons, never on one inside a single-quoted literal (an E'…' one with
 // its backslash escapes), a double-quoted identifier, a dollar-quoted block (tagged or not), a line comment or a block
@@ -30,11 +32,11 @@ func splitStatements(body string) []string {
 	for i := 0; i < n; i++ {
 		c := body[i]
 		switch {
-		case c == '-' && (i == 0 || body[i-1] == '\n') && strings.HasPrefix(body[i:], gooseBegin):
+		case c == '-' && strings.HasPrefix(body[i:], gooseBegin) && startsLine(body, i):
 			end()
 			block, next := body[i+len(gooseBegin):], n
-			if k := strings.Index(block, "\n"+gooseEnd); k >= 0 {
-				block, next = block[:k], i+len(gooseBegin)+k+1+len(gooseEnd)
+			if loc := gooseEndRE.FindStringIndex(block); loc != nil {
+				block, next = block[:loc[0]], i+len(gooseBegin)+loc[1]
 			}
 			if len(splitStatements(block)) > 0 { // comments alone are none
 				stmts = append(stmts, strings.TrimSpace(block))
@@ -83,6 +85,12 @@ func splitStatements(body string) []string {
 	}
 	end()
 	return stmts
+}
+
+// startsLine reports whether only blanks stand before body[i] on its line.
+func startsLine(body string, i int) bool {
+	before := strings.TrimRight(body[:i], " \t")
+	return before == "" || before[len(before)-1] == '\n'
 }
 
 // blockCommentEnd is the index just past the block comment opening at body[i], nested ones included; len(body) when
