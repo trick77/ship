@@ -28,9 +28,9 @@ type stage struct {
 	instrs []instr
 }
 
-// heredoc matches a heredoc's opening (<<EOF, <<-EOF, <<'EOF') and captures its terminator; not a here-string (<<<)
-// or a shift (1<<3).
-var heredoc = regexp.MustCompile(`(?:^|[^<])<<-?["']?([A-Za-z_]\w*)`)
+// heredoc matches a heredoc's opening (<<EOF, <<-EOF, <<'EOF', a COPY's <<nginx.conf) and captures its terminator; not
+// a here-string (<<<) or a shift (1<<3).
+var heredoc = regexp.MustCompile(`(?:^|[^<])<<-?["']?([A-Za-z_.][^\s"'<>;&|()]*)`)
 
 // parseContainerfile splits a Containerfile into stages; ARGs before the first FROM go to global.
 func parseContainerfile(b []byte) (global []instr, stages []stage) {
@@ -76,16 +76,19 @@ func parseContainerfile(b []byte) (global []instr, stages []stage) {
 			continue
 		}
 		cur.WriteString(l)
-		// A heredoc's body is the RUN's script, not instructions of its own: joined with ";" so each of its lines
-		// reads as a command.
-		if strings.EqualFold(strings.Fields(cur.String() + " x")[0], "RUN") {
+		// A heredoc's body is no instructions of its own. A RUN's is its script: joined with ";" so each of its lines
+		// reads as a command. A COPY's or ADD's is a file's content: dropped.
+		switch cmd := strings.ToUpper(strings.Fields(cur.String() + " x")[0]); cmd {
+		case "RUN", "COPY", "ADD":
 			for _, m := range heredoc.FindAllStringSubmatch(cur.String(), -1) {
 				for sc.Scan() {
-					if b := strings.TrimSpace(sc.Text()); b != m[1] {
-						cur.WriteString(" ; " + b)
-						continue
+					b := strings.TrimSpace(sc.Text())
+					if b == m[1] {
+						break
 					}
-					break
+					if cmd == "RUN" {
+						cur.WriteString(" ; " + b)
+					}
 				}
 			}
 		}

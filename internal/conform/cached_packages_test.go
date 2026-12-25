@@ -103,3 +103,20 @@ func TestParseContainerfile_whenHeredoc_thenBodyJoinsTheRun(t *testing.T) {
 		t.Errorf("instrs %+v", in)
 	}
 }
+
+// A COPY or ADD heredoc's body is a file's content: a "user nginx;" in it must not pass for a USER.
+func TestParseContainerfile_whenCopyHeredoc_thenBodyIsNoInstruction(t *testing.T) {
+	for _, tc := range []struct{ cmd, open, end string }{
+		{"COPY", "<<EOF", "EOF"}, {"ADD", "<<-'EOF'", "EOF"}, {"COPY", "<<nginx-1.conf", "nginx-1.conf"}, {"COPY", "<<.env", ".env"},
+	} {
+		_, stages := parseContainerfile([]byte("FROM a:1\n" + tc.cmd + " " + tc.open +
+			" /etc/nginx/\nuser nginx;\nFROM b:1\n" + tc.end + "\nEXPOSE 80\n"))
+		if len(stages) != 1 || len(stages[0].instrs) != 2 {
+			t.Fatalf("%+v: stages %+v", tc, stages)
+		}
+		in := stages[0].instrs
+		if in[0].cmd != tc.cmd || in[0].args != tc.open+" /etc/nginx/" || in[1].cmd != "EXPOSE" {
+			t.Errorf("%+v: instrs %+v", tc, in)
+		}
+	}
+}
