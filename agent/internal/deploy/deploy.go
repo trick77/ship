@@ -101,6 +101,7 @@ const (
 	ringSize      = 50
 	logTail       = 8 << 10
 	configTimeout = 2 * time.Minute
+	retagTimeout  = 10 * time.Second
 	versionLabel  = "org.opencontainers.image.version"
 )
 
@@ -289,10 +290,16 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	}
 	got, err := r.pulledVersion(ref)
 	if err != nil {
-		return ref, Snapshot{}, fmt.Errorf("inspect: %w", err)
+		err = fmt.Errorf("inspect: %w", err)
+		if req.ExpectVersion != "" {
+			if tagErr := r.retag(ref, prev); tagErr != nil {
+				err = fmt.Errorf("%w; re-tag: %w", err, tagErr)
+			}
+		}
+		return ref, Snapshot{}, err
 	}
 	if req.ExpectVersion != "" {
-		if got == "" || strings.TrimPrefix(got, "v") != strings.TrimPrefix(req.ExpectVersion, "v") {
+		if !sameVersion(got, req.ExpectVersion) {
 			msg := fmt.Sprintf("pulled version %q, expected %q", got, req.ExpectVersion)
 			if err := r.retag(ref, prev); err != nil {
 				msg += "; re-tag: " + err.Error()
@@ -319,7 +326,16 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	case !ok:
 		return ref, Snapshot{}, errors.New("after: service gone")
 	}
+	// Under `pull_policy: always` up pulled again: the tag may have moved since the check above.
+	if req.ExpectVersion != "" && !sameVersion(now.Version, req.ExpectVersion) {
+		return ref, Snapshot{}, fmt.Errorf("started version %q, expected %q", now.Version, req.ExpectVersion)
+	}
 	return ref, snapshot(now), nil
+}
+
+// sameVersion compares ignoring a leading v; an image without a version label (got empty) never matches.
+func sameVersion(got, want string) bool {
+	return got != "" && strings.TrimPrefix(got, "v") == strings.TrimPrefix(want, "v")
 }
 
 // helperPresent pulls the helper's image back when the host lost it, under PullTimeout: left to the config helper's
@@ -417,13 +433,16 @@ func (r *Runner) pulledVersion(ref string) (string, error) {
 }
 
 // retag points ref back at prev, the image it named before the pull, so a later `up` cannot pick up the rejected
-// pull. Nothing to restore when the ref was absent before or is pinned by digest.
+// pull. Nothing to restore when the ref was absent before or is pinned by digest. Outlives a cancelled runner
+// (shutdown): the tag would stay on the rejected pull.
 func (r *Runner) retag(ref, prev string) error {
 	if strings.Contains(ref, "@") || prev == "" {
 		return nil
 	}
-	_, err := r.o.Docker.Run(r.ctx, docker.Env(), "tag", prev, ref)
-	return short(r.ctx, err)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), retagTimeout)
+	defer cancel()
+	_, err := r.o.Docker.Run(ctx, docker.Env(), "tag", prev, ref)
+	return short(ctx, err)
 }
 
 // helper is compose with its stdout appended to out too, success or not.
