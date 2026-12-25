@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // provider is a minimal OIDC provider: discovery, JWKS, and a token endpoint that checks the PKCE verifier and
@@ -261,6 +262,46 @@ func TestOIDCFailures(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tt.substr)
 			}
 		})
+	}
+}
+
+// A callback URL another site sent the browser to proves nothing: no provider error, and the login under way goes on.
+func TestOIDCForgedErrorLeavesTheLoginAlone(t *testing.T) {
+	p := newProvider(t)
+	o := newOIDC(t, p, "")
+	good := p.login(t, o, nil)
+	for _, query := range []string{"error=x", "error=x&state=forged"} {
+		forged := httptest.NewRequest(http.MethodGet, "/callback?"+query, nil)
+		for _, c := range good.Cookies() {
+			forged.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		if _, err := o.Callback(rec, forged); !errors.Is(err, ErrInvalidState) || errors.Is(err, ErrProviderDenied) {
+			t.Errorf("%s: err = %v, want %v", query, err, ErrInvalidState)
+		}
+		if got := rec.Result().Cookies(); len(got) != 0 {
+			t.Errorf("%s: cookies touched: %v", query, got)
+		}
+	}
+	if _, err := o.Callback(httptest.NewRecorder(), good); err != nil {
+		t.Errorf("the real callback after the forged ones: %v", err)
+	}
+}
+
+func TestOIDCProviderErrorIsCutAndSingleUse(t *testing.T) {
+	p := newProvider(t)
+	o := newOIDC(t, p, "")
+	req := p.login(t, o, func(q url.Values, _ *string) { q.Set("error", "access_denied"+strings.Repeat("ü", 5000)) })
+	rec := httptest.NewRecorder()
+	_, err := o.Callback(rec, req)
+	if !errors.Is(err, ErrProviderDenied) || !strings.Contains(err.Error(), "access_denied") {
+		t.Fatalf("err = %v, want %v with the provider's code", err, ErrProviderDenied)
+	}
+	if n := len(err.Error()); n > 200 || !utf8.ValidString(err.Error()) {
+		t.Errorf("error of %d bytes: %q", n, err)
+	}
+	if n := len(rec.Result().Cookies()); n != 3 {
+		t.Errorf("cleared %d transient cookies, want 3", n)
 	}
 }
 
