@@ -376,12 +376,15 @@ func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.
 				dur := time.Since(start)
 				extra := la.take()
 				// A handler that wrote nothing still answered 200: net/http sends it when the handler returns. A
-				// hijacked connection left HTTP (a websocket's handshake goes out raw): 101, not a 200 never sent.
+				// hijacked connection left HTTP (a websocket's handshake goes out raw): 101, not a 200 never sent. A
+				// panic net/http will answer by dropping the connection is a 500, not a success.
 				status := sw.status
 				switch {
 				case status != 0:
 				case sw.hijacked:
 					status = http.StatusSwitchingProtocols
+				case p != nil && !aborted:
+					status = http.StatusInternalServerError
 				default:
 					status = http.StatusOK
 				}

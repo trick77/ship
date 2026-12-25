@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -880,6 +881,45 @@ func TestAccessLogMarksAnAbortedResponse(t *testing.T) {
 	if !strings.Contains(logs.String(), "msg=http_request") || !strings.Contains(logs.String(), "aborted=true") ||
 		!strings.Contains(logs.String(), "status=200") {
 		t.Errorf("access line = %s", logs.String())
+	}
+}
+
+// A panic on its way through is no success: 500 where nothing was sent, what was sent otherwise.
+func TestAccessLogPanicIs500(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		handle func(http.ResponseWriter)
+		panics any
+		want   int
+	}{
+		{"nothing written", func(http.ResponseWriter) {}, "boom", http.StatusInternalServerError},
+		{"written", func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }, "boom", http.StatusAccepted},
+		{"hijacked", func(w http.ResponseWriter) { _, _, _ = http.NewResponseController(w).Hijack() }, "boom",
+			http.StatusSwitchingProtocols},
+		{"aborted", func(http.ResponseWriter) {}, http.ErrAbortHandler, http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			var recorded int
+			h := AccessLog(slog.New(slog.NewTextHandler(&logs, nil)), AccessLogOptions{
+				RoutineLevel: slog.LevelInfo,
+				OnRecord:     func(_ *http.Request, _ string, status int, _ time.Duration) { recorded = status },
+			})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				tt.handle(w)
+				panic(tt.panics)
+			}))
+			func() {
+				defer func() {
+					if r := recover(); r != tt.panics {
+						t.Errorf("panic passed on = %v, want %v", r, tt.panics)
+					}
+				}()
+				h.ServeHTTP(hijackRecorder{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/x", nil))
+			}()
+			if recorded != tt.want || !strings.Contains(logs.String(), "status="+strconv.Itoa(tt.want)) {
+				t.Errorf("recorded %d, want %d, line %s", recorded, tt.want, logs.String())
+			}
+		})
 	}
 }
 
