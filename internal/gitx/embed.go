@@ -5,7 +5,9 @@ import (
 	"os/exec"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // EmbeddedBy lists the Go files with a //go:embed pattern taking one of files (repo-relative): by name, by glob or
@@ -41,14 +43,32 @@ func NilIfNoMatch(err error) error {
 // matching it or a dir above it, which go:embed takes whole.
 func embeds(dir, line, file string) bool {
 	_, pats, _ := strings.Cut(strings.TrimSpace(line), "//go:embed")
-	for _, p := range strings.Fields(pats) {
-		p = strings.TrimPrefix(strings.Trim(p, "\"`"), "all:")
-		pat := path.Join(dir, p)
+	for p := ""; ; {
+		if p, pats = nextPattern(pats); p == "" {
+			return false
+		}
+		pat := path.Join(dir, strings.TrimPrefix(p, "all:"))
 		for f := file; f != "." && f != "/"; f = path.Dir(f) {
 			if ok, _ := path.Match(pat, f); ok {
 				return true
 			}
 		}
 	}
-	return false
+}
+
+// nextPattern cuts the first pattern off a //go:embed line, unquoted: a quoted one may hold spaces. "" at the end.
+func nextPattern(s string) (pattern, rest string) {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, `"`) || strings.HasPrefix(s, "`") {
+		if q, err := strconv.QuotedPrefix(s); err == nil {
+			if p, err := strconv.Unquote(q); err == nil && p != "" {
+				return p, s[len(q):]
+			}
+		}
+	}
+	end := strings.IndexFunc(s, unicode.IsSpace)
+	if end < 0 {
+		end = len(s)
+	}
+	return s[:end], s[end:]
 }

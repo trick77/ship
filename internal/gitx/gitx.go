@@ -77,7 +77,11 @@ func PinWorkTree() error {
 		if err != nil {
 			return err
 		}
-		top = filepath.Dir(strings.TrimSpace(string(b)))
+		link := strings.TrimSpace(string(b))
+		if !filepath.IsAbs(link) { // worktree.useRelativePaths: from the git dir, not from here
+			link = filepath.Join(Resolve(gd), link)
+		}
+		top = filepath.Dir(link)
 	case filepath.Base(gd) == ".git":
 		top = filepath.Dir(gd)
 	}
