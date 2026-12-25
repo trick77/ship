@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -324,6 +326,64 @@ func TestSplunkNilErrorPointer(t *testing.T) {
 		if got, ok := m[k]; !ok || got != want {
 			t.Errorf("%s = %v (present %v), want %v", k, got, ok, want)
 		}
+	}
+}
+
+// wrapErr is not nil, but its Error is a nil error's.
+type wrapErr struct{ error }
+
+type panicJSON struct{}
+
+func (panicJSON) MarshalJSON() ([]byte, error) { panic("Bearer hunter2") }
+
+// A log call never panics into its caller, as with slog's own handlers.
+func TestSplunkPanickingValue(t *testing.T) {
+	log, buf := newSplunk(slog.LevelInfo)
+	log.Info("x", "err", wrapErr{}, "v", panicJSON{}, "kept", 1)
+	m := decode(t, buf.String())
+	if s, _ := m["err"].(string); !strings.HasPrefix(s, "!PANIC: ") {
+		t.Errorf("err = %v", m["err"])
+	}
+	if m["v"] != "!PANIC: "+Redacted || m["kept"] != 1.0 {
+		t.Errorf("line = %v", m)
+	}
+}
+
+func TestSplunkFloatsWithoutAJSONNumber(t *testing.T) {
+	log, buf := newSplunk(slog.LevelInfo)
+	log.Info("x", "nan", math.NaN(), "inf", math.Inf(1), "neg", math.Inf(-1), "f", 1.5)
+	m := decode(t, buf.String())
+	for k, want := range map[string]any{"nan": "NaN", "inf": "+Inf", "neg": "-Inf", "f": 1.5} {
+		if m[k] != want {
+			t.Errorf("%s = %v, want %v", k, m[k], want)
+		}
+	}
+}
+
+// The members of an inline group are bound like attrs of their own, in every format.
+func TestBoundInlineGroups(t *testing.T) {
+	ctx := With(context.Background(), slog.Group("", "a", 1, "b", 1, slog.Group("", "n", 1)))
+	ctx = With(ctx, slog.Group("", "b", 2, "c", 2))
+	ctx = With(ctx, Err(nil), "c", 3)
+	var text, splunk, ecs bytes.Buffer
+	for _, h := range []slog.Handler{contextHandler{inner: slog.NewTextHandler(&text, nil)},
+		NewSplunkHandler(&splunk, slog.LevelInfo, "s", "e"), NewECSHandler(&ecs, slog.LevelInfo, "s", "", nil)} {
+		slog.New(h).InfoContext(ctx, "x", "a", 9, slog.String("", "v"))
+	}
+	inText := map[string]any{}
+	for k, v := range parseText(t, text.String()) {
+		inText[k] = v
+	}
+	for name, got := range map[string]map[string]any{"text": inText, "splunk": decode(t, splunk.String()),
+		"ecs": labels(t, decode(t, ecs.String()))} {
+		for k, want := range map[string]string{"a": "1", "b": "2", "c": "3", "n": "1"} {
+			if fmt.Sprint(got[k]) != want {
+				t.Errorf("%s: %s = %v, want %s", name, k, got[k], want)
+			}
+		}
+	}
+	if strings.Count(text.String(), " a=") != 1 || !strings.Contains(text.String(), `""=v`) {
+		t.Errorf("text = %s", text.String())
 	}
 }
 

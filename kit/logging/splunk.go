@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"reflect"
 	"regexp"
 	"sync"
@@ -143,7 +145,7 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 			return
 		}
 		seen[key] = true
-		writeField(&buf, key, maskValue(attrValue(v), h.redact), false)
+		writeField(&buf, key, maskedValue(v, h.redact), false)
 	})
 	buf.WriteString("}\n")
 
@@ -151,6 +153,17 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 	defer h.mu.Unlock()
 	_, err := h.w.Write(buf.Bytes())
 	return err
+}
+
+// maskedValue is v for json.Marshal, masked. A panicking Error or MarshalJSON becomes text, as in slog's own handlers,
+// rather than a panic out of the log call.
+func maskedValue(v slog.Value, mask func(string) string) (out any) {
+	defer func() {
+		if p := recover(); p != nil {
+			out = mask(fmt.Sprintf("!PANIC: %v", p))
+		}
+	}()
+	return maskValue(attrValue(v), mask)
 }
 
 // jsonString is a string in valid JSON, a key or a value.
@@ -243,6 +256,10 @@ func attrValue(v slog.Value) any {
 	case slog.KindUint64:
 		return v.Uint64()
 	case slog.KindFloat64:
+		// JSON has no number for these.
+		if f := v.Float64(); math.IsNaN(f) || math.IsInf(f, 0) {
+			return v.String()
+		}
 		return v.Float64()
 	case slog.KindBool:
 		return v.Bool()
