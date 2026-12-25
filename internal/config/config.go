@@ -336,6 +336,8 @@ func (c *Config) defaults() error {
 		if im.Containerfile == "" {
 			im.Containerfile = "Containerfile"
 		}
+		// Cleaned like allow.path: conform's findings name it as is.
+		im.Containerfile, _ = CleanDir(im.Containerfile)
 		if im.Context == "" {
 			im.Context = "."
 		}
