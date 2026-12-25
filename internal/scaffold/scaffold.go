@@ -6,6 +6,7 @@ package scaffold
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -340,6 +341,15 @@ func blockRange(have []byte) (start, end int, ok bool) {
 	return i, j + k + 1, true
 }
 
+// outsideBlock is have without its owned block: the repo's own lines.
+func outsideBlock(have []byte) string {
+	s := string(have)
+	if i, j, ok := blockRange(have); ok {
+		s = s[:i] + s[j:]
+	}
+	return s
+}
+
 func lineStart(s, prefix string) int {
 	for i := 0; i < len(s); {
 		if strings.HasPrefix(s[i:], prefix) {
@@ -383,20 +393,53 @@ func prepend(have []byte, block string) ([]byte, string) {
 }
 
 // appendBlock adds the block last, so the Makefile's default goal stays the repo's. Targets of the same name
-// outside the block would override each other: those are moved by hand.
+// outside the block, one already there or not, would override each other: those are resolved by hand.
 func appendBlock(have []byte, block string) ([]byte, string) {
-	if b, manual := replaceBlock(have, block); b != nil || manual != "" {
-		return b, manual
+	if _, manual := replaceBlock(have, block); manual != "" {
+		return nil, manual
 	}
-	for _, l := range strings.Split(string(have), "\n") {
-		for _, t := range []string{"SHIP_CMD", "check:", "hooks:", "lint:"} {
-			if strings.HasPrefix(l, t) {
-				return nil, fmt.Sprintf("Makefile has its own %s outside the %s/%s block: move it in (ship init "+
-					"then owns the block)", strings.TrimSuffix(t, ":"), Begin, End)
+	if t := ownTarget(have); t != "" {
+		return nil, fmt.Sprintf("Makefile has its own %s outside the %s/%s block: rename or remove it, the block "+
+			"brings ship's", t, Begin, End)
+	}
+	return appendPlain(have, block)
+}
+
+// ownTarget is the first name of the block's the repo's own lines define, "" for none. Beside a block already there
+// only what overrides the block's target counts: make merges a line of prerequisites alone (check: generate) into it,
+// and its SHIP_CMD ?= is made to be set.
+func ownTarget(have []byte) string {
+	_, _, hasBlock := blockRange(have)
+	lines := strings.Split(strings.ReplaceAll(outsideBlock(have), "\\\n", " "), "\n")
+	for i, l := range lines {
+		if !hasBlock && strings.HasPrefix(l, "SHIP_CMD") {
+			return "SHIP_CMD"
+		}
+		for _, t := range []string{"check", "hooks", "lint"} {
+			rest, ok := strings.CutPrefix(l, t+":")
+			if ok && (!hasBlock || strings.HasPrefix(rest, ":") || hasRecipe(rest, lines[i+1:])) {
+				return t
 			}
 		}
 	}
-	return appendPlain(have, block)
+	return ""
+}
+
+// hasRecipe: a rule has one behind a ; or on the next line that is neither blank nor a comment. rest is what follows
+// the target's colon, below the lines after it.
+func hasRecipe(rest string, below []string) bool {
+	rest, _, _ = strings.Cut(rest, "#")
+	if strings.Contains(rest, ";") {
+		return true
+	}
+	for _, l := range below {
+		if t := strings.TrimSpace(l); strings.HasPrefix(l, "\t") && t != "" {
+			return true
+		} else if t != "" && !strings.HasPrefix(t, "#") {
+			return false
+		}
+	}
+	return false
 }
 
 // appendPlain adds the block last, the repo's lines above it: in a .gitignore later lines win, so the block's
@@ -419,14 +462,11 @@ func appendPlain(have []byte, block string) ([]byte, string) {
 // dir is empty. Anchored (a slash at the start or inside: /dir, backend/web/, /backend/) it names dir or an ancestor
 // from the root; unanchored (dist, dist/, **/dist, **/web/dist) a path git matches at any depth, so the tail of dir
 // or of an ancestor. dir/* and the like are patterns below the dir: git re-includes under those. Literal names only,
-// no other globs.
+// no other globs. The last line naming a directory decides for it, a ! line re-includes it (never a dir below one still
+// ignored).
 func ignoresDir(have []byte, dir string) string {
 	if dir == "" {
 		return ""
-	}
-	s := string(have)
-	if i, j, ok := blockRange(have); ok {
-		s = s[:i] + s[j:]
 	}
 	// dirs is dir and every dir above it: backend, backend/web, backend/web/dist.
 	var dirs []string
@@ -436,26 +476,29 @@ func ignoresDir(have []byte, dir string) string {
 		}
 	}
 	dirs = append(dirs, dir)
-	for _, l := range strings.Split(s, "\n") {
+	by := make([]string, len(dirs)) // the line ignoring each dir, "" for none
+	for _, l := range strings.Split(outsideBlock(have), "\n") {
 		t := strings.TrimSpace(l)
-		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "!") {
+		if t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		p := strings.TrimSuffix(t, "/")
+		p, negated := strings.CutPrefix(t, "!")
+		p = strings.TrimSuffix(p, "/")
 		q, deep := strings.CutPrefix(p, "**/")
 		if !deep && !strings.Contains(p, "/") {
 			q, deep = p, true
 		}
-		if slices.ContainsFunc(dirs, func(d string) bool {
-			if deep {
-				return d == q || strings.HasSuffix(d, "/"+q)
+		for i, d := range dirs {
+			switch {
+			case deep && d != q && !strings.HasSuffix(d, "/"+q), !deep && d != strings.TrimPrefix(p, "/"):
+			case negated:
+				by[i] = ""
+			default:
+				by[i] = t
 			}
-			return d == strings.TrimPrefix(p, "/")
-		}) {
-			return t
 		}
 	}
-	return ""
+	return cmp.Or(by...)
 }
 
 // Write writes every file that differs and ship can render; it returns the paths written.
