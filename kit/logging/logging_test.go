@@ -3,6 +3,7 @@ package logging
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -262,6 +263,29 @@ func TestSplunkMasksByDefaultWithoutCutting(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"n":{"b":12345678901234567890,"a":"x"}`) {
 		t.Error("a value without a secret was rewritten")
+	}
+}
+
+// textID is bytes that print themselves, as net.IP does: json asks MarshalText, not base64.
+type textID []byte
+
+func (textID) MarshalText() ([]byte, error) { return []byte("id-1"), nil }
+
+func TestSplunkWritesBytesAsMaskedText(t *testing.T) {
+	log, buf := newSplunk(slog.LevelInfo)
+	const secret = "Authorization: Bearer hunter2"
+	log.Info("upstream", "body", []byte(secret), "raw", rawBody(secret), "bad", []byte("a\xffb"), "none", []byte(nil),
+		"id", textID{1})
+	if out := buf.String(); strings.Contains(out, "hunter2") ||
+		strings.Contains(out, base64.StdEncoding.EncodeToString([]byte(secret))) {
+		t.Errorf("secret in line: %s", out)
+	}
+	m := decode(t, buf.String())
+	for k, want := range map[string]any{"body": "Authorization: " + Redacted, "raw": "Authorization: " + Redacted,
+		"bad": "a\ufffdb", "none": nil, "id": "id-1"} {
+		if got, ok := m[k]; !ok || got != want {
+			t.Errorf("%s = %#v (present %v), want %#v", k, got, ok, want)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package logging
 import (
 	"bytes"
 	"context"
+	"encoding"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -27,8 +28,9 @@ var ownKeys = map[string]bool{
 
 // SplunkHandler writes one JSON object per line: timestamp, msg, log_level, service, env, then the context's bound
 // attrs, the handler's own and the record's. Groups, WithGroup's and slog.Group values alike, flatten to dotted keys
-// (a group with an empty key inlines, an empty group is dropped). Secrets are masked (Redact), inside lists and objects
-// too. Safe for concurrent use.
+// (a group with an empty key inlines, an empty group is dropped). Secrets are masked (Redact), in the strings of lists
+// and objects too; a []byte attr is written as text, but one inside another value stays base64, unmasked. Safe for
+// concurrent use.
 type SplunkHandler struct {
 	mu      *sync.Mutex
 	w       io.Writer
@@ -231,7 +233,7 @@ func writeField(buf *bytes.Buffer, key string, v any, first bool) {
 }
 
 // attrValue turns a slog value into what json.Marshal renders the way the format wants: durations as their string,
-// errors as text, times in UTC, a nil pointer as null. Groups never get here: Handle flattens them.
+// errors and bytes as text, times in UTC, a nil pointer as null. Groups never get here: Handle flattens them.
 func attrValue(v slog.Value) any {
 	switch v.Kind() {
 	case slog.KindString:
@@ -256,8 +258,22 @@ func attrValue(v slog.Value) any {
 		if err, ok := a.(error); ok {
 			return err.Error()
 		}
+		if isBase64(a) {
+			return anyText(a)
+		}
 		return a
 	}
+}
+
+// isBase64 reports whether json renders a as base64, which hides a secret from the patterns: bytes without a JSON or
+// text form of their own. nil bytes are null.
+func isBase64(a any) bool {
+	switch a.(type) {
+	case json.Marshaler, encoding.TextMarshaler:
+		return false
+	}
+	rv := reflect.ValueOf(a)
+	return rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 && !rv.IsNil()
 }
 
 // isNil reports whether a is nil or a nil pointer, whose Error or String method would mostly panic.
