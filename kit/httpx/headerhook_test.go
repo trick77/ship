@@ -25,34 +25,18 @@ func htmlOnly(t *testing.T, h http.HandlerFunc, inner ...func(http.Handler) http
 	return res.Header, string(b)
 }
 
-// noReadFromMiddleware hands next a writer without ReadFrom, as a service's own wrapper may.
-func noReadFromMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(noReaderFrom{w}, r) })
-}
-
-// An untyped page gets CSP however the handler cuts it: small writes, a copy behind a wrapper without ReadFrom. The
-// hook decides on the head net/http sniffs, not on the first write.
-func TestHeaderHookDecidesOnTheSniffedHead(t *testing.T) {
-	page := "<!doctype html><p>page"
-	for name, tt := range map[string]struct {
-		h     http.HandlerFunc
-		inner []func(http.Handler) http.Handler
-	}{
-		"small writes": {h: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, "<")
-			_, _ = io.WriteString(w, "!doctype html><p>page")
-		}},
-		"copy behind a wrapper without ReadFrom": {h: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.Copy(w, &slowReader{chunks: []string{"<", "!doctype html>", "<p>page"}})
-		}, inner: []func(http.Handler) http.Handler{noReadFromMiddleware}},
-	} {
-		hdr, body := htmlOnly(t, tt.h, tt.inner...)
-		if body != page || !strings.HasPrefix(hdr.Get("Content-Type"), "text/html") {
-			t.Errorf("%s: %q as %q", name, body, hdr.Get("Content-Type"))
-		}
-		if hdr.Get("Content-Security-Policy") == "" || hdr.Get("X-Frame-Options") != "DENY" {
-			t.Errorf("%s: a page got no CSP or X-Frame-Options", name)
-		}
+// The first write of an untyped page is too short to sniff: the hook takes it for a page, and net/http types the
+// whole head.
+func TestHeaderHookUntypedPageInSmallWrites(t *testing.T) {
+	hdr, body := htmlOnly(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "<")
+		_, _ = io.WriteString(w, "!doctype html><p>page")
+	})
+	if body != "<!doctype html><p>page" || !strings.HasPrefix(hdr.Get("Content-Type"), "text/html") {
+		t.Errorf("%q as %q", body, hdr.Get("Content-Type"))
+	}
+	if hdr.Get("Content-Security-Policy") == "" || hdr.Get("X-Frame-Options") != "DENY" {
+		t.Error("a page got no CSP or X-Frame-Options")
 	}
 }
 

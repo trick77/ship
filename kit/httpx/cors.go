@@ -48,12 +48,7 @@ func CORS(opts CORSOptions) func(http.Handler) http.Handler {
 		if len(opts.Headers) == 0 {
 			return true
 		}
-		for _, h := range hs {
-			if !slices.Contains(allowedHeaders, h) {
-				return false
-			}
-		}
-		return true
+		return !slices.ContainsFunc(hs, func(h string) bool { return !slices.Contains(allowedHeaders, h) })
 	}
 	grant := func(h http.Header, origin string) {
 		if len(opts.Origins) == 0 {

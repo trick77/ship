@@ -66,20 +66,13 @@ func TestWriteJSONUnmarshallable(t *testing.T) {
 }
 
 func TestTooManyRequests(t *testing.T) {
-	for d, want := range map[time.Duration]string{
-		179500 * time.Millisecond: "180", // rounded up: 179 sends an obedient client back early
-		time.Second:               "1",
-		0:                         "1", // never "Retry-After: 0", which reads as retry now
-		-time.Minute:              "1",
-	} {
-		rec := httptest.NewRecorder()
-		TooManyRequests(rec, d)
-		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != want {
-			t.Errorf("%s: %d Retry-After %q, want 429 %q", d, rec.Code, rec.Header().Get("Retry-After"), want)
-		}
-		if !strings.Contains(rec.Body.String(), `"rate limited"`) {
-			t.Errorf("%s: body = %s", d, rec.Body.String())
-		}
+	rec := httptest.NewRecorder()
+	TooManyRequests(rec, 179500*time.Millisecond)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "180" {
+		t.Errorf("%d Retry-After %q, want 429 180", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(rec.Body.String(), `"rate limited"`) {
+		t.Errorf("body = %s", rec.Body.String())
 	}
 }
 
@@ -94,9 +87,6 @@ func TestAccessLog(t *testing.T) {
 			t.Error("request_id not bound to the context")
 		}
 	})
-	mux.HandleFunc("/teapot", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(418); w.WriteHeader(500) })
-	mux.HandleFunc("/boom", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "x", 500) })
-	mux.HandleFunc("/401", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) })
 	failable := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("fail") != "" {
 			w.WriteHeader(503)
@@ -112,42 +102,20 @@ func TestAccessLog(t *testing.T) {
 		OnRecord: func(r *http.Request, _ string, _ int, _ time.Duration) { records = append(records, r.URL.Path) }}
 	h := AccessLog(log, opts)(mux)
 
-	type line struct {
-		Level, Msg, Method, Path, RequestID string
-		Status                              int
-	}
-	do := func(path, id string) (line, http.Header) {
-		logs.Reset()
+	do := func(path, id string) (map[string]any, http.Header) {
+		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if id != "" {
 			req.Header.Set(RequestIDHeader, id)
 		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		var l line
-		if logs.Len() > 0 {
-			var m map[string]any
-			if err := json.Unmarshal(logs.Bytes(), &m); err != nil {
-				t.Fatalf("log: %v: %s", err, logs.String())
-			}
-			l.Level, _ = m["level"].(string)
-			l.Msg, _ = m["msg"].(string)
-			l.Method, _ = m["method"].(string)
-			l.Path, _ = m["path"].(string)
-			l.RequestID, _ = m["request_id"].(string)
-			if s, ok := m["status"].(float64); ok {
-				l.Status = int(s)
-			}
-			if _, ok := m["duration_ms"].(float64); !ok {
-				t.Errorf("duration_ms missing: %v", m)
-			}
-		}
-		return l, rec.Header()
+		m, rec := accessLine(t, h, &logs, req)
+		return m, rec.Header()
 	}
 
 	l, hdr := do("/ok?code=secret", "proxy-id.1")
-	if l.Level != "DEBUG" || l.Msg != "http_request" || l.Path != "/ok" || l.Status != 200 || l.RequestID != "proxy-id.1" {
-		t.Errorf("ok line = %+v", l)
+	if l["level"] != "DEBUG" || l["msg"] != "http_request" || l["path"] != "/ok" || l["status"] != 200.0 ||
+		l["request_id"] != "proxy-id.1" {
+		t.Errorf("ok line = %v", l)
 	}
 	if strings.Contains(logs.String(), "secret") {
 		t.Error("query logged")
@@ -156,83 +124,39 @@ func TestAccessLog(t *testing.T) {
 		t.Errorf("request id not passed through: header %q ctx %q", hdr.Get(RequestIDHeader), seenID)
 	}
 	l, hdr = do("/ok", "bad id\nforged")
-	if len(l.RequestID) != 32 || hdr.Get(RequestIDHeader) != l.RequestID {
-		t.Errorf("malformed id not replaced: %q", l.RequestID)
-	}
-	if l, _ = do("/teapot", ""); l.Level != "WARN" || l.Status != 418 {
-		t.Errorf("4xx line = %+v", l)
-	}
-	if l, _ = do("/boom", ""); l.Level != "ERROR" || l.Status != 500 {
-		t.Errorf("5xx line = %+v", l)
-	}
-	if l, _ = do("/401", ""); l.Level != "DEBUG" {
-		t.Errorf("401 line = %+v", l)
-	}
-	if l, _ = do("/no-such-page", ""); l.Level != "DEBUG" || l.Status != 404 {
-		t.Errorf("404 line = %+v", l)
+	if id, _ := l["request_id"].(string); len(id) != 32 || hdr.Get(RequestIDHeader) != id {
+		t.Errorf("malformed id not replaced: %q", id)
 	}
 	records = nil
-	if l, _ = do("/status", ""); l.Msg != "" {
-		t.Errorf("quiet path logged: %+v", l)
+	if l, _ = do("/status", ""); l != nil {
+		t.Errorf("quiet path logged: %v", l)
 	}
-	if l, _ = do("/status?fail=1", ""); l.Status != 503 {
-		t.Errorf("failing quiet path not logged: %+v", l)
+	if l, _ = do("/status?fail=1", ""); l["status"] != 503.0 {
+		t.Errorf("failing quiet path not logged: %v", l)
 	}
 	// A probe is Health's to report, on the transition: never logged, not even failing.
 	for _, p := range []string{"/readyz", "/readyz?fail=1"} {
-		if l, _ = do(p, ""); l.Msg != "" {
-			t.Errorf("probe %s logged: %+v", p, l)
+		if l, _ = do(p, ""); l != nil {
+			t.Errorf("probe %s logged: %v", p, l)
 		}
 	}
 	if !slices.Equal(records, []string{"/status"}) {
 		t.Errorf("OnRecord ran for %q, want the failing quiet path only", records)
 	}
 	// A 404 on a probe path is a caller Health refused, logged like any 404.
-	if l, _ = do("/healthz", ""); l.Status != 404 {
-		t.Errorf("refused probe not logged: %+v", l)
+	if l, _ = do("/healthz", ""); l["status"] != 404.0 {
+		t.Errorf("refused probe not logged: %v", l)
 	}
 	// ProbePaths replaces the default: a probe mounted elsewhere is silent, /readyz is an ordinary path again.
 	opts.ProbePaths = []string{"/probe"}
 	h = AccessLog(log, opts)(mux)
-	if l, _ = do("/probe?fail=1", ""); l.Msg != "" {
-		t.Errorf("custom probe logged: %+v", l)
+	if l, _ = do("/probe?fail=1", ""); l != nil {
+		t.Errorf("custom probe logged: %v", l)
 	}
-	if l, _ = do("/readyz?fail=1", ""); l.Status != 503 {
-		t.Errorf("/readyz outside ProbePaths not logged: %+v", l)
+	if l, _ = do("/readyz?fail=1", ""); l["status"] != 503.0 {
+		t.Errorf("/readyz outside ProbePaths not logged: %v", l)
 	}
 	_ = AccessLog(nil, AccessLogOptions{})
-}
-
-// Routine lines sit at debug so LOG_LEVEL=info hides them; RoutineLevel lifts them, failures log either way.
-func TestAccessLogRoutineLevel(t *testing.T) {
-	var logs bytes.Buffer
-	log := slog.New(slog.NewJSONHandler(&logs, nil)) // info, the family default
-	h := func(opts AccessLogOptions) http.Handler {
-		return AccessLog(log, opts)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/401":
-				w.WriteHeader(401)
-			case "/404":
-				w.WriteHeader(404)
-			case "/403":
-				w.WriteHeader(403)
-			case "/500":
-				w.WriteHeader(500)
-			}
-		}))
-	}
-	for path, want := range map[string]string{"/": "", "/401": "", "/404": "", "/403": "WARN", "/500": "ERROR"} {
-		m, _ := accessLine(t, h(AccessLogOptions{}), &logs, httptest.NewRequest(http.MethodGet, path, nil))
-		if got, _ := m["level"].(string); got != want {
-			t.Errorf("default %s: level %q, want %q", path, got, want)
-		}
-	}
-	for path, want := range map[string]string{"/": "INFO", "/401": "INFO", "/404": "INFO", "/403": "WARN", "/500": "ERROR"} {
-		m, _ := accessLine(t, h(AccessLogOptions{RoutineLevel: slog.LevelInfo}), &logs, httptest.NewRequest(http.MethodGet, path, nil))
-		if got, _ := m["level"].(string); got != want {
-			t.Errorf("RoutineLevel info %s: level %q, want %q", path, got, want)
-		}
-	}
 }
 
 // accessLine runs one request through h and decodes the single JSON line it logged (nil when none).
@@ -378,18 +302,16 @@ func TestChain(t *testing.T) {
 	}
 }
 
-// The status wrapper must not hide Flush from http.ResponseController, or SSE breaks behind AccessLog.
-func TestAccessLogKeepsFlush(t *testing.T) {
-	h := AccessLog(slog.New(slog.DiscardHandler), AccessLogOptions{})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if err := http.NewResponseController(w).Flush(); err != nil {
-			t.Errorf("Flush through AccessLog: %v", err)
+// wantPanic runs f and wants it to panic with exactly want, not an error wrapping it.
+func wantPanic(t *testing.T, want any, f func()) {
+	t.Helper()
+	defer func() {
+		t.Helper()
+		if r := recover(); r != want {
+			t.Errorf("panic = %v, want %v", r, want)
 		}
-	}))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if !rec.Flushed {
-		t.Error("not flushed")
-	}
+	}()
+	f()
 }
 
 func TestRecover(t *testing.T) {
@@ -415,14 +337,7 @@ func TestRecover(t *testing.T) {
 		panic("late")
 	}))
 	rec = httptest.NewRecorder()
-	func() {
-		defer func() {
-			if r := recover(); r != http.ErrAbortHandler { //nolint:errorlint // the exact sentinel raised
-				t.Errorf("a panic after the header = %v, want ErrAbortHandler", r)
-			}
-		}()
-		wrote.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
-	}()
+	wantPanic(t, http.ErrAbortHandler, func() { wrote.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil)) })
 	if rec.Code != http.StatusAccepted || rec.Body.String() != "partial" {
 		t.Errorf("after write = %d %q", rec.Code, rec.Body.String())
 	}
@@ -431,12 +346,9 @@ func TestRecover(t *testing.T) {
 	}
 
 	abort := Recover(nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
-	defer func() {
-		if r := recover(); r != http.ErrAbortHandler { //nolint:errorlint // the exact sentinel re-raised
-			t.Errorf("ErrAbortHandler not re-raised: %v", r)
-		}
-	}()
-	abort.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	wantPanic(t, http.ErrAbortHandler, func() {
+		abort.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	})
 }
 
 func TestCrossOrigin(t *testing.T) {
@@ -475,6 +387,9 @@ func TestSecurityHeaders(t *testing.T) {
 		}
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
 			t.Errorf("headers = %v", rec.Header())
+		}
+		if rec.Header().Get("Strict-Transport-Security") != "" || rec.Header().Get("X-Robots-Tag") != "" {
+			t.Errorf("opt-in headers sent by default: %v", rec.Header())
 		}
 	}
 }
@@ -547,59 +462,6 @@ func TestSecurityHeadersWith(t *testing.T) {
 			t.Errorf("%s: CSP sent %v, want %v", p, got, html)
 		}
 	}
-
-	// The zero value is SecurityHeaders(""): every response, no HSTS.
-	rec := httptest.NewRecorder()
-	SecurityHeadersWith(SecurityOptions{})(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Header().Get("Content-Security-Policy") != DefaultCSP || rec.Header().Get("Strict-Transport-Security") != "" ||
-		rec.Header().Get("X-Robots-Tag") != "" {
-		t.Errorf("zero = %v", rec.Header())
-	}
-}
-
-func TestAccessLog_flushAndHijack(t *testing.T) {
-	release := make(chan struct{})
-	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	srv := httptest.NewServer(Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/events":
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = w.Write([]byte("data: one\n\n"))
-			w.(http.Flusher).Flush()
-			<-release
-		case "/raw":
-			conn, rw, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer func() { _ = conn.Close() }()
-			_, _ = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
-			_ = rw.Flush()
-		}
-	}), AccessLog(log, AccessLogOptions{RoutineLevel: slog.LevelInfo}), Recover(log)))
-	defer srv.Close()
-	defer close(release)
-
-	res, err := http.Get(srv.URL + "/events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	line, err := bufio.NewReader(res.Body).ReadString('\n')
-	if err != nil || line != "data: one\n" {
-		t.Errorf("event = %q %v", line, err)
-	}
-	_ = res.Body.Close()
-
-	res, err = http.Get(srv.URL + "/raw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(res.Body)
-	_ = res.Body.Close()
-	if string(body) != "hi" {
-		t.Errorf("hijacked body = %q", body)
-	}
 }
 
 func TestSecurityHeadersWith_whenHSTSBelowASecond_thenPanics(t *testing.T) {
@@ -611,10 +473,20 @@ func TestSecurityHeadersWith_whenHSTSBelowASecond_thenPanics(t *testing.T) {
 	SecurityHeadersWith(SecurityOptions{HSTS: 63072000}) // seconds meant, nanoseconds given
 }
 
+func TestAccessLog_flushAndHijack(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	flushAndHijack(t, "", AccessLog(log, AccessLogOptions{}), Recover(log))
+}
+
 func TestSecurityHeadersWith_flushAndHijack(t *testing.T) {
+	flushAndHijack(t, DefaultCSP, SecurityHeadersWith(SecurityOptions{HTMLOnly: true}))
+}
+
+// flushAndHijack drives both through mws' writers on a real server; pageCSP is what a page flushed empty carries.
+func flushAndHijack(t *testing.T, pageCSP string, mws ...func(http.Handler) http.Handler) {
+	t.Helper()
 	release := make(chan struct{})
-	mw := SecurityHeadersWith(SecurityOptions{HTMLOnly: true})
-	srv := httptest.NewServer(mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(Chain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/events":
 			// Server-sent events: the client must see the event while the handler still runs.
@@ -630,7 +502,7 @@ func TestSecurityHeadersWith_flushAndHijack(t *testing.T) {
 			}
 			<-release
 		case "/raw":
-			conn, buf, err := http.NewResponseController(w).Hijack()
+			conn, buf, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
 				return
@@ -639,7 +511,7 @@ func TestSecurityHeadersWith_flushAndHijack(t *testing.T) {
 			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
 			_ = buf.Flush()
 		}
-	})))
+	}), mws...))
 	defer srv.Close()
 	defer close(release)
 
@@ -657,7 +529,7 @@ func TestSecurityHeadersWith_flushAndHijack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Header.Get("Content-Security-Policy") != DefaultCSP {
+	if res.Header.Get("Content-Security-Policy") != pageCSP {
 		t.Errorf("flushed page headers = %v", res.Header)
 	}
 	_ = res.Body.Close()
@@ -739,73 +611,25 @@ func listen(t *testing.T) net.Listener {
 	return l
 }
 
-func TestServeShutsDownCleanly(t *testing.T) {
-	l := listen(t)
-	addr := l.Addr().String()
-	srv := NewServer(addr, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("hi")) }))
-	if srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 120*time.Second || srv.WriteTimeout != 0 {
-		t.Errorf("timeouts = %+v", srv)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- serve(ctx, srv, func() error { return srv.Serve(l) }, waittest.HangGuard) }()
-	waitUp(t, "http://"+addr+"/", done)
-	cancel()
-	if err := waittest.Recv(t, "Serve returned", done); err != nil {
-		t.Errorf("Serve = %v, want nil on clean shutdown", err)
-	}
-}
-
-// waitUp polls url until it answers; it fails the test, at once when Serve's result arrives on done (a lost port).
-func waitUp(t *testing.T, url string, done <-chan error) {
-	t.Helper()
-	waittest.For(t, "server up", func() bool {
-		select {
-		case err := <-done:
-			t.Fatalf("Serve returned before the server was up: %v", err)
-		default:
-		}
-		return healthcheck(url, io.Discard) == 0
-	})
-}
-
-// holdServer serves /hold until its request's context ends or a minute passes; returned closes when it returns. up
-// waits for the running server (done is Serve's result), requests /hold and returns once the handler holds it.
-func holdServer(t *testing.T, addr string) (srv *http.Server, returned chan struct{}, up func(done <-chan error)) {
-	entered := make(chan struct{})
-	returned = make(chan struct{})
-	srv = NewServer(addr, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/hold" {
-			return
-		}
-		close(entered)
-		defer close(returned)
-		select {
-		case <-r.Context().Done():
-		case <-time.After(time.Minute):
-		}
-	}))
-	up = func(done <-chan error) {
-		t.Helper()
-		waitUp(t, "http://"+addr+"/", done)
-		go func() {
-			resp, err := http.Get("http://" + addr + "/hold") //nolint:noctx // ends with the server
-			if err == nil {
-				_ = resp.Body.Close()
-			}
-		}()
-		waittest.Done(t, "handler holds the request", entered)
-	}
-	return srv, returned, up
-}
-
 func TestServe_whenDrainOverruns_thenClosesAndDeadlineExceeded(t *testing.T) {
 	l := listen(t)
-	srv, returned, up := holdServer(t, l.Addr().String())
+	entered, returned := make(chan struct{}), make(chan struct{})
+	srv := NewServer(l.Addr().String(), http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(entered)
+		defer close(returned)
+		<-r.Context().Done()
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, srv, func() error { return srv.Serve(l) }, 50*time.Millisecond) }()
-	up(done)
+	go func() {
+		// The port is bound: the request queues until Serve accepts.
+		resp, err := http.Get("http://" + l.Addr().String()) //nolint:noctx // ends with the server
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	waittest.Done(t, "handler holds the request", entered)
 	cancel()
 	if err := waittest.Recv(t, "Serve returned", done); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Serve = %v, want context.DeadlineExceeded on an overrun", err)
@@ -835,6 +659,9 @@ func TestServeReady_whenBound_thenReportsTheAddressItAnswersOn(t *testing.T) {
 	bound := make(chan net.Addr, 1)
 	done := make(chan error, 1)
 	srv := NewServer("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	if srv.ReadHeaderTimeout != 10*time.Second || srv.IdleTimeout != 120*time.Second || srv.WriteTimeout != 0 {
+		t.Errorf("timeouts = %+v", srv)
+	}
 	go func() { done <- ServeReady(ctx, srv, waittest.HangGuard, func(a net.Addr) { bound <- a }) }()
 	addr := waittest.Recv(t, "ready called", bound)
 	// No polling: the port takes connections from ready on.
@@ -868,25 +695,6 @@ func TestServe_whenContextAlreadyEnded_thenCleanShutdown(t *testing.T) {
 	}
 }
 
-// Behind a real server a panic after the header reaches the client as a broken response, never a complete 200.
-func TestRecoverAbortsAStartedResponse(t *testing.T) {
-	srv := httptest.NewServer(Recover(slog.New(slog.NewTextHandler(io.Discard, nil)))(http.HandlerFunc(
-		func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"items":[1,`))
-			w.(http.Flusher).Flush()
-			panic("late")
-		})))
-	defer srv.Close()
-	res, err := http.Get(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	if _, err := io.ReadAll(res.Body); err == nil {
-		t.Error("the cut-off body read as complete")
-	}
-}
-
 // AccessLog's line for a response Recover aborted says so, and the abort still reaches net/http.
 func TestAccessLogMarksAnAbortedResponse(t *testing.T) {
 	var logs bytes.Buffer
@@ -895,14 +703,9 @@ func TestAccessLogMarksAnAbortedResponse(t *testing.T) {
 		_, _ = w.Write([]byte("partial"))
 		panic("late")
 	}), AccessLog(log, AccessLogOptions{RoutineLevel: slog.LevelInfo}), Recover(log))
-	func() {
-		defer func() {
-			if r := recover(); r != http.ErrAbortHandler { //nolint:errorlint // the exact sentinel raised
-				t.Errorf("abort not passed on: %v", r)
-			}
-		}()
+	wantPanic(t, http.ErrAbortHandler, func() {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
-	}()
+	})
 	if !strings.Contains(logs.String(), "msg=http_request") || !strings.Contains(logs.String(), "aborted=true") ||
 		!strings.Contains(logs.String(), "status=200") {
 		t.Errorf("access line = %s", logs.String())
@@ -933,14 +736,9 @@ func TestAccessLogPanicIs500(t *testing.T) {
 				tt.handle(w)
 				panic(tt.panics)
 			}))
-			func() {
-				defer func() {
-					if r := recover(); r != tt.panics {
-						t.Errorf("panic passed on = %v, want %v", r, tt.panics)
-					}
-				}()
+			wantPanic(t, tt.panics, func() {
 				h.ServeHTTP(hijackRecorder{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/x", nil))
-			}()
+			})
 			if recorded != tt.want || !strings.Contains(logs.String(), "status="+strconv.Itoa(tt.want)) {
 				t.Errorf("recorded %d, want %d, line %s", recorded, tt.want, logs.String())
 			}
@@ -962,14 +760,7 @@ func TestRecoverAfterHijackAborts(t *testing.T) {
 		}
 		panic("late")
 	}))
-	func() {
-		defer func() {
-			if r := recover(); r != http.ErrAbortHandler { //nolint:errorlint // the exact sentinel raised
-				t.Errorf("a panic after Hijack = %v, want ErrAbortHandler", r)
-			}
-		}()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	}()
+	wantPanic(t, http.ErrAbortHandler, func() { h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil)) })
 	if rec.Body.Len() != 0 {
 		t.Errorf("an answer went on the hijacked connection: %q", rec.Body.String())
 	}

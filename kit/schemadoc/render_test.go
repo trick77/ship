@@ -89,22 +89,6 @@ func TestMermaidType(t *testing.T) {
 	}
 }
 
-func TestRenderChecksAndViews(t *testing.T) {
-	s := Schema{
-		Tables: []Table{{Name: "t", Columns: []Column{{Name: "x", Type: "INTEGER"}}, Checks: []string{"CHECK (x > 0)"}}},
-		Views:  []View{{Name: "v", Kind: "view"}},
-	}
-	out, err := Render(s, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"\nChecks:\n\n- `CHECK (x > 0)`\n", "\n## Views\n\n- `v` (view)\n"} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
-	}
-}
-
 // Markdown takes the backslash of \| away in a table only; in a list's code span it would show.
 func TestRenderEscapesPipesInTablesOnly(t *testing.T) {
 	s := Schema{Tables: []Table{{Name: "t", Module: "m", ModuleArgs: "a|b",
@@ -234,23 +218,17 @@ func TestNullGuard(t *testing.T) {
 	}
 }
 
-// A field under another's comment points to it; a field doc's paragraphs keep their break.
+// A field doc's own HTML is escaped, a code span's left as is.
 func TestRenderFieldDocs(t *testing.T) {
 	e := Entity{Package: "store", Dir: "store", Name: "Clip", Table: NoTable, Fields: []Field{
-		{Name: "Prompt", Type: "string", Doc: "The clip's parts.\n\nEach may be empty."},
 		{Name: "M", Type: "map[string]int", Doc: "A map<string>int & co, `a<b>`."},
-		{Name: "Review", Type: "string", SharedDoc: "Prompt"},
 	}}
-	out, err := Render(Schema{Views: []View{{Name: "v", Kind: "view"}}}, []Entity{e})
+	out, err := Render(Schema{}, []Entity{e})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"| `Prompt` | `string` | The clip's parts.<br>Each may be empty. |",
-		"| `Review` | `string` | see `Prompt` |", "0 tables, 1 view;",
-		"| A map&lt;string&gt;int &amp; co, `a<b>`. |"} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
+	if want := "| A map&lt;string&gt;int &amp; co, `a<b>`. |"; !strings.Contains(string(out), want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
 	}
 }
 

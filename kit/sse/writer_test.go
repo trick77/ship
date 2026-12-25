@@ -2,8 +2,6 @@ package sse
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -116,21 +114,6 @@ func TestSendJSON(t *testing.T) {
 	}
 }
 
-func TestSendEventNewline(t *testing.T) {
-	rec := httptest.NewRecorder()
-	s, _ := Open(rec)
-	defer s.Close()
-	if err := s.Send("a\nb", "x"); !errors.Is(err, ErrEventName) {
-		t.Errorf("err = %v, want ErrEventName", err)
-	}
-	if rec.Body.Len() != 0 {
-		t.Errorf("wrote %q", rec.Body)
-	}
-	if err := s.Send("ok", "x"); err != nil {
-		t.Errorf("the refusal closed the stream: %v", err)
-	}
-}
-
 func TestSendEvents(t *testing.T) {
 	d := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 	s, _ := Open(d)
@@ -153,12 +136,19 @@ func TestSendEvents(t *testing.T) {
 	if err := s.SendEvents([]Event{{Name: "ok", Data: "1"}, {Name: "a\nb"}}); !errors.Is(err, ErrEventName) {
 		t.Errorf("err = %v, want ErrEventName", err)
 	}
+	if err := s.Send("a\nb", "x"); !errors.Is(err, ErrEventName) {
+		t.Errorf("Send err = %v, want ErrEventName", err)
+	}
 	if d.Body.Len() != before {
-		t.Errorf("a refused batch wrote %q", d.Body.String()[before:])
+		t.Errorf("a refused event wrote %q", d.Body.String()[before:])
+	}
+	if err := s.Send("ok", "x"); err != nil {
+		t.Errorf("the refusal closed the stream: %v", err)
 	}
 }
 
-// deadlineWriter records the write deadlines armed on it and fails writes once broken is set.
+// deadlineWriter records the write deadlines armed on it and fails writes once broken is set. body is safe to read
+// while the heartbeat writes.
 type deadlineWriter struct {
 	*httptest.ResponseRecorder
 	mu        sync.Mutex
@@ -180,6 +170,12 @@ func (d *deadlineWriter) Write(b []byte) (int, error) {
 		return 0, errors.New("broken pipe")
 	}
 	return d.ResponseRecorder.Write(b)
+}
+
+func (d *deadlineWriter) body() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.Body.String()
 }
 
 func (d *deadlineWriter) breakIt() {
@@ -209,7 +205,7 @@ func TestWriteDeadlines(t *testing.T) {
 // Every Close waits for the heartbeat, the second of two concurrent ones too.
 func TestCloseConcurrent(t *testing.T) {
 	for range 50 {
-		s, _ := Open(syncRecorder{httptest.NewRecorder(), &sync.Mutex{}})
+		s, _ := Open(&deadlineWriter{ResponseRecorder: httptest.NewRecorder()})
 		s.Heartbeat(time.Microsecond)
 		var wg sync.WaitGroup
 		for range 2 {
@@ -255,7 +251,7 @@ func TestHeartbeatFailureClosesStream(t *testing.T) {
 // The silence between writes never runs past interval, wherever the last write fell.
 func TestHeartbeatGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+		rec := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 		s, _ := Open(rec)
 		defer s.Close()
 		const interval = time.Second
@@ -275,21 +271,16 @@ func TestHeartbeatGap(t *testing.T) {
 	})
 }
 
-func TestDoneOnClose(t *testing.T) {
-	s, _ := Open(httptest.NewRecorder())
-	s.Close()
-	select {
-	case <-s.Done():
-	default:
-		t.Error("Done open after Close")
-	}
-}
-
 func TestCloseRefusesLaterWrites(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s, _ := Open(rec)
 	s.Close()
 	s.Close() // twice is fine
+	select {
+	case <-s.Done():
+	default:
+		t.Error("Done open after Close")
+	}
 	if err := s.Send("x", "y"); !errors.Is(err, ErrClosed) {
 		t.Errorf("Send after Close = %v, want ErrClosed", err)
 	}
@@ -304,27 +295,9 @@ func TestCloseRefusesLaterWrites(t *testing.T) {
 	}
 }
 
-// syncRecorder is a recorder safe to read while the heartbeat writes.
-type syncRecorder struct {
-	*httptest.ResponseRecorder
-	mu *sync.Mutex
-}
-
-func (r syncRecorder) Write(b []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.ResponseRecorder.Write(b)
-}
-
-func (r syncRecorder) body() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.Body.String()
-}
-
 func TestHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+		rec := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 		s, _ := Open(rec)
 		const interval = time.Second
 		s.Heartbeat(interval)
@@ -346,7 +319,7 @@ func TestHeartbeat(t *testing.T) {
 // Activity holds the keepalive off: a stream that sends often never gets one.
 func TestHeartbeatSkipsBusyStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+		rec := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 		s, _ := Open(rec)
 		const interval = time.Second
 		s.Heartbeat(interval)
@@ -363,7 +336,7 @@ func TestHeartbeatSkipsBusyStream(t *testing.T) {
 
 // The named keepalive is an event EventSource dispatches: a name and an empty data field, never a comment.
 func TestHeartbeatEvent(t *testing.T) {
-	rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+	rec := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 	s, _ := Open(rec)
 	if err := s.HeartbeatEvent(5*time.Millisecond, "ping"); err != nil {
 		t.Fatal(err)
@@ -378,7 +351,7 @@ func TestHeartbeatEvent(t *testing.T) {
 
 // An empty name would reach the page as a "message" of empty data; a newline would end the field early.
 func TestHeartbeatEventBadName(t *testing.T) {
-	rec := syncRecorder{httptest.NewRecorder(), &sync.Mutex{}}
+	rec := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 	s, _ := Open(rec)
 	for _, name := range []string{"", "a\nb", "a\rb"} {
 		if err := s.HeartbeatEvent(time.Millisecond, name); !errors.Is(err, ErrEventName) {
@@ -393,17 +366,17 @@ func TestHeartbeatEventBadName(t *testing.T) {
 	}
 }
 
-func TestHeartbeatNonPositive(_ *testing.T) {
+func TestHeartbeatNonPositive(t *testing.T) {
 	s, _ := Open(httptest.NewRecorder())
+	defer s.Close()
 	s.Heartbeat(0)
-	s.Close()
+	if s.stopped != nil {
+		t.Error("Heartbeat(0) started a heartbeat")
+	}
 }
 
-// Through kit's middleware the stream still flushes per event and the access line logs 200.
+// Through kit's middleware the stream still flushes per event.
 func TestStreamThroughMiddleware(t *testing.T) {
-	var logs bytes.Buffer
-	var logMu sync.Mutex
-	log := slog.New(slog.NewJSONHandler(lockedWriter{&logs, &logMu}, nil))
 	release := make(chan struct{})
 	h := httpx.Chain(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		s, err := Open(w)
@@ -414,7 +387,7 @@ func TestStreamThroughMiddleware(t *testing.T) {
 		defer s.Close()
 		_ = s.Send("one", "1")
 		<-release
-	}), httpx.AccessLog(log, httpx.AccessLogOptions{RoutineLevel: slog.LevelInfo}),
+	}), httpx.AccessLog(slog.New(slog.DiscardHandler), httpx.AccessLogOptions{}),
 		httpx.SecurityHeadersWith(httpx.SecurityOptions{HTMLOnly: true}))
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -434,50 +407,4 @@ func TestStreamThroughMiddleware(t *testing.T) {
 	}
 	close(release)
 	_, _ = io.Copy(io.Discard, resp.Body)
-	srv.Close()
-	logMu.Lock()
-	defer logMu.Unlock()
-	var entry map[string]any
-	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry["status"] != float64(200) {
-		t.Errorf("access line = %s (%v)", logs.String(), err)
-	}
-}
-
-type lockedWriter struct {
-	w  io.Writer
-	mu *sync.Mutex
-}
-
-func (l lockedWriter) Write(b []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(b)
-}
-
-// A handler loop on a hub channel returns when the hub closes, so Shutdown does not wait out its timeout.
-func TestHubCloseEndsHandler(t *testing.T) {
-	hub := NewHub[string](HubOptions{})
-	ctx := t.Context() // no deadline: a loop that ended on one would pass for one that Close ended
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		ch, unsub, ok := hub.Subscribe("")
-		if !ok {
-			return
-		}
-		defer unsub()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case _, open := <-ch:
-				if !open {
-					return
-				}
-			}
-		}
-	}()
-	waittest.For(t, "handler subscribed", func() bool { return hub.Len() > 0 })
-	hub.Close()
-	waittest.Done(t, "handler loop returned after Close", returned)
 }

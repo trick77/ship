@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -333,17 +334,10 @@ func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.
 		// routine.Level() per request: a *slog.LevelVar may change at runtime.
 		level = func(status int) slog.Level { return StatusLevel(status, routine.Level()) }
 	}
-	quiet := make(map[string]bool, len(opts.Quiet))
-	for _, p := range opts.Quiet {
-		quiet[p] = true
-	}
-	probePaths := opts.ProbePaths
-	if probePaths == nil {
-		probePaths = DefaultProbePaths()
-	}
-	probe := make(map[string]bool, len(probePaths))
-	for _, p := range probePaths {
-		probe[p] = true
+	// Copies: a caller changing its slice later would race the requests.
+	quiet, probe := slices.Clone(opts.Quiet), slices.Clone(opts.ProbePaths)
+	if probe == nil {
+		probe = DefaultProbePaths()
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -388,7 +382,8 @@ func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.
 				default:
 					status = http.StatusOK
 				}
-				if (probe[r.URL.Path] && status != http.StatusNotFound) || (quiet[r.URL.Path] && status < 400) || (opts.Skip != nil && opts.Skip(r, status)) {
+				if (slices.Contains(probe, r.URL.Path) && status != http.StatusNotFound) ||
+					(slices.Contains(quiet, r.URL.Path) && status < 400) || (opts.Skip != nil && opts.Skip(r, status)) {
 					return
 				}
 				lvl := level(status)

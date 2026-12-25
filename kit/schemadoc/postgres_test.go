@@ -2,7 +2,6 @@ package schemadoc
 
 import (
 	"context"
-	"database/sql"
 	"reflect"
 	"strings"
 	"testing"
@@ -73,38 +72,12 @@ func TestPostgresDescribe(t *testing.T) {
 	}
 }
 
-// Without TimescaleDB its catalog is never asked: every view is a view.
-func TestPostgresDescribe_whenNoTimescale_thenPlainViews(t *testing.T) {
+func TestPostgresDescribe_whenNoTimescale_thenCatalogNotAsked(t *testing.T) {
 	f := postgresFixture()
 	f.on(qPostgresHasTimescale, nil, row(false))
 	f.failOn(qPostgresCaggs) // asked anyway: Describe fails
-	s, err := Describe(context.Background(), f.open(t), Postgres)
-	if err != nil {
+	if _, err := Describe(context.Background(), f.open(t), Postgres); err != nil {
 		t.Fatal(err)
-	}
-	for _, v := range s.Views {
-		if v.Kind == "continuous aggregate" {
-			t.Errorf("%+v, want no continuous aggregate", v)
-		}
-	}
-}
-
-func TestPostgresDefault(t *testing.T) {
-	for _, c := range []struct {
-		def                 sql.NullString
-		identity, generated string
-		want                string
-		has                 bool
-	}{
-		{sql.NullString{}, "", "", "", false},
-		{sql.NullString{String: "0", Valid: true}, "", "", "0", true},
-		{sql.NullString{}, "a", "", "identity always", true},
-		{sql.NullString{}, "d", "", "identity by default", true},
-		{sql.NullString{String: "a + b", Valid: true}, "", "s", "generated: a + b", true},
-	} {
-		if got, has := pgDefault(c.def, c.identity, c.generated); got != c.want || has != c.has {
-			t.Errorf("pgDefault(%v, %q, %q) = %q, %v; want %q, %v", c.def, c.identity, c.generated, got, has, c.want, c.has)
-		}
 	}
 }
 

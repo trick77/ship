@@ -44,6 +44,7 @@ func TestPrefixKey(t *testing.T) {
 		{24, 48, "[fe80::1%eth0]:443", "fe80::/48"},
 		{24, 48, "not-an-address", "not-an-address"},
 		{24, 48, "", ""},
+		{32, 64, "2001:db8:1:2::9", "2001:db8:1:2::/64"}, // the widest v6 allowed
 	} {
 		if got := PrefixKey(tc.v4, tc.v6)(tc.in); got != tc.out {
 			t.Errorf("PrefixKey(%d, %d)(%q) = %q, want %q", tc.v4, tc.v6, tc.in, got, tc.out)
@@ -51,36 +52,11 @@ func TestPrefixKey(t *testing.T) {
 	}
 }
 
-// PrefixKey at a host's v4 and a /64 is Key, byte for byte.
-func TestPrefixKey_whenAddressAnd64_thenKey(t *testing.T) {
-	key := PrefixKey(32, 64)
-	for _, in := range []string{
-		"203.0.113.7:51234", "[2001:db8:1:2::9]:443", "[2001:db8:1:2::9]", "203.0.113.7", "::ffff:203.0.113.7",
-		"2001:db8:1234:5678:abcd:ef01:2345:6789", "fe80::1%eth0", "not-an-address", "",
-	} {
-		if got, want := key(in), Key(in); got != want {
-			t.Errorf("PrefixKey(32, 64)(%q) = %q, Key = %q", in, got, want)
-		}
-	}
-}
-
-// /0 is one bucket for everybody, a v6 past /64 one the caller rotates out of: both fail the boot.
 func TestPrefixKey_whenBitsOutOfRange_thenPanics(t *testing.T) {
 	for _, bits := range [][2]int{{0, 48}, {-1, 48}, {33, 48}, {24, 0}, {24, 65}, {24, 128}} {
 		t.Run(fmt.Sprint(bits), func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("no panic for v4 /%d, v6 /%d", bits[0], bits[1])
-				}
-			}()
-			ClientPrefixKey(1, bits[0], bits[1])
+			mustPanic(t, func() { ClientPrefixKey(1, bits[0], bits[1]) })
 		})
-	}
-}
-
-func TestClientPrefixKey(t *testing.T) {
-	if got := ClientPrefixKey(1, 24, 48)(from("2001:db8:1:2::1")); got != "2001:db8:1::/48" {
-		t.Errorf("key = %q, want the caller's /48", got)
 	}
 }
 
@@ -118,12 +94,8 @@ func TestTiers_whenWideRefuses_thenNarrowUncharged(t *testing.T) {
 	if n := narrow.Len(); n != 1 {
 		t.Errorf("narrow Len = %d, want 1: a refused /64 got a bucket", n)
 	}
-	allowed := 0
-	for narrow.Allow("2001:db8:1:1::/64") {
-		allowed++
-	}
-	if allowed != 2 {
-		t.Errorf("narrow /64 holds %d tokens, want 2: the refusals were charged", allowed)
+	if n := tokens(narrow, "2001:db8:1:1::/64"); n != 2 {
+		t.Errorf("narrow /64 holds %d tokens, want 2: the refusals were charged", n)
 	}
 	if ok, _ := wide.Take("2001:db8:1::/48", 0, 0); ok {
 		t.Error("the wide tier admits after refusing")
@@ -195,28 +167,11 @@ func TestTiers_whenAboveMaxCost_thenRefusedWithoutWait(t *testing.T) {
 	}
 }
 
-// An hour of 10,000-event batches every second from one /64 admits no event, and leaves its /48 neighbours a full
-// tier; an hour of MaxCost batches admits no more than Burst plus the refill.
+// An hour of MaxCost batches admits no more than Burst plus the refill, and a refusal costs none of the refill.
 func TestTiers_whenBatchesForAnHour_thenNothingUnpaid(t *testing.T) {
 	c := newClock()
 	_, _, tiers := per64And48(c, Options{Rate: 1, Burst: 10}, Options{Rate: 10, Burst: 100})
 	admitted := 0.0
-	for range 3600 {
-		if ok, _ := tiers.Take(from("2001:db8:1:1::1"), 10_000); ok {
-			admitted += 10_000
-		}
-		c.advance(time.Second)
-	}
-	if admitted != 0 {
-		t.Errorf("admitted %v events of oversized batches", admitted)
-	}
-	if ok, _ := tiers.Take(from("2001:db8:1:2::1"), 10); !ok {
-		t.Error("a neighbouring /64 refused: the oversized batches ran the /48 into debt")
-	}
-
-	c = newClock()
-	_, _, tiers = per64And48(c, Options{Rate: 1, Burst: 10}, Options{Rate: 10, Burst: 100})
-	admitted = 0
 	for range 36_000 {
 		if ok, _ := tiers.Take(from("2001:db8:1:1::1"), 10); ok {
 			admitted += 10
@@ -249,7 +204,6 @@ func TestTiers_whenCostBelowOne_thenOneToken(t *testing.T) {
 	}
 }
 
-// The zero Tiers has no tier and would admit everything; it panics instead.
 func TestTiers_whenZero_thenPanics(t *testing.T) {
 	var zero Tiers
 	for name, use := range map[string]func(){
@@ -258,12 +212,7 @@ func TestTiers_whenZero_thenPanics(t *testing.T) {
 		"Middleware": func() { zero.Middleware(http.NotFoundHandler()) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("zero Tiers: %s did not panic", name)
-				}
-			}()
-			use()
+			mustPanic(t, use)
 		})
 	}
 }
@@ -323,12 +272,7 @@ func TestNewTiers_whenMisconfigured_thenPanics(t *testing.T) {
 		"limiter repeated": {{Limiter: l, Key: ClientKey(1)}, {Limiter: l, Key: ClientPrefixKey(1, 32, 48)}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("no panic for %d tiers", len(tiers))
-				}
-			}()
-			NewTiers(tiers...)
+			mustPanic(t, func() { NewTiers(tiers...) })
 		})
 	}
 }

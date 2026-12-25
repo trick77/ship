@@ -20,20 +20,14 @@
 //		lim.Charge(key, -1) // free outcome, the reservation goes back
 //	}
 //
-// The charge on refusal is what runs a bucket into debt, down to -Burst, so a caller that keeps knocking while blocked
-// stays blocked for longer than one refill; charging only outcomes never goes below 0. A refund never lifts a bucket
-// past Burst, so one that refilled while the request ran loses that much of it, and a refund to a key pruned
-// meanwhile is dropped. The reservation is the price of the atomic gate: a caller's requests in flight hold tokens
-// until they finish, so one caller's concurrency beyond its balance is refused (and penalised) whatever the outcomes;
-// size Burst above what a legitimate client runs at once. Permitted and Charge are the parts of Take, for a gate
-// that may race.
+// The charge on refusal keeps a caller that goes on knocking blocked for longer than one refill. A bucket that refilled
+// while the request ran loses that much of its refund. Requests in flight hold tokens until they finish, so one
+// caller's concurrency beyond its balance is refused (and penalised) whatever the outcomes: size Burst above what a
+// legitimate client runs at once. Permitted and Charge are the parts of Take, for a gate that may race.
 //
 // A /64 is one subscriber, but a caller holding a /56 or /48 has 256 or 65,536 of them and walks past a per-/64
-// bucket. Tiers stacks limits a request must all pass, each a Limiter keyed its own way: a strict one per /64
-// beside a generous one per /48 (PrefixKey), so neither one /64 nor the whole block gets past its own allowance.
-// Tiers.Take spends a cost (the events in one batch, at least one) on every tier when all of them hold it and on
-// none when one does not. A batch above Tiers.MaxCost, the smallest Burst, is never admitted: a refusal without a
-// wait, the 413.
+// bucket. Tiers stacks a strict limit per /64 and a generous one per /48 (PrefixKey), and Tiers.Take spends a batch's
+// cost on both or on neither:
 //
 //	tiers := ratelimit.NewTiers(
 //		ratelimit.Tier{Limiter: per64, Key: ratelimit.ClientKey(1)},               // Burst 100: MaxCost
@@ -129,8 +123,7 @@ func (l *Limiter) Allow(key string) bool {
 // Take is Permitted and Charge under one lock: when key's bucket holds a whole token it spends cost and reports true,
 // otherwise it spends penalty and reports false with the wait, after the penalty, until the next token. The gate is
 // Permitted's, one whole token whatever cost is: a cost above the balance is admitted and runs the bucket into debt,
-// as Charge does, and a negative cost or penalty refunds. Permitted then Charge is two locks: parallel requests for
-// one key can all pass Permitted before any of them is charged.
+// as Charge does, and a negative cost or penalty refunds.
 func (l *Limiter) Take(key string, cost, penalty float64) (ok bool, retryAfter time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

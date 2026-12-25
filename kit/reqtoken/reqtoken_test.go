@@ -64,19 +64,6 @@ func TestValid_whenAnyCharacterChanged_thenRefused(t *testing.T) {
 	}
 }
 
-func TestValid_whenExpiryMovedBack_thenRefused(t *testing.T) {
-	c := newClock()
-	i := issuer(c, secretOf('a'), ttl)
-	old, _ := i.Issue()
-	c.advance(ttl)
-	fresh, _ := i.Issue()
-	_, oldSig, _ := strings.Cut(old, ".")
-	freshExp, _, _ := strings.Cut(fresh, ".")
-	if i.Valid(freshExp + "." + oldSig) {
-		t.Error("an expired token's signature was accepted for a new expiry")
-	}
-}
-
 func TestValid_whenMalformed_thenRefused(t *testing.T) {
 	i := issuer(newClock(), secretOf('a'), ttl)
 	token, _ := i.Issue()

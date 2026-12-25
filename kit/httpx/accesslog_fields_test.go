@@ -85,6 +85,7 @@ func TestAccessLogLevel(t *testing.T) {
 		{custom, "/404", "INFO"},
 		{AccessLogOptions{}, "/409", "WARN"},
 		{AccessLogOptions{}, "/200", "DEBUG"},
+		{AccessLogOptions{}, "/500", "ERROR"},
 		{AccessLogOptions{RoutineLevel: slog.LevelInfo}, "/401", "INFO"},
 		{AccessLogOptions{Level: func(int) slog.Level { return slog.LevelInfo }}, "/500", "INFO"},
 	} {

@@ -33,6 +33,9 @@ func TestHubFanOut(t *testing.T) {
 func TestHubCancel(t *testing.T) {
 	h := NewHub[int](HubOptions{})
 	ch, cancel, _ := h.Subscribe("")
+	if h.Len() != 1 {
+		t.Errorf("Len = %d with one subscriber", h.Len())
+	}
 	cancel()
 	cancel() // twice is fine
 	if _, open := <-ch; open {

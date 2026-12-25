@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/trick77/ship/kit/version"
@@ -136,15 +137,8 @@ func With(ctx context.Context, attrs ...any) context.Context {
 	if len(attrs) == 0 {
 		return ctx
 	}
-	parent := Bound(ctx)
-	bound := make([]slog.Attr, 0, len(parent)+len(attrs))
-	bound = append(bound, parent...)
-	var rec slog.Record
-	rec.Add(attrs...)
-	rec.Attrs(func(a slog.Attr) bool {
-		bound = append(bound, a)
-		return true
-	})
+	// Group pairs up the arguments as Info does.
+	bound := slices.Concat(Bound(ctx), slog.Group("", attrs...).Value.Group())
 	return context.WithValue(ctx, ctxKey{}, bound)
 }
 
