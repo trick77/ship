@@ -284,7 +284,7 @@ func WalkDiff(diff string, header func(line string), added func(line string, n i
 				added(line, newLine)
 				newLeft--
 				newLine++
-			case strings.HasPrefix(line, " "):
+			case line == "" || strings.HasPrefix(line, " "): // "": a blank line under diff.suppressBlankEmpty
 				oldLeft--
 				newLeft--
 				newLine++

@@ -411,3 +411,15 @@ func TestWalkDiff(t *testing.T) {
 		t.Fatalf("headers %q added %q err %v", headers, added, err)
 	}
 }
+
+// diff.suppressBlankEmpty prints a blank context line without its space.
+func TestWalkDiff_whenBlankContextLineIsEmpty_thenNextFileStillSeen(t *testing.T) {
+	diff := "+++ b/x\n@@ -1,3 +1,3 @@\n-a\n+b\n\n-c\n+d\n+++ b/y\n@@ -0,0 +1 @@\n+y\n"
+	var headers, added []string
+	err := WalkDiff(diff, func(l string) { headers = append(headers, l) },
+		func(l string, n int) { added = append(added, l+"@"+strconv.Itoa(n)) })
+	if err != nil || !slices.Equal(added, []string{"+b@1", "+d@3", "+y@1"}) ||
+		!slices.Equal(headers, []string{"+++ b/x", "+++ b/y"}) {
+		t.Fatalf("headers %q added %q err %v", headers, added, err)
+	}
+}
