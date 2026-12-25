@@ -395,7 +395,7 @@ func (e *env) rel(abs string) string {
 		roots = append(roots, r)
 	}
 	for _, r := range roots {
-		if rel, err := filepath.Rel(r, abs); err == nil && !strings.HasPrefix(rel, "..") {
+		if rel, err := filepath.Rel(r, abs); err == nil && filepath.IsLocal(rel) {
 			return filepath.ToSlash(rel)
 		}
 	}

@@ -495,15 +495,18 @@ func (fl *flow) ptrVar(v *types.Var) {
 		return
 	}
 	fl.seen[ptrVar{v}] = true
-	for _, s := range fl.assigns[v] {
+	follow := func(e ast.Expr, info *types.Info) {
 		// A pointer a call returns (p := cache.slot(&cfg.Key)) points at its own storage, not its arguments'; a
 		// conversion's is its operand.
-		if c, ok := ast.Unparen(s.e).(*ast.CallExpr); ok && !s.info.Types[c.Fun].IsType() {
-			continue
+		if c, ok := ast.Unparen(e).(*ast.CallExpr); ok && !info.Types[c.Fun].IsType() {
+			return
 		}
-		fl.elems([]ast.Expr{s.e}, s.info)
+		fl.elems([]ast.Expr{e}, info)
+	}
+	for _, s := range fl.assigns[v] {
+		follow(s.e, s.info)
 	}
 	for _, a := range fl.callerArgs(v) {
-		fl.elems([]ast.Expr{a.e}, a.info)
+		follow(a.e, a.info)
 	}
 }

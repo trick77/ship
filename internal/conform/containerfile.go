@@ -28,9 +28,9 @@ type stage struct {
 	instrs []instr
 }
 
-// heredoc matches a heredoc's opening (<<EOF, <<-EOF, <<'EOF', a COPY's <<nginx.conf) and captures its terminator; not
-// a here-string (<<<) or a shift (1<<3).
-var heredoc = regexp.MustCompile(`(?:^|[^<])<<-?["']?([A-Za-z_.][^\s"'<>;&|()]*)`)
+// heredoc matches a heredoc's opening (<<EOF, <<-EOF, <<'EOF', 3<<EOF, a COPY's <<nginx.conf) and captures its
+// terminator; as docker does, only where a word starts with it: not a here-string (<<<) or a shift (1<<3, $((1<<BITS))).
+var heredoc = regexp.MustCompile(`(?:^|\s)\d*<<-?["']?([A-Za-z_.][^\s"'<>;&|()]*)`)
 
 // parseContainerfile splits a Containerfile into stages; ARGs before the first FROM go to global.
 func parseContainerfile(b []byte) (global []instr, stages []stage) {
@@ -43,8 +43,8 @@ func parseContainerfile(b []byte) (global []instr, stages []stage) {
 		if line == "" {
 			return
 		}
-		cmd, args, _ := strings.Cut(line, " ")
-		in := instr{cmd: strings.ToUpper(cmd), args: strings.TrimSpace(args)}
+		cmd := strings.Fields(line)[0]
+		in := instr{cmd: strings.ToUpper(cmd), args: strings.TrimSpace(line[len(cmd):])}
 		if in.cmd != "FROM" {
 			if len(stages) == 0 {
 				global = append(global, in)
@@ -68,7 +68,8 @@ func parseContainerfile(b []byte) (global []instr, stages []stage) {
 	}
 	for sc.Scan() {
 		l := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(l, "#") {
+		// Neither ends a continued instruction: docker drops both.
+		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
 		if c, ok := strings.CutSuffix(l, `\`); ok {
@@ -106,7 +107,39 @@ func stageIndex(stages []stage, ref string) int {
 	return slices.IndexFunc(stages, func(s stage) bool { return s.name != "" && s.name == ref })
 }
 
-// closure is the final stage and every stage it builds on (FROM <stage>, COPY --from=<stage>).
+// stageRefs are the stages or images in's flags name: COPY --from=<ref>, RUN --mount=…,from=<ref>.
+func (in instr) stageRefs() []string {
+	flag, sep := "--from=", ""
+	switch in.cmd {
+	case "COPY":
+	case "RUN":
+		flag, sep = "--mount=", ","
+	default:
+		return nil
+	}
+	var refs []string
+	for _, f := range strings.Fields(in.args) {
+		if !strings.HasPrefix(f, "--") {
+			break // the flags come first, the rest is the command's
+		}
+		v, ok := strings.CutPrefix(f, flag)
+		if !ok {
+			continue
+		}
+		if sep == "" {
+			refs = append(refs, v)
+			continue
+		}
+		for _, o := range strings.Split(v, sep) {
+			if ref, ok := strings.CutPrefix(o, "from="); ok {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs
+}
+
+// closure is the final stage and every stage it builds on (FROM <stage>, stageRefs).
 func closure(stages []stage, final int) []int {
 	seen := map[int]bool{}
 	queue := []int{final}
@@ -123,14 +156,9 @@ func closure(stages []stage, final int) []int {
 			queue = append(queue, j)
 		}
 		for _, in := range stages[i].instrs {
-			if in.cmd != "COPY" {
-				continue
-			}
-			for _, f := range strings.Fields(in.args) {
-				if from, ok := strings.CutPrefix(f, "--from="); ok {
-					if j := stageIndex(stages[:i], from); j >= 0 {
-						queue = append(queue, j)
-					}
+			for _, ref := range in.stageRefs() {
+				if j := stageIndex(stages[:i], ref); j >= 0 {
+					queue = append(queue, j)
 				}
 			}
 		}
@@ -381,6 +409,9 @@ func cachedPackages(stages []stage, final int) []string {
 	return out
 }
 
+// nonRootTag is distroless's :nonroot or :debug-nonroot, an arch behind it or not.
+var nonRootTag = regexp.MustCompile(`:(?:debug-)?nonroot(?:-|$)`)
+
 // nonRoot: the last USER of the final stage's chain names no root, or there is none and the base is :nonroot.
 func nonRoot(stages []stage, final int) bool {
 	ch := chain(stages, final)
@@ -393,7 +424,7 @@ func nonRoot(stages []stage, final int) bool {
 		}
 	}
 	base, _, _ := strings.Cut(stages[ch[len(ch)-1]].base, "@")
-	return strings.HasSuffix(base, ":nonroot") || strings.Contains(base, ":nonroot-")
+	return nonRootTag.MatchString(base)
 }
 
 // distroless: the runtime has no shell and no package manager to exploit.

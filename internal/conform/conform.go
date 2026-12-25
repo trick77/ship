@@ -127,6 +127,8 @@ type env struct {
 	visNote string
 	files   []scaffold.File
 	git     map[string]bool
+	// gitErr: git's listing (listed) failed.
+	gitErr error
 	// renderErr: the owned files could not be rendered at all.
 	renderErr error
 	// compose: composePins, read once for the render and the dependabot rule alike.
@@ -263,6 +265,8 @@ func (e *env) reportOf(rs []rule) error {
 			}
 		}
 	}
+	// Several rules read ci.yaml, one of them per caller: a defect all trip over is printed and counted once.
+	printed := map[[2]string]string{}
 	for _, r := range rs {
 		known[r.name] = true
 		res, dropped := scaff, 0
@@ -286,6 +290,7 @@ func (e *env) reportOf(rs []rule) error {
 			continue
 		}
 		var seen []string
+		above := 0
 		for _, f := range res.findings {
 			if a, ok := e.c.Allowed(r.name, f.image, f.file); ok {
 				if !slices.Contains(seen, a.Why) {
@@ -294,13 +299,29 @@ func (e *env) reportOf(rs []rule) error {
 				}
 				continue
 			}
+			k := [2]string{f.what, f.file}
+			if by, ok := printed[k]; ok {
+				if by != r.name {
+					above++
+				}
+				continue
+			}
+			printed[k] = r.name
 			fails++
 			_, _ = fmt.Fprintf(e.o.Out, "FAIL %s: %s (%s)\n", r.name, f.what, f.file)
+		}
+		if above > 0 {
+			_, _ = fmt.Fprintf(e.o.Out, "also %s: %d finding(s) reported above\n", r.name, above)
 		}
 		// Dropped, not hidden: counted on the FAIL path too.
 		if dropped > 0 {
 			_, _ = fmt.Fprintf(e.o.Out, "also %s: %d finding(s) on owned files scaffold re-renders\n", r.name, dropped)
 		}
+	}
+	if e.gitErr != nil {
+		fails++
+		_, _ = fmt.Fprintf(e.o.Out, "FAIL git: no file listing, the rules above that read it found nothing: %s\n",
+			oneLine(e.gitErr.Error()))
 	}
 	for _, a := range e.c.Allow {
 		if !known[a.Rule] {
@@ -404,7 +425,10 @@ func (e *env) dockerDirs() []string {
 	return dirs
 }
 
-var composeImg = regexp.MustCompile(`(?m)^\s*image:\s*["']?([^\s"'#]+)`)
+// composeImg matches an image: line, or the key inside a flow mapping (db: { image: postgres:17 }). Lines, not a parse:
+// a file that does not parse for a moment must not take the docker-compose entry out of dependabot.yaml. An anchored
+// one (image: &pg postgres:17) is left out: Dependabot's own pattern does not rewrite it.
+var composeImg = regexp.MustCompile(`(?m)^\s*(?:[^#\n]*[{,]\s*)?image:\s+["']?([^\s"'#,}]+)`)
 
 // composePins: a compose file at the root (tracked or untracked, not ignored) names an image by a version tag or a
 // digest. An untagged, ${VAR} or digit-free tag (latest, alpine, stable, lts) is not one Dependabot could bump.

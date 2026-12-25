@@ -3,7 +3,10 @@ package conform
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -35,13 +38,17 @@ const HooksLine = "Fresh clone: `make hooks` before the first push (no Makefile:
 const oldHooksLine = "Fresh clone: `ship hooks` before the first push (check, conform and init install it too); " +
 	"without the pre-push hook a push skips the gate."
 
-// listed is git's view of the tree (tracked and untracked, not ignored), read once.
+// listed is git's view of the tree (tracked and untracked, not ignored) less what is gone from disk, read once.
 func (e *env) listed() map[string]bool {
 	if e.git == nil {
-		e.git, _ = gitx.Files(e.root) // no listing: the rules reading it find nothing, the others still run
-		if e.git == nil {
+		// No listing: the rules reading it find nothing, the others still run, report fails on gitErr.
+		if e.git, e.gitErr = gitx.Files(e.root); e.git == nil {
 			e.git = map[string]bool{}
 		}
+		maps.DeleteFunc(e.git, func(f string, _ bool) bool {
+			_, err := os.Lstat(filepath.Join(e.root, filepath.FromSlash(f)))
+			return errors.Is(err, os.ErrNotExist)
+		})
 	}
 	return e.git
 }
@@ -511,8 +518,8 @@ func (e *env) inModule(f string, listed map[string]bool) bool {
 	return inModuleAt(e.c.Go.Dir, f, listed)
 }
 
-// inModuleAt: f belongs to the module at dir (repo-relative, slash form), not to one nested below it or a dir the go
-// tool skips.
+// inModuleAt: f belongs to the module at dir (repo-relative, slash form), not to one nested below it, nor is it a file
+// (_x.go) or in a dir the go tool skips.
 func inModuleAt(dir, f string, listed map[string]bool) bool {
 	rel := f
 	if dir != "." {
@@ -522,6 +529,9 @@ func inModuleAt(dir, f string, listed map[string]bool) bool {
 		}
 	}
 	parts := strings.Split(rel, "/")
+	if base := parts[len(parts)-1]; strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
+		return false
+	}
 	for i, d := range parts[:len(parts)-1] {
 		if d == "testdata" || d == "vendor" || strings.HasPrefix(d, "_") || strings.HasPrefix(d, ".") {
 			return false
