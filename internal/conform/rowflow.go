@@ -59,12 +59,11 @@ type (
 		sel  *ast.SelectorExpr
 		info *types.Info
 	}
-	// sliceVar, ptrVar, funcVar and scanFuncVar key seen: a []any variable (or field) followed as a dest slice, a
-	// pointer one as a dest, a func one as a builder, a func one asked whether it holds a row's Scan.
-	sliceVar    struct{ v *types.Var }
-	ptrVar      struct{ v *types.Var }
-	funcVar     struct{ v *types.Var }
-	scanFuncVar struct{ v *types.Var }
+	// sliceVar, ptrVar and funcVar key seen: a []any variable (or field) followed as a dest slice, a pointer one as a
+	// dest, a func one as a builder.
+	sliceVar struct{ v *types.Var }
+	ptrVar   struct{ v *types.Var }
+	funcVar  struct{ v *types.Var }
 )
 
 // pgxPath prefixes pgx's packages: their scans slices (ForEachRow, QueryFunc) are filled like a Scan's dest.
@@ -106,7 +105,7 @@ func newFlow(pkgs []*packages.Package, own map[*types.Package]bool) *flow {
 	}
 	for key, ss := range fl.calls {
 		if v, ok := key.(*types.Var); ok {
-			if i, ok := destParam(v.Type()); ok && fl.scanFunc(v) {
+			if i, ok := destParam(v.Type()); ok && fl.scanFunc(v, map[*types.Var]bool{}) {
 				for _, s := range ss {
 					fl.scans = append(fl.scans, scan{s, i})
 				}
@@ -196,19 +195,20 @@ func (fl *flow) scanSel(info *types.Info, sel *ast.SelectorExpr) bool {
 }
 
 // scanFunc: v holds a row's Scan as a func value, assigned or, as a parameter, passed by a caller, directly or
-// through another such variable (scan := row.Scan; scanBrief(scan, …)).
-func (fl *flow) scanFunc(v *types.Var) bool {
-	if fl.seen[scanFuncVar{v}] {
+// through another such variable (scan := row.Scan; scanBrief(scan, …)). visited breaks cycles within one question and
+// starts empty for the next: its false is no answer, a variable in a cycle may hold a Scan from elsewhere.
+func (fl *flow) scanFunc(v *types.Var, visited map[*types.Var]bool) bool {
+	if visited[v] {
 		return false
 	}
-	fl.seen[scanFuncVar{v}] = true
+	visited[v] = true
 	from := func(s site) bool {
 		switch x := ast.Unparen(s.e).(type) {
 		case *ast.SelectorExpr:
 			return fl.scanSel(s.info, x)
 		case *ast.Ident:
 			w, ok := s.info.Uses[x].(*types.Var)
-			return ok && fl.scanFunc(w)
+			return ok && fl.scanFunc(w, visited)
 		}
 		return false
 	}

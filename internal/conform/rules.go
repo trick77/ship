@@ -271,7 +271,7 @@ func (e *env) golangci() result {
 	}
 	var fs []finding
 	for f := range e.listed() {
-		if b := path.Base(f); b == ".golangci.yaml" || b == ".golangci.yml" {
+		if slices.Contains(config.GolangciNames, path.Base(f)) {
 			fs = append(fs, finding{what: "own golangci-lint config: ship's is the family's", file: f})
 		}
 	}

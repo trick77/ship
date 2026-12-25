@@ -2,6 +2,7 @@ package conform
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -159,8 +160,8 @@ func (e *env) foreignCleanup() []finding {
 		if w == nil { // listed, gone from disk (tracked, deleted)
 			continue
 		}
-		for _, j := range w.Jobs {
-			for _, s := range j.Steps {
+		for _, n := range slices.Sorted(maps.Keys(w.Jobs)) {
+			for _, s := range w.Jobs[n].Steps {
 				for _, a := range cleanupActions {
 					if strings.HasPrefix(s.Uses, a+"@") {
 						fs = append(fs, finding{what: "image cleanup by " + a + ": use the cleanup-images caller",
