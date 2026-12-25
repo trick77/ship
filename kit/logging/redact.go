@@ -26,7 +26,8 @@ func Redact(s string) string {
 }
 
 // redactUserinfo masks user:password in URLs. A hand-written DSN's user or password may hold an unescaped @, / or
-// quote, so it runs to the last @ of the word; rather a masked host than half a password.
+// quote, so it runs to the last @ of the word, and past a space outside http(s); rather a masked host than half a
+// password.
 func redactUserinfo(s string) string {
 	var b strings.Builder
 	for {
@@ -52,8 +53,12 @@ func userinfoLen(scheme, rest string) int {
 	if i := strings.IndexAny(word, " \t\r\n"); i >= 0 {
 		word = word[:i]
 	}
-	if (scheme == "http://" || scheme == "https://") && portRE.MatchString(word) || strings.HasPrefix(word, "[") {
+	web, first := scheme == "http://" || scheme == "https://", len(word)
+	if web && portRE.MatchString(word) || strings.HasPrefix(word, "[") {
 		return 0
+	}
+	if !web && !complete(word) {
+		word = candidate(rest, first)
 	}
 	// Up to a quote first: it mostly ends the URL. Without an @ before it, it may be part of the password.
 	at := -1
@@ -66,10 +71,30 @@ func userinfoLen(scheme, rest string) int {
 	if at < 0 {
 		return 0
 	}
-	// The colon after the user: one behind a slash belongs to the path.
+	// The colon after the user: one behind a slash belongs to the path, one behind a space to the text.
 	colon := strings.IndexByte(word[:at], ':')
-	if colon < 0 || strings.ContainsAny(word[:colon], "/?#") {
+	if colon < 0 || colon >= first || strings.ContainsAny(word[:colon], "/?#") {
 		return 0
 	}
 	return at
+}
+
+// complete reports whether a DSN ends with its first word, so an @ further on is the text's: it names a host and port,
+// or is a host and the colon before an error's text.
+func complete(word string) bool {
+	host := word[strings.LastIndexByte(word, '@')+1:]
+	return portRE.MatchString(strings.TrimRight(host, ":.")) || host == word && strings.HasSuffix(word, ":")
+}
+
+// candidate is how far a DSN whose password holds a space may reach: to the end of the line or the next URL. first is
+// the length of its first word.
+func candidate(rest string, first int) string {
+	end := len(rest)
+	if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
+		end = i
+	}
+	if loc := schemeRE.FindStringIndex(rest[first:end]); loc != nil {
+		end = first + loc[0]
+	}
+	return rest[:end]
 }

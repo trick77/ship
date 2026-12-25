@@ -88,6 +88,42 @@ func TestECSSharedFieldFirstWins(t *testing.T) {
 	}
 }
 
+// Elasticsearch rejects the whole document over a client.ip that is no address.
+func TestECSClientIPIsAnAddress(t *testing.T) {
+	for _, tt := range []struct {
+		ip           any
+		field, label any
+	}{
+		{"192.0.2.1", "192.0.2.1", nil},
+		{"2001:db8::1", "2001:db8::1", nil},
+		{netip.MustParseAddr("192.0.2.1"), "192.0.2.1", nil},
+		{"not-an-ip", nil, "not-an-ip"},
+		{"192.0.2.1:443", nil, "192.0.2.1:443"},
+		{"fe80::1%en0", nil, "fe80::1%en0"},
+		{7, nil, 7.0},
+		{"", nil, nil},
+	} {
+		log, buf := newECS(t)
+		log.Info("x", "ip", tt.ip)
+		m := decode(t, buf.String())
+		if m["client.ip"] != tt.field || labels(t, m)["ip"] != tt.label {
+			t.Errorf("ip %v: %s", tt.ip, buf.String())
+		}
+		if _, ok := labels(t, m)["ip"]; ok && tt.label == nil {
+			t.Errorf("ip %v left a label: %s", tt.ip, buf.String())
+		}
+	}
+}
+
+func TestECSEmptyKeyGetsAName(t *testing.T) {
+	log, buf := newECS(t)
+	log.Info("x", slog.String("", "v"))
+	got := labels(t, decode(t, buf.String()))
+	if len(got) != 1 || got["!BADKEY"] != "v" {
+		t.Errorf("labels = %v, want !BADKEY=v", got)
+	}
+}
+
 func TestECSLabelValuesAreScalars(t *testing.T) {
 	log, buf := newECS(t)
 	log.Info("x", "list", []int{1, 2}, "addr", netip.MustParseAddr("192.0.2.1"), "nan", math.NaN(), "none", nil,
@@ -170,6 +206,31 @@ func TestRedactURLPasswords(t *testing.T) {
 		"http://u:12345@h":                        "http://" + Redacted + "@h",
 		`Post "http://u:pw@h/a": jan@x`:           `Post "http://` + Redacted + `@h/a": jan@x`,
 		"http://h:80/x,https://u:pw@g then a@b":   "http://h:80/x,https://" + Redacted + "@g then a@b",
+	} {
+		if got := Redact(in); got != want {
+			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRedactPasswordsWithSpaces(t *testing.T) {
+	const masked = "postgres://" + Redacted
+	for in, want := range map[string]string{
+		"postgres://user:p@ss word@db:5432/app":             masked + "@db:5432/app",
+		"postgres://user:pass word@db":                      masked + "@db",
+		"postgres://user:p@ a\tb c@db failed":               masked + "@db failed",
+		`open "postgres://u:p@ss word@db": bob@example.com`: `open "` + masked + `@db": bob@example.com`,
+		"postgres://u:p@s w@db smtp://j:p w@mail":           masked + "@db smtp://" + Redacted + "@mail",
+		"postgres://u:p@s w@db\nmail bob@example.com":       masked + "@db\nmail bob@example.com",
+		// Nothing past a URL that is complete, or has no password.
+		"postgres://u:pw@db:5432/app: ask bob@example.com": masked + "@db:5432/app: ask bob@example.com",
+		"postgres://u:pw@db:5432: ask bob@example.com":     masked + "@db:5432: ask bob@example.com",
+		"see http://a.example and mail bob@example.com":    "see http://a.example and mail bob@example.com",
+		"http://u:pw@h then mail: bob@example.com":         "http://" + Redacted + "@h then mail: bob@example.com",
+		"redis://db:6379 down, mail bob@example.com":       "redis://db:6379 down, mail bob@example.com",
+		"tcp://db: no such host, mail bob@example.com":     "tcp://db: no such host, mail bob@example.com",
+		"redis://db down: mail bob@example.com":            "redis://db down: mail bob@example.com",
+		"postgres://db/app down: mail bob@example.com":     "postgres://db/app down: mail bob@example.com",
 	} {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -191,7 +192,7 @@ func writeField(buf *bytes.Buffer, key string, v any, first bool) {
 }
 
 // attrValue turns a slog value into what json.Marshal renders the way the format wants: durations as their string,
-// errors as text, times in UTC. Groups never get here: Handle flattens them.
+// errors as text, times in UTC, a nil pointer as null. Groups never get here: Handle flattens them.
 func attrValue(v slog.Value) any {
 	switch v.Kind() {
 	case slog.KindString:
@@ -210,9 +211,18 @@ func attrValue(v slog.Value) any {
 		return v.Time().UTC().Format(time.RFC3339Nano)
 	default:
 		a := v.Any()
+		if isNil(a) {
+			return nil
+		}
 		if err, ok := a.(error); ok {
 			return err.Error()
 		}
 		return a
 	}
+}
+
+// isNil reports whether a is nil or a nil pointer, whose Error or String method would mostly panic.
+func isNil(a any) bool {
+	rv := reflect.ValueOf(a)
+	return !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil()
 }
