@@ -93,8 +93,8 @@ func TestRun_whenNoShipYaml_thenCheckAndReleaseRefuse(t *testing.T) {
 	if out, err := gitInit(dir); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	for _, args := range [][]string{{"check"}, {"lint"}, {"vuln"}, {"release", "minor", "-dry-run"}, {"conform"}, {"conform", "-fix"},
-		{"init"}, {"init", "-diff"}} {
+	for _, args := range [][]string{{"check"}, {"lint"}, {"lint", "-version"}, {"vuln"}, {"release", "minor", "-dry-run"},
+		{"conform"}, {"conform", "-fix"}, {"init"}, {"init", "-diff"}} {
 		if err := run(args); err == nil || !strings.Contains(err.Error(), "ship.yaml") {
 			t.Errorf("%v: %v", args, err)
 		}
@@ -104,6 +104,37 @@ func TestRun_whenNoShipYaml_thenCheckAndReleaseRefuse(t *testing.T) {
 	}
 	for _, args := range [][]string{{"conform", "-diff"}, {"init", "-fix"}, {"init", "x"}, {"conform", "-bogus"}} {
 		if err := run(args); err == nil || strings.Contains(err.Error(), "ship.yaml") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+// The Release workflow saves its cache on -version's word: it asks the linter's version and lints nothing. A stand-in go.
+func TestRun_whenLintVersion_thenVersionAlone(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	t.Chdir(dir)
+	if out, err := gitInit(dir); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	log := filepath.Join(bin, "log")
+	for p, s := range map[string]string{
+		filepath.Join(dir, "ship.yaml"): "",
+		filepath.Join(dir, "go.mod"):    "module example.com/x\n",
+		filepath.Join(bin, "go"):        "#!/bin/sh\necho \"$*\" >> '" + log + "'\n",
+	} {
+		if err := os.WriteFile(p, []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := run([]string{"lint", "-version"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(log); err != nil || !regexp.MustCompile(`^run \S+/golangci-lint@\S+ version\n$`).Match(b) {
+		t.Errorf("go ran %q (%v), want golangci-lint's version alone", b, err)
+	}
+	for _, args := range [][]string{{"lint", "-x"}, {"lint", "-version", "x"}, {"vuln", "-version"}} {
+		if err := run(args); err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
 			t.Errorf("%v: %v", args, err)
 		}
 	}

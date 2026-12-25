@@ -37,7 +37,9 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # More than the timeouts of the release step and the cache steps after it together (45), a test keeps it so: a
+    # warm-up inside a slow release's job would cancel a run whose release is out.
+    timeout-minutes: 50
     concurrency:
       # Per module: their tags never collide, and a group holds one pending run only, cancelling a third.
       group: release-${{ github.repository }}-${{ inputs.dir }}
@@ -85,6 +87,15 @@ jobs:
           restore-keys: |
             ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
             ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-
+      # As check.yaml (the why there). Skipped on the default branch, the usual release: Go trims what it saves, the warm
+      # lint rebuilds what went.
+      - id: keepcache
+        if: >-
+          steps.go.outputs.version != 'stable' &&
+          (github.event_name == 'pull_request' || github.ref_name != github.event.repository.default_branch)
+        env:
+          GOCACHE_DIR: ${{ steps.gopaths.outputs.build }}
+        run: mkdir -p "$GOCACHE_DIR" && date +%s > "$GOCACHE_DIR/trim.txt"
       # Default: stable's sha on GitHub, as the pre-push hook runs it. Not @stable: the module proxy can still serve
       # an older one, and a release cannot be undone. Not github.job_workflow_sha: empty for a caller (2026-10-11).
       # Resolved once: shape, the release and the cache steps run the same ship.
@@ -147,6 +158,7 @@ jobs:
       - if: steps.shape.outputs.images == 'true'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - working-directory: ${{ inputs.go-dir }}
+        timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
           SHIP: ${{ steps.ship.outputs.run }}
@@ -158,39 +170,49 @@ jobs:
           $SHIP release "$BUMP" -cache gha ${DIR:+-dir "$DIR"}
       # The release fills the cache Dependabot's check runs restore: a consumer's only regular run on the default
       # branch, whose caches alone every PR sees. Key and script as check.yaml, a test keeps them one. Already there
-      # under this key: neither lint nor save. Nothing here turns a released run red.
+      # under this key: neither lint nor save. A step here that fails or hangs turns no released run red:
+      # continue-on-error, and a timeout per step, as it does not cover the job's.
       - id: cachekey
         if: >-
           steps.go.outputs.version != 'stable' &&
           github.ref_name == github.event.repository.default_branch
         continue-on-error: true
+        timeout-minutes: 2
         working-directory: ${{ inputs.go-dir }}
         env:
           SHIP: ${{ steps.ship.outputs.run }}
-          PREFIX: ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          PREFIX: ${{ steps.gocache.outputs.cache-primary-key }}
         run: |
+          [ -n "$PREFIX" ] || exit 0
           t="$($SHIP check -cache-key 2>/dev/null)" || t=""
           if [[ ! "$t" =~ ^[0-9a-f]{16}$ ]]; then
             echo "::notice::ship check -cache-key gave no token: cache key ends in none"
             t=none
           fi
-          echo "key=$PREFIX-$t" >> "$GITHUB_OUTPUT"
-      # Builds golangci-lint and the dependencies into the cache for the check runs. A red lint (go:embed without the UI
-      # build) leaves the release green, and what it built is saved.
-      - if: >-
+          echo "key=$PREFIX$t" >> "$GITHUB_OUTPUT"
+      # Builds golangci-lint and the dependencies into the cache for the check runs. A red lint (findings, go:embed
+      # without the UI build) still saves, golangci-lint is built then: lint -version says so. Fails that too (the module
+      # proxy down), nothing is saved: a cache without the linter would match this key from then on and never be
+      # replaced. A ship without -version fails on the argument: saved only after a green lint.
+      - id: warm
+        if: >-
           steps.go.outputs.version != 'stable' &&
           github.ref_name == github.event.repository.default_branch &&
           steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key
         continue-on-error: true
+        timeout-minutes: 10
         working-directory: ${{ inputs.go-dir }}
         env:
           SHIP: ${{ steps.ship.outputs.run }}
-        run: $SHIP lint
+        run: $SHIP lint || $SHIP lint -version
+      # outcome, not conclusion: the result before continue-on-error.
       - if: >-
           steps.go.outputs.version != 'stable' &&
           github.ref_name == github.event.repository.default_branch &&
-          steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key
+          steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key &&
+          steps.warm.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/save@v6
         with:
           path: |
