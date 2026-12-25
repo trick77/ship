@@ -286,6 +286,54 @@ func TestRefresh_whenHookSymlinked_thenLeft(t *testing.T) {
 	}
 }
 
+// Ship's script pasted below the user's own commands is the user's hook: never stale, never overwritten.
+func TestRefresh_whenHandMerged_thenLeft(t *testing.T) {
+	t.Setenv("SHIP_CMD", "")
+	dir := repo(t)
+	p, err := Install(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := "#!/bin/sh\nnpx lint-staged || exit 1\n" + script
+	if err := os.WriteFile(p, []byte(merged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := Refresh(dir); ok || err != nil {
+		t.Fatalf("Refresh: %v %v", ok, err)
+	}
+	if _, ok, err := Ensure(dir); ok || err != nil {
+		t.Fatalf("Ensure: %v %v", ok, err)
+	}
+	if _, err := Install(dir); err == nil || !strings.Contains(err.Error(), "did not install") {
+		t.Fatalf("Install: %v", err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != merged {
+		t.Fatalf("merged hook touched: %q", b)
+	}
+}
+
+// A backup next to a refused hook would leave the tree dirty, which refuses the push itself.
+func TestRefresh_whenHooksPathInWorkingTree_thenRefusedWithoutBackup(t *testing.T) {
+	t.Setenv("SHIP_CMD", "")
+	dir := repo(t)
+	if _, err := gitx.Git(dir, "config", "core.hooksPath", ".githooks"); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, ".githooks", "pre-push")
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n# "+marker+" (old)\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := Refresh(dir); ok || err == nil || !strings.Contains(err.Error(), "in the working tree") {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if _, err := os.Stat(p + Backup); !os.IsNotExist(err) {
+		t.Fatalf("backup written: %v", err)
+	}
+}
+
 func TestInstall_whenHooksPathInsideRepo_thenThere(t *testing.T) {
 	dir := repo(t)
 	if _, err := gitx.Git(dir, "config", "core.hooksPath", ".git/myhooks"); err != nil {
@@ -454,6 +502,23 @@ func TestScript_whenRealPushes_thenModuleInSubdirSeesWholeTree(t *testing.T) {
 
 // Stable cannot be resolved: no such repo (git says why) or no stable there (master alone never stands in). The push is
 // refused before go runs.
+// The README's way to merge by hand: a command above ship's part reads stdin, ship's part still sees the refs.
+func TestScript_whenMergedBelowAStdinReader_thenStillGates(t *testing.T) {
+	dir := repo(t)
+	p := filepath.Join(t.TempDir(), "pre-push")
+	merged := "#!/bin/sh\nrefs=\"$(cat)\"\nprintf '%s\\n' \"$refs\" | cat >/dev/null || exit 1\nexec <<EOF\n$refs\nEOF\n" + script
+	if err := os.WriteFile(p, []byte(merged), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", p)
+	cmd.Dir, cmd.Env = dir, gitx.CleanEnv()
+	cmd.Stdin = strings.NewReader("refs/heads/x 1111111111111111111111111111111111111111 refs/heads/x " + zero + "\n")
+	// No ship.yaml in the repo: only a gate that saw the refs refuses it.
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "has no ship.yaml") {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
 func TestScript_whenStableUnresolved_thenRefused(t *testing.T) {
 	dir := repo(t)
 	if err := os.WriteFile(filepath.Join(dir, "ship.yaml"), []byte("{}\n"), 0o644); err != nil {

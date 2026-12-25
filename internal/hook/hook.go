@@ -65,9 +65,8 @@ else
 fi
 `
 
-// Install writes the pre-push hook where git looks for it (core.hooksPath respected). An existing hook ship did not
-// install is never overwritten.
-func Install(root string) (string, error) {
+// target is the hook's path (core.hooksPath respected), or an error where ship must not write.
+func target(root string) (string, error) {
 	p, err := path(root)
 	if err != nil {
 		return "", err
@@ -89,8 +88,18 @@ func Install(root string) (string, error) {
 		return "", fmt.Errorf("pre-push hook path %s is outside this repo (core.hooksPath): installing there would "+
 			"gate every repo sharing it; unset core.hooksPath for this repo or add the hook to that dir by hand", p)
 	}
+	return p, nil
+}
+
+// Install writes the pre-push hook at its target. An existing hook ship did not install is never overwritten.
+func Install(root string) (string, error) {
+	p, err := target(root)
+	if err != nil {
+		return "", err
+	}
 	if b, err := os.ReadFile(p); err == nil && !ours(string(b)) { //nolint:gosec // the hook path git reports
-		return "", fmt.Errorf("%s exists and ship did not install it: merge it by hand", p)
+		return "", fmt.Errorf("%s exists and ship did not install it: merge it by hand, ship's part below your own, "+
+			"with the refs still on stdin (README)", p)
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		return "", err
@@ -129,7 +138,7 @@ func Ensure(root string) (string, bool, error) {
 		return p, false, nil
 	case err == nil:
 		return p, false, fmt.Errorf("%s is not ship's and never runs ship pre-push: pushes skip the gate; merge "+
-			"ship's in by hand (README)", p)
+			"ship's in by hand, below your own, with the refs still on stdin (README)", p)
 	case !errors.Is(err, os.ErrNotExist):
 		return "", false, err
 	}
@@ -152,11 +161,9 @@ func Refresh(root string) (string, bool, error) {
 		return "", false, errors.New("SHIP_CMD runs a ship other than stable's, which only warns: rerun `ship hooks` " +
 			"with stable's (see README)")
 	}
-	p, err := path(root)
+	// Asked before the backup is written: one left next to a refused hook dirties the tree, and Ready refuses the push.
+	p, err := target(root)
 	if err != nil {
-		return "", false, err
-	}
-	if err := symlink(p); err != nil {
 		return "", false, err
 	}
 	old, err := os.ReadFile(p) //nolint:gosec // the hook path git reports
@@ -183,7 +190,9 @@ func symlink(p string) error {
 	return nil
 }
 
-func ours(s string) bool { return strings.Contains(s, marker) }
+// ours goes by the head every script version had: ship's script pasted below someone's own commands carries the
+// marker too, and that hook is theirs.
+func ours(s string) bool { return strings.HasPrefix(s, "#!/bin/sh\n# "+marker) }
 
 // path is where git looks for the pre-push hook, absolute.
 func path(root string) (string, error) { return gitx.GitPath(root, "hooks/pre-push") }

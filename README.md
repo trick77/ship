@@ -205,8 +205,21 @@ mistyped `base:`).
 Pre-push: deletes and tags pass; anything else must be HEAD with a clean tree (check tests the tree), then
 `ship check`. A tree with no `ship.yaml` in the index (a branch cut before ship) is refused: rebase it. A hook
 ship installed that is not this ship's script is rewritten with it (renamed over, so the running hook is
-unharmed; the old one kept as `pre-push.ship-old`), one line says so; a foreign or symlinked hook is never touched. Under
-`SHIP_CMD` (not stable's ship) a stale hook only gets a warning.
+unharmed; the old one kept as `pre-push.ship-old`), one line says so; a foreign or symlinked hook is never touched, nor
+one with ship's script merged in below its own commands (above them it counts as ship's). Under `SHIP_CMD` (not
+stable's ship) a stale hook only gets a warning.
+
+Merging by hand: git sends the refs on stdin once, and ship's part gates nothing when it reads none. A command above
+it that reads stdin (`git lfs pre-push`) gets a copy:
+
+```sh
+refs="$(cat)"
+printf '%s\n' "$refs" | git lfs pre-push "$@" || exit 1
+exec <<EOF
+$refs
+EOF
+# ship's script from here on
+```
 
 ## Workflows
 
