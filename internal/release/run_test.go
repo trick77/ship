@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -261,10 +262,64 @@ func TestRun_whenHeadAlreadyTagged_thenRefusedWithRecovery(t *testing.T) {
 	if _, err := gitx.Git(work, "push", "-q", "--no-verify", "origin", "1.4.3"); err != nil {
 		t.Fatal(err)
 	}
-	c, _ := config.Parse(nil)
-	_, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
-	if err == nil || !strings.Contains(err.Error(), "already tagged 1.4.3") || !strings.Contains(err.Error(), "gh release create 1.4.3") ||
-		!strings.Contains(err.Error(), "git/refs/tags/1.4.3") {
+	// Without images the tag may be a Go version the proxy holds: never cut again, so no way to delete it is shown.
+	for yaml, giveBack := range map[string]bool{"": false, "images:\n  - {}\n": true} {
+		c, err := config.Parse([]byte(yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
+		if err == nil || !strings.Contains(err.Error(), "already tagged 1.4.3") || !strings.Contains(err.Error(), "gh release create 1.4.3") ||
+			strings.Contains(err.Error(), "-X DELETE repos/<owner>/<repo>/git/refs/tags/1.4.3") != giveBack ||
+			strings.Contains(err.Error(), "moving tags") != giveBack {
+			t.Errorf("%q: %v", yaml, err)
+		}
+	}
+}
+
+// The command to finish by hand goes through a shell as it is printed: the notes hold globs, newlines and backticks.
+func TestRun_whenGitHubReleaseFails_thenCommandPastes(t *testing.T) {
+	for yaml, images := range map[string]bool{"": false, "images:\n  - {}\n": true} {
+		work := clone(t)
+		if _, err := gitx.Git(work, "commit", "-q", "--allow-empty", "-m", "lib: don't glob *"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gitx.Git(work, "push", "-q", "--no-verify", "origin", "master"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GITHUB_REPOSITORY", "o/r")
+		fakeTools(t, "gh release create")
+		c, err := config.Parse([]byte(yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
+		if err == nil {
+			t.Fatalf("%q: a failed release passed", yaml)
+		}
+		_, cmd, _ := strings.Cut(err.Error(), "finish by hand: ")
+		cmd, _, _ = strings.Cut(cmd, "): exit status 1")
+		cmd, moving := strings.CutSuffix(cmd, ", then the moving tags")
+		if moving != images {
+			t.Errorf("%q: moving tags named: %v", yaml, err)
+		}
+		notes := "**lib**\n- don't glob *\n\n**other**\n- two"
+		if images {
+			notes += "\n\nContainer images: `ghcr.io/o/r:1.4.3`"
+		}
+		sh := exec.Command("sh", "-c", `gh() { printf '<%s>' "$@"; }`+"\n"+cmd)
+		sh.Dir = work // a glob would match here
+		out, err := sh.CombinedOutput()
+		if want := "<release><create><1.4.3><--repo><o/r><--title><1.4.3><--notes><" + notes + ">"; err != nil || string(out) != want {
+			t.Errorf("%q: pasted, gh gets %s (%v)\nwant %s", yaml, out, err, want)
+		}
+	}
+}
+
+func TestRepoSlug_whenGHFails_thenItsReason(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	fakeGH(t, "echo 'run gh auth login' >&2; exit 4")
+	if _, err := repoSlug(t.TempDir()); err == nil || err.Error() != "gh repo view: exit status 4: run gh auth login" {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -120,7 +120,7 @@ func TestRunDir_whenAutoNoteMissing_thenHintNamesDir(t *testing.T) {
 	work, commit := kitClone(t)
 	tagPush(t, work, "kit/v0.1.0")
 	if _, err := runDir(t, work, "kit", "patch"); err == nil ||
-		!strings.Contains(err.Error(), "gh release create kit/v0.1.0 --latest=false,") {
+		!strings.Contains(err.Error(), "gh release create kit/v0.1.0 --latest=false)") {
 		t.Fatalf("already tagged: %v", err)
 	}
 	commit("kit: drop Old\n\nRelease: minor", "kit/kit.go")
