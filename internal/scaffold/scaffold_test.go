@@ -615,6 +615,38 @@ func TestFiles_whenOwnTargetsOutsideBlock_thenManual(t *testing.T) {
 	}
 }
 
+// make runs the last recipe of a target: one below the block takes check: from ship, one above is dead.
+func TestFiles_whenOwnTargetsBesideBlock_thenManual(t *testing.T) {
+	const block = Begin + "\ncheck:\n\told\n" + End + "\n"
+	for body, own := range map[string]string{
+		block + "lint:\n\teslint .\n":        "own lint",
+		"check:\n\tmake test\n" + block:      "own check",
+		block + "check: gen\n\n# why\n\tx\n": "own check",
+		block + "check: ; make test\n":       "own check",
+		block + "check:: gen\n":              "own check",
+		"SHIP_CMD := ship\n":                 "own SHIP_CMD",
+		"check: gen\n":                       "own check",
+		// make merges prerequisites into the block's target, and the block's ?= yields to a value set.
+		"check: gen\n" + block:                            "",
+		block + "check: gen \\\n\tmore # a; b\nx:\n\ty\n": "",
+		"SHIP_CMD := ship\n" + block:                      "",
+		"build:\n\tx\n" + block + "checks:\n\t":           "",
+		block + "# check: is ship's\n":                    "",
+	} {
+		dir := t.TempDir()
+		write(t, dir, Makefile, body)
+		files, err := Files(dir, parse(t, ""), Facts{Repo: "example", Visibility: "public"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mk := byPath(t, files, Makefile)
+		if own == "" && (mk.Manual != "" || !strings.Contains(string(mk.Want), "$(SHIP_CMD) check")) ||
+			own != "" && (!strings.Contains(mk.Manual, own) || mk.Want != nil) {
+			t.Errorf("%q: manual %q, want:\n%s", body, mk.Manual, mk.Want)
+		}
+	}
+}
+
 // A block with a marker missing is fixed by hand: a second one added beside it would, on the next run, end the first
 // and take the repo's lines in between with it.
 func TestFiles_whenBlockMarkersUnpaired_thenManual(t *testing.T) {
@@ -1027,6 +1059,21 @@ func TestFiles_whenEmbed_thenIgnoreBlocksCarryIt(t *testing.T) {
 	}
 }
 
+// A root UI beside go.dir: an allowlist would need the root itself, and docker matches nothing with !. .
+func TestFiles_whenRootUIAndGoDir_thenNoDockerignoreAllowlist(t *testing.T) {
+	c := parse(t, "go:\n  dir: backend\nui:\n  dir: .\nimages:\n  - {}\n")
+	files, err := Files(t.TempDir(), c, Facts{Repo: "r", Visibility: "public", DockerDirs: []string{"/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ig := string(byPath(t, files, Ignore).Want)
+	if strings.Contains(ig, "\n*\n") || strings.Contains(ig, "\n!") ||
+		!strings.Contains(ig, "\n# The UI is the repo root: ") || !strings.Contains(ig, "\n.git\n.github\n.claude\ncoverage\n") ||
+		!strings.Contains(ig, "\n./node_modules\n./dist\n") {
+		t.Errorf(".dockerignore:\n%s", ig)
+	}
+}
+
 // The cleanup caller names the packages ship release pushes: lower case, one per suffix.
 func TestPackages_whenRepoMixedCase_thenLowered(t *testing.T) {
 	got := packages("Core", []config.Image{{}, {Suffix: "-ui"}, {}})
@@ -1050,6 +1097,20 @@ func TestIgnoresDir(t *testing.T) {
 		"/web", "**/ui/dist", "**/eb", ""} {
 		if got := ignoresDir([]byte("bin/\n"+l+"\n"+block), dir); got != "" {
 			t.Errorf("%q: flagged %q", l, got)
+		}
+	}
+	// The last matching line wins, per directory: a re-included dir below an ignored one stays ignored.
+	for have, want := range map[string]string{
+		"dist/\n!/backend/web/dist/\n":          "",
+		"dist/\n!dist\n":                        "",
+		"!dist\ndist/\n":                        "dist/",
+		"dist/\n!dist\n/backend/web/dist\n":     "/backend/web/dist",
+		"backend/\n!/backend/web/dist/\n":       "backend/",
+		"dist/\n!ui/dist\n":                     "dist/",
+		"web\n!web\ndist\n!backend/web/dist/\n": "",
+	} {
+		if got := ignoresDir([]byte(have+block), dir); got != want {
+			t.Errorf("%q: got %q, want %q", have, got, want)
 		}
 	}
 	if got := ignoresDir([]byte("dist\n"), ""); got != "" {
