@@ -2,12 +2,14 @@ package migrate
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 )
 
@@ -178,6 +180,28 @@ func TestLockErrors(t *testing.T) {
 	db3.failOn = "CREATE TABLE IF NOT EXISTS"
 	if _, err := Up(context.Background(), db3.open(t), fsys, Options{Dialect: SQLite}); err == nil {
 		t.Error("create-table failure swallowed")
+	}
+}
+
+// The message names the wait that ended, the caller's when that was the shorter one.
+func TestLockTimeoutNamesTheWait(t *testing.T) {
+	d := Postgres(1)
+	d.Lock = func(ctx context.Context, _ *sql.Conn) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	for want, wait := range map[string]struct{ caller, lock time.Duration }{
+		"timed out after 30s ":  {30 * time.Second, 5 * time.Minute},
+		"timed out after 5m0s ": {time.Hour, 5 * time.Minute},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), wait.caller)
+			defer cancel()
+			_, err := Up(ctx, newFake().open(t), files(map[string]string{"1.sql": ""}), Options{Dialect: d, LockTimeout: wait.lock})
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want %q", err, want)
+			}
+		})
 	}
 }
 

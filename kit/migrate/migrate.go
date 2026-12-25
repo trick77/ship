@@ -324,11 +324,16 @@ func locked(ctx context.Context, db *sql.DB, o Options, fn func(*sql.Conn) error
 	defer func() { _ = conn.Close() }()
 	if o.Dialect.Lock != nil {
 		lockCtx, cancel := context.WithTimeout(ctx, o.LockTimeout)
+		start := time.Now()
 		err := o.Dialect.Lock(lockCtx, conn)
 		cancel()
 		if errors.Is(err, context.DeadlineExceeded) {
+			waited := o.LockTimeout
+			if ctx.Err() != nil { // The caller's own deadline came first.
+				waited = time.Since(start).Round(time.Millisecond)
+			}
 			return fmt.Errorf("timed out after %s waiting for the migration lock: another migrator is running or "+
-				"wedged holding it: %w", o.LockTimeout, err)
+				"wedged holding it: %w", waited, err)
 		}
 		if err != nil {
 			return fmt.Errorf("acquire migration lock: %w", err)
