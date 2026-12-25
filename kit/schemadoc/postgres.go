@@ -28,11 +28,13 @@ const (
 		WHERE user_view_schema = current_schema()`
 	pgNotExtension = `NOT EXISTS (SELECT 1 FROM pg_depend dep
 			WHERE dep.classid = 'pg_class'::regclass AND dep.objid = c.oid AND dep.deptype = 'e')`
+	// The key's columns by table too: another table's foreign key may have the primary key's name.
 	qPostgresColumns = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
 			pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text,
 			COALESCE((SELECT k.ordinal_position FROM information_schema.table_constraints tc
 				JOIN information_schema.key_column_usage k
 					ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+						AND k.table_name = tc.table_name
 				WHERE tc.table_schema = current_schema() AND tc.table_name = $1
 					AND tc.constraint_type = 'PRIMARY KEY' AND k.column_name = a.attname), 0)
 		FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum

@@ -105,6 +105,44 @@ func TestRenderChecksAndViews(t *testing.T) {
 	}
 }
 
+// Markdown takes the backslash of \| away in a table only; in a list's code span it would show.
+func TestRenderEscapesPipesInTablesOnly(t *testing.T) {
+	s := Schema{Tables: []Table{{Name: "t", Module: "m", ModuleArgs: "a|b",
+		Columns: []Column{{Name: "x|y", Type: "TEXT", Default: "'a' || 'b'", HasDefault: true}},
+		Checks:  []string{"CHECK (a ||\n b <> '')"},
+		Indexes: []Index{{Name: "i", Columns: []string{"a || b"}, Where: "a || b <> ''"}},
+	}}}
+	es := []Entity{{Package: "p", Dir: "d", Name: "E", Table: NoTable, Fields: []Field{
+		{Name: "F", Type: "a|b", Doc: "x|y"}, {Name: "G", Type: "int", SharedDoc: "F|H"}}}}
+	out, err := Render(s, es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Virtual table: `m(a|b)`.\n", "| `x\\|y` | TEXT | yes | `'a' \\|\\| 'b'` |  |\n",
+		"- `CHECK (a || b <> '')`\n", "- `i` (`a || b`) where `a || b <> ''`\n",
+		"| `F` | `a\\|b` | x\\|y |\n", "| `G` | `int` | see `F\\|H` |\n"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// A type's summary is Markdown outside a table: GitHub drops an unknown <tag>, a lone > or & shows as it is.
+func TestRenderSummaryKeepsAngleBrackets(t *testing.T) {
+	const doc = "Holds a map<string>int, `a<b>`, Q&A, n > 1."
+	out, err := Render(Schema{Tables: []Table{{Name: "t"}}}, []Entity{
+		{Package: "p", Dir: "d", Name: "Row", Table: "t", Doc: doc}, {Package: "p", Dir: "d", Name: "Free", Table: NoTable, Doc: doc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const shown = "Holds a map&lt;string>int, `a<b>`, Q&A, n > 1."
+	for _, want := range []string{"- `p.Row` (d): " + shown + "\n", "In `d`. " + shown + "\n"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 // A child keyed by its parent's id (its PK) or by a unique key has at most one row per parent; a partial unique
 // index or a plain one does not make it so.
 func TestRenderMermaidOneToOne(t *testing.T) {
