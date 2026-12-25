@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -343,6 +344,50 @@ func TestInspectFails(t *testing.T) {
 	}
 }
 
+// The pull moved the tag: a run that ends without having verified it points the ref back, shutdown included.
+func TestUnverifiedPullRetags(t *testing.T) {
+	broken := &docker.ExitError{Code: 1, Stderr: "daemon hiccup"}
+	for _, tc := range []struct {
+		name    string
+		cancel  bool // the runner's context ends during inspect
+		inspect step
+		tagErr  error
+		want    string
+	}{
+		{"inspect fails", false, reply("", broken), nil, "inspect: exit status 1: daemon hiccup"},
+		{"inspect fails, re-tag too", false, reply("", broken), &docker.ExitError{Code: 1, Stderr: "no such image"},
+			"inspect: exit status 1: daemon hiccup; re-tag: exit status 1: no such image"},
+		{"shutdown during inspect", true, reply("", errors.New("signal: killed")), nil, "inspect: context canceled"},
+		{"shutdown before a mismatch's re-tag", true, version("1.3.0"), nil, `pulled version "1.3.0", expected "1.4.0"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["inspect"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if tc.cancel {
+					cancel()
+				}
+				return tc.inspect(ctx, args)
+			}
+			d.steps["tag"] = do(func(ctx context.Context, _ []string) error {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("re-tag runs without a timeout")
+				}
+				return cmp.Or(ctx.Err(), tc.tagErr)
+			})
+			r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
+			got := run(t, r, Request{Project: "p", Service: "app", ExpectVersion: "1.4.0"})
+			if got.State != Failed || got.Error != tc.want || len(d.called("up")) != 0 {
+				t.Fatalf("got %+v, want error %q", got, tc.want)
+			}
+			if tags := d.called("tag"); !reflect.DeepEqual(tags, [][]string{{"tag", "sha256:old", "reg.local/app:latest"}}) {
+				t.Fatalf("tag calls = %v", tags)
+			}
+		})
+	}
+}
+
 func TestUpFails(t *testing.T) {
 	d := &fakeDocker{steps: happySteps()}
 	d.steps["up"] = reply("up out", &docker.ExitError{Code: 1, Stderr: "container p-app-1 is unhealthy"})
@@ -379,6 +424,11 @@ func changedRef(t *testing.T, pulled string, prev step) (Deploy, *fakeDocker, st
 	f.before = func(p string) inventory.Target {
 		tg := target(p)
 		tg.Image, tg.ImageID = "app:1.2", "sha256:running"
+		return tg
+	}
+	f.after = func(p string) inventory.Target {
+		tg := targetAfter(p)
+		tg.Image, tg.Version = "app:1.3", pulled
 		return tg
 	}
 	var logBuf bytes.Buffer
@@ -518,6 +568,34 @@ func TestAfterServiceGone(t *testing.T) {
 	got := run(t, newRunner(t, &fakeDocker{steps: happySteps()}, &laterFinder{}, nil), Request{Project: "p", Service: "app"})
 	if got.State != Failed || got.Error != "after: service gone" {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// Under `pull_policy: always` up pulls again: a tag pushed after the check is what runs then.
+func TestStartedVersionMismatch(t *testing.T) {
+	for _, tc := range []struct{ name, expect, started, wantError string }{
+		{"other version", "1.2.3", "1.3.0", `started version "1.3.0", expected "1.2.3"`},
+		{"no version", "1.2.3", "", `started version "", expected "1.2.3"`},
+		{"leading v", "1.2.3", "v1.2.3", ""},
+		{"nothing expected", "", "1.3.0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &fakeDocker{steps: happySteps()}
+			f := newFinder()
+			f.after = func(p string) inventory.Target {
+				tg := targetAfter(p)
+				tg.Version = tc.started
+				return tg
+			}
+			got := run(t, newRunner(t, d, f, nil), Request{Project: "p", Service: "app", ExpectVersion: tc.expect})
+			want := Done
+			if tc.wantError != "" {
+				want = Failed
+			}
+			if got.State != want || got.Error != tc.wantError || len(d.called("up")) != 1 || len(d.called("tag")) != 0 {
+				t.Fatalf("got %+v, want %s %q", got, want, tc.wantError)
+			}
+		})
 	}
 }
 

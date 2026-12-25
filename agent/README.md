@@ -30,8 +30,11 @@ States: `queued` → `pulling` → `starting` → `done`, or `failed` (with `err
 ref the service names now (`compose config --format json`; a changed `.env` can name a new tag), then pulls and starts
 that ref. `expect_version` set: after the pull, the ref's version label must match (a leading `v` ignored), else
 the run fails and the ref is pointed back at the image it named before the pull (none when it was absent or is a
-digest), so no later `up` picks up the rejected pull. Stopping the agent fails a run that has not reached `up`; an
-`up` already running is left to finish. Deploys are kept in memory only.
+digest), so no later `up` picks up the rejected pull; the same when the pulled image cannot be inspected.
+After `up` the running image's label must match too (`pull_policy: always` pulls again), else the run fails and the
+service stays on what `up` started.
+Stopping the agent fails a run that has not reached `up`; an `up` already running is left to finish. Deploys are kept
+in memory only.
 
 `/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
 forwarding headers (`/agent -healthcheck` inside the container, the image's `HEALTHCHECK`); anyone else gets 404.
