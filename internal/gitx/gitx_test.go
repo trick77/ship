@@ -347,10 +347,20 @@ func TestPinWorkTree(t *testing.T) {
 	wt := filepath.Join(t.TempDir(), "wt")
 	mustGit(t, dir, "worktree", "add", "-q", "-b", "wt", wt)
 	wtGitDir := mustGit(t, wt, "rev-parse", "--absolute-git-dir")
+	// As worktree.useRelativePaths links one: relative to the admin dir, not to the current one.
+	relWt := filepath.Join(t.TempDir(), "rel")
+	mustGit(t, dir, "worktree", "add", "-q", "-b", "rel", relWt)
+	relGitDir := mustGit(t, relWt, "rev-parse", "--absolute-git-dir")
+	link, err := filepath.Rel(Resolve(relGitDir), Resolve(filepath.Join(relWt, ".git")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, relGitDir, map[string]string{"gitdir": link + "\n"})
 	for name, tc := range map[string]struct {
 		gitDir, workTree, want string
 		err                    bool
 	}{
+		"relatively linked":  {relGitDir, "", relWt, false},
 		"no GIT_DIR":         {"", "", "", false},
 		"work tree set":      {"/x/.git", "/given", "/given", false},
 		"linked worktree":    {wtGitDir, "", wt, false},
@@ -375,6 +385,28 @@ func TestPinWorkTree(t *testing.T) {
 				t.Fatalf("GIT_WORK_TREE = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEmbeds(t *testing.T) {
+	for _, tc := range []struct {
+		line, file string
+		want       bool
+	}{
+		{`//go:embed static`, "lib/static/a.md", true},
+		{`//go:embed "all:static"`, "lib/static/a.md", true},
+		{`//go:embed "release notes.md"`, "lib/release notes.md", true},
+		{`//go:embed "my docs/*.md"`, "lib/my docs/x.md", true},
+		{"//go:embed a.txt `all:my docs` b.txt", "lib/my docs/x.md", true},
+		{`//go:embed "my docs" b.md`, "lib/b.md", true},
+		{`//go:embed "my docs"`, "lib/docs", false},
+		{"//go:embed\ta.txt\tb.md", "lib/b.md", true},
+		{`//go:embed "open b.md`, "lib/b.md", true}, // no Go: a guess on the side of a whole gate
+		{`//go:embed static`, "lib/other/a.md", false},
+	} {
+		if got := embeds("lib", tc.line, tc.file); got != tc.want {
+			t.Errorf("%s takes %s: %v", tc.line, tc.file, got)
+		}
 	}
 }
 
