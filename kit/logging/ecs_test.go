@@ -216,12 +216,16 @@ func TestRedactURLPasswords(t *testing.T) {
 func TestRedactPasswordsWithSpaces(t *testing.T) {
 	const masked = "postgres://" + Redacted
 	for in, want := range map[string]string{
-		"postgres://user:p@ss word@db:5432/app":             masked + "@db:5432/app",
-		"postgres://user:pass word@db":                      masked + "@db",
-		"postgres://user:p@ a\tb c@db failed":               masked + "@db failed",
-		`open "postgres://u:p@ss word@db": bob@example.com`: `open "` + masked + `@db": bob@example.com`,
-		"postgres://u:p@s w@db smtp://j:p w@mail":           masked + "@db smtp://" + Redacted + "@mail",
-		"postgres://u:p@s w@db\nmail bob@example.com":       masked + "@db\nmail bob@example.com",
+		"postgres://user:p@ss word@db:5432/app":                 masked + "@db:5432/app",
+		"postgres://u:pass word@db:5432/app":                    masked + "@db:5432/app",
+		"postgres://u:pass word@db/app failed":                  masked + "@db/app failed",
+		"postgres://u:pass word@[::1]:5432/app":                 masked + "@[::1]:5432/app",
+		"postgres://user:p@ a\tb c@db:5432 failed":              masked + "@db:5432 failed",
+		`open "postgres://u:p@ss word@db/app": bob@example.com`: `open "` + masked + `@db/app": bob@example.com`,
+		"postgres://u:p@s w@db/app smtp://j:p w@mail:25":        masked + "@db/app smtp://" + Redacted + "@mail:25",
+		"postgres://u:p@s w@db/app\nmail bob@example.com":       masked + "@db/app\nmail bob@example.com",
+		// A bare host may as well be an address in the text.
+		"postgres://user:pass word@db": "postgres://user:pass word@db",
 		// Nothing past a URL that is complete, or has no password.
 		"postgres://u:pw@db:5432/app: ask bob@example.com": masked + "@db:5432/app: ask bob@example.com",
 		"postgres://u:pw@db:5432: ask bob@example.com":     masked + "@db:5432: ask bob@example.com",
@@ -231,6 +235,17 @@ func TestRedactPasswordsWithSpaces(t *testing.T) {
 		"tcp://db: no such host, mail bob@example.com":     "tcp://db: no such host, mail bob@example.com",
 		"redis://db down: mail bob@example.com":            "redis://db down: mail bob@example.com",
 		"postgres://db/app down: mail bob@example.com":     "postgres://db/app down: mail bob@example.com",
+		"postgres://app:secret@db/app: pq: password authentication failed, contact dba@example.com": masked +
+			"@db/app: pq: password authentication failed, contact dba@example.com",
+		"postgres://app:secret@db/app?sslmode=disable failed (retry 2 @ 5s)": masked +
+			"@db/app?sslmode=disable failed (retry 2 @ 5s)",
+		"postgres://u:pw@db/app failed for bob@example.com": masked + "@db/app failed for bob@example.com",
+		"postgres://u:pw@db/app failed for bob@mail:25":     masked + "@db/app failed for bob@mail:25",
+		// An address in the text is no host of the DSN.
+		"postgres://u:pw@db failed for bob@example.com":            masked + "@db failed for bob@example.com",
+		"sqlite://file:data.db?x=1 failed: tell admin@example.com": "sqlite://file:data.db?x=1 failed: tell admin@example.com",
+		"tcp://svc:http refused, tell admin@example.com.":          "tcp://svc:http refused, tell admin@example.com.",
+		"tcp://svc:http refused, admin@example.com: help":          "tcp://svc:http refused, admin@example.com: help",
 	} {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
