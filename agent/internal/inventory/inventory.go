@@ -142,20 +142,33 @@ func (r Reader) Find(ctx context.Context, project, service string) (Target, bool
 }
 
 // containers inspects ids. A container removed since `ps` makes docker exit 1 ("No such object"), yet it still prints
-// the ones it found: those count, only an inspect without parsable output is an error.
+// the ones it found: those count. Any other failure is an error, whatever was printed: with the daemon gone docker
+// prints "[]" too, which would read as a host without containers.
 func (r Reader) containers(ctx context.Context, ids []string) ([]container, error) {
 	out, err := r.Docker.Run(ctx, docker.Env(), append([]string{"inspect"}, ids...)...)
-	if _, exit := errors.AsType[*docker.ExitError](err); err != nil && !exit {
+	if exit, ok := errors.AsType[*docker.ExitError](err); err != nil && (!ok || !onlyGone(exit.Stderr)) {
 		return nil, fmt.Errorf("inventory: docker inspect: %w", err)
 	}
 	var cs []container
-	if jerr := json.Unmarshal(out.Stdout, &cs); jerr != nil {
-		if err != nil {
-			return nil, fmt.Errorf("inventory: docker inspect: %w", err)
-		}
-		return nil, fmt.Errorf("inventory: docker inspect: %w", jerr)
+	if err := json.Unmarshal(out.Stdout, &cs); err != nil {
+		return nil, fmt.Errorf("inventory: docker inspect: %w", err)
 	}
 	return cs, nil
+}
+
+// onlyGone reports whether a failed inspect's stderr holds "no such object" errors (their case differs between docker
+// versions) and no other. The CLI's own warnings, an unreadable config.json's on every call, are none.
+func onlyGone(stderr string) bool {
+	gone := false
+	for l := range strings.Lines(strings.ToLower(stderr)) {
+		switch l = strings.TrimSpace(l); {
+		case strings.Contains(l, "no such object"):
+			gone = true
+		case l != "" && !strings.HasPrefix(l, "warning:"):
+			return false
+		}
+	}
+	return gone
 }
 
 // group sorts each service's containers by container number, lowest first.

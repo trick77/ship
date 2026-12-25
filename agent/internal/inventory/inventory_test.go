@@ -309,8 +309,11 @@ func TestOnlyOneoffNoImageInspect(t *testing.T) {
 func TestDockerErrors(t *testing.T) {
 	boom := &docker.ExitError{Code: 1, Stderr: "Cannot connect to the Docker daemon"}
 	cases := map[string]map[string]reply{
-		"ps":           {"ps": {err: boom}},
-		"inspect":      {"ps": {out: "x"}, "inspect": {err: boom}},
+		"ps": {"ps": {err: boom}},
+		// The real CLI prints an empty list when the daemon is gone.
+		"inspect": {"ps": {out: "x"}, "inspect": {out: "[]", err: boom}},
+		"inspect, daemon lost midway": {"ps": {out: "x\ny"}, "inspect": {out: "[]", err: &docker.ExitError{Code: 1,
+			Stderr: "error: no such object: x\nCannot connect to the Docker daemon"}}},
 		"inspect json": {"ps": {out: "x"}, "inspect": {out: "not json"}},
 	}
 	for name, replies := range cases {
@@ -319,7 +322,7 @@ func TestDockerErrors(t *testing.T) {
 			if err == nil || !strings.HasPrefix(err.Error(), "inventory: ") {
 				t.Fatalf("err = %v", err)
 			}
-			if name != "inspect json" && !errors.Is(err, boom) {
+			if _, exit := errors.AsType[*docker.ExitError](err); name != "inspect json" && !exit {
 				t.Errorf("err = %v does not wrap the docker error", err)
 			}
 			_, _, err = Reader{Docker: &fakeDocker{replies: replies}}.Find(context.Background(), "a", "b")
@@ -386,7 +389,8 @@ func TestContainerInspectPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	survivors, _ := json.Marshal(cs[1:]) // shop-web-2 is gone
-	d.replies["inspect"] = reply{out: string(survivors), err: &docker.ExitError{Code: 1, Stderr: "Error: No such object: b2c4"}}
+	d.replies["inspect"] = reply{out: string(survivors), err: &docker.ExitError{Code: 1,
+		Stderr: "WARNING: Error loading config file: permission denied\n\nError: No such object: b2c4"}}
 	ts, err := Reader{Docker: d, StacksDir: "/srv/stacks"}.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
