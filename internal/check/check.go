@@ -256,6 +256,14 @@ func (r runner) subjects() error {
 	if err != nil {
 		return err
 	}
+	all, err := gitx.Messages(r.root, rng)
+	if err != nil {
+		return err
+	}
+	// First: a misspelled note would otherwise show as a missing one.
+	if err := subject.Misspelled(all); err != nil {
+		return fmt.Errorf("release lines (reword: %s; a line meant as prose must not start so): %w", r.reword(), err)
+	}
 	// Per release, as release auto reads them: a note in the root's commits is not in a nested module's release.
 	for _, dir := range append([]string{""}, r.c.Go.Modules...) {
 		messages, err := gitx.Messages(r.root, rng, release.Scope(r.c, dir)...)
