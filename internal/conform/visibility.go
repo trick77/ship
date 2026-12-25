@@ -35,7 +35,9 @@ func (e *env) visibility() (string, error) {
 	if cerr == nil {
 		if st, err := os.Stat(cache); err == nil && e.o.Now().Sub(st.ModTime()) < visibilityTTL {
 			if b, err := os.ReadFile(cache); err == nil { //nolint:gosec // ship's own cache in the git dir
-				if v := strings.TrimSpace(string(b)); v == "public" || v == "private" {
+				// The repo it was asked for with it: origin may point at another one since.
+				repo, v, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+				if repo == e.owner+"/"+e.repo && (v == "public" || v == "private") {
 					return v, nil
 				}
 			}
@@ -47,7 +49,7 @@ func (e *env) visibility() (string, error) {
 	}
 	if cerr == nil {
 		if err := os.MkdirAll(filepath.Dir(cache), 0o750); err == nil {
-			_ = os.WriteFile(cache, []byte(v+"\n"), 0o600) // a lost cache costs one more call, never a result
+			_ = os.WriteFile(cache, []byte(e.owner+"/"+e.repo+" "+v+"\n"), 0o600) // a lost cache costs one more call, never a result
 		}
 	}
 	return v, nil

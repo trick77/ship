@@ -70,3 +70,20 @@ func third(s scanner, d destser, c *cache) (ib IB, lb LB, cf CF, tf TF, k Key, f
 }
 
 func scanWith2(scan func(...any) error, f *FW) error { return scan(&f.A) }
+
+func one1(p *int64) []any { return []any{p} }
+
+type id int64
+
+// PC is filled through a pointer parameter handed a conversion.
+type PC struct{ A int64 }
+
+func fourth(s scanner, c *cache) (k Key, pc PC, err error) {
+	if err = s.Scan(one1(c.slot(&k.K))...); err != nil {
+		return
+	}
+	err = s.Scan(oneID((*id)(&pc.A))...)
+	return
+}
+
+func oneID(p *id) []any { return []any{p} }

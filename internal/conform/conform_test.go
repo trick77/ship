@@ -676,6 +676,12 @@ func TestComposePins(t *testing.T) {
 		{map[string]string{"compose.yaml": "    image: ghcr.io/o/tool@${DIGEST}\n"}, false},
 		// A channel name is no version.
 		{map[string]string{"compose.yaml": "    image: redis:alpine\n    image: debian:stable\n    image: node:lts\n"}, false},
+		// Flow style; an anchored image is one Dependabot cannot rewrite.
+		{map[string]string{"compose.yaml": "services:\n  db: { image: postgres:17 }\n"}, true},
+		{map[string]string{"compose.yaml": "services: {db: {ports: [\"1:1\"], image: \"postgres:17\", user: x}}\n"}, true},
+		{map[string]string{"compose.yaml": "services:\n  db: { image: redis:alpine, mem_limit: 17m }\n"}, false},
+		{map[string]string{"compose.yaml": "services:\n  db: { image: \"app:${TAG:-17}\" }\n  # x: { image: postgres:17 }\n"}, false},
+		{map[string]string{"compose.yaml": "services:\n  db:\n    image: &pg postgres:17\n"}, false},
 		// Dependabot's "/" entry reads the root only.
 		{map[string]string{"deploy/compose.yaml": "    image: postgres:17\n"}, false},
 		{map[string]string{"stack.yaml": "    image: postgres:17\n"}, false},
@@ -1292,6 +1298,7 @@ func TestModel_whenRowTypes_thenFindingsByDeclaringFile(t *testing.T) {
 		"FW is a row type (scanned at plain/third.go:72), declare it in model.go (plain/third.go)",
 		"IB is a row type (scanned at plain/third.go:6), declare it in model.go (plain/third.go)",
 		"LB is a row type (scanned at plain/third.go:47), declare it in model.go (plain/third.go)",
+		"PC is a row type (scanned at plain/third.go:85), declare it in model.go (plain/third.go)",
 		"TF is a row type (scanned at plain/third.go:29), declare it in model.go (plain/third.go)",
 		"V is a row type (scanned at plain/wrap.go:23), declare it in model.go (plain/wrap.go)",
 		"W is a row type (scanned at plain/wrap.go:20), declare it in model.go (plain/wrap.go)",
