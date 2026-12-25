@@ -35,18 +35,12 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("docker: exit status %d: %s", e.Code, e.Stderr)
 }
 
-// CLI runs the docker binary at Path ("docker" from PATH when empty).
-type CLI struct {
-	Path string
-}
+// CLI runs the docker binary from PATH.
+type CLI struct{}
 
 // Run implements Runner.
-func (c CLI) Run(ctx context.Context, env []string, args ...string) (Output, error) {
-	path := c.Path
-	if path == "" {
-		path = "docker"
-	}
-	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // the docker CLI, by design
+func (CLI) Run(ctx context.Context, env []string, args ...string) (Output, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // the docker CLI, by design
 	// A nil Env would inherit the agent's environment; the caller's env is all docker gets.
 	cmd.Env = append([]string{}, env...)
 	var stdout, stderr bytes.Buffer

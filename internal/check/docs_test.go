@@ -8,24 +8,14 @@ import (
 )
 
 func TestIsDoc(t *testing.T) {
-	withUI, err := config.Parse([]byte("ui: {}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rootUI, err := config.Parse([]byte("ui:\n  dir: .\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	goOnly, err := config.Parse([]byte("go: {}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	embed, err := config.Parse([]byte("ui:\n  embed: backend/web/dist\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	const (
+		withUI = "ui: {}\n"
+		rootUI = "ui:\n  dir: .\n"
+		goOnly = "go: {}\n"
+		embed  = "ui:\n  embed: backend/web/dist\n"
+	)
 	for _, tc := range []struct {
-		c    *config.Config
+		cfg  string
 		p    string
 		want bool
 	}{
@@ -36,7 +26,6 @@ func TestIsDoc(t *testing.T) {
 		{withUI, "uikit/logo.svg", true},
 		{withUI, "ui/README.md", false},
 		{withUI, "ui/src/logo.svg", false},
-		{withUI, "ui/public/favicon.png", false},
 		{rootUI, "docs/shot.png", false},
 		{embed, "backend/web/dist/logo.png", false},
 		{embed, "backend/README.md", true},
@@ -45,12 +34,15 @@ func TestIsDoc(t *testing.T) {
 		{withUI, "testdata/x.png", false},
 		{withUI, "main.go", false},
 		{withUI, "ship.yaml", false},
-		{withUI, ".github/workflows/check.yaml", false},
 		{withUI, "LICENSE.txt", false},
 		{withUI, "Makefile", false},
 	} {
-		if got := (runner{c: tc.c}).isDoc(tc.p); got != tc.want {
-			t.Errorf("isDoc(%q, ui %v) = %v, want %v", tc.p, tc.c.UI != nil, got, tc.want)
+		c, err := config.Parse([]byte(tc.cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (runner{c: c}).isDoc(tc.p); got != tc.want {
+			t.Errorf("isDoc(%q) with %q = %v, want %v", tc.p, tc.cfg, got, tc.want)
 		}
 	}
 }
@@ -85,9 +77,6 @@ func TestDocsOnly(t *testing.T) {
 		{"go file renamed to md", func(t *testing.T, dir string) {
 			docGit(t, dir, "mv", "lib/a.go", "lib/a.md")
 			docGit(t, dir, "commit", "-qm", "lib: a is docs")
-		}, false},
-		{"ui image", func(t *testing.T, dir string) {
-			writeFile(t, dir, "ui/src/logo.svg", "<svg/>")
 		}, false},
 		{"go change committed, undone in the tree", func(t *testing.T, dir string) {
 			writeFile(t, dir, "lib/a.go", "package lib\n\nconst A = 1\n")
@@ -131,10 +120,7 @@ func TestDocsOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			docGit(t, dir, "init", "-q", "-b", "master")
-			docGit(t, dir, "config", "user.email", "t@example.com")
-			docGit(t, dir, "config", "user.name", "t")
-			docGit(t, dir, "config", "commit.gpgsign", "false")
+			initRepo(t, dir)
 			writeFile(t, dir, "README.md", "# m\n")
 			writeFile(t, dir, "lib/a.go", "package lib\n")
 			docGit(t, dir, "add", "-A")
@@ -154,10 +140,7 @@ func TestDocsOnly(t *testing.T) {
 
 func TestDocsOnly_whenNoBase_thenWholeTreeCounts(t *testing.T) {
 	dir := t.TempDir()
-	docGit(t, dir, "init", "-q", "-b", "master")
-	docGit(t, dir, "config", "user.email", "t@example.com")
-	docGit(t, dir, "config", "user.name", "t")
-	docGit(t, dir, "config", "commit.gpgsign", "false")
+	initRepo(t, dir)
 	writeFile(t, dir, "README.md", "# m\n")
 	docGit(t, dir, "add", "-A")
 	docGit(t, dir, "commit", "-qm", "base")

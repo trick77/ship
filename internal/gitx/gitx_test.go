@@ -116,7 +116,7 @@ func TestRepoQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r1, _ := filepath.EvalSymlinks(root); r1 != mustEval(t, dir) {
+	if Resolve(root) != Resolve(dir) {
 		t.Fatalf("root %s, want %s", root, dir)
 	}
 	if d, _ := Dirty(dir); d != "" {
@@ -170,12 +170,7 @@ func TestRepoQueries(t *testing.T) {
 	}
 	// Path-limited: kit/ only, its nested kit/auth/ excluded.
 	for _, f := range []string{"kit/a", "kit/auth/a"} {
-		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, f), []byte(f), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		write(t, dir, map[string]string{f: f})
 		mustGit(t, dir, "add", f)
 		mustGit(t, dir, "commit", "-q", "-m", "add "+f)
 	}
@@ -190,15 +185,6 @@ func TestRepoQueries(t *testing.T) {
 	if _, err := Git(dir, "no-such-command"); err == nil {
 		t.Fatal("git error swallowed")
 	}
-}
-
-func mustEval(t *testing.T, p string) string {
-	t.Helper()
-	r, err := filepath.EvalSymlinks(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 func TestHunk(t *testing.T) {
@@ -371,12 +357,6 @@ func TestPinWorkTree(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("GIT_DIR", tc.gitDir)
 			t.Setenv("GIT_WORK_TREE", tc.workTree)
-			if tc.gitDir == "" {
-				_ = os.Unsetenv("GIT_DIR")
-			}
-			if tc.workTree == "" {
-				_ = os.Unsetenv("GIT_WORK_TREE")
-			}
 			err := PinWorkTree()
 			if (err != nil) != tc.err {
 				t.Fatalf("err = %v", err)

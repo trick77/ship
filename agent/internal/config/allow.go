@@ -2,7 +2,6 @@ package config
 
 import (
 	"net/netip"
-	"strings"
 
 	"github.com/trick77/ship/kit/env"
 )
@@ -10,16 +9,11 @@ import (
 // allowFrom reads a comma-separated list of addresses and CIDR networks. Unset or blank → nil, no restriction; a
 // list without one entry is a fault, else a stray comma would open the agent to everyone.
 func allowFrom(r *env.Reader, name string) []netip.Prefix {
-	raw := r.String(name, "")
-	if strings.TrimSpace(raw) == "" {
+	if r.String(name, "") == "" {
 		return nil
 	}
 	var out []netip.Prefix
-	for part := range strings.SplitSeq(raw, ",") {
-		s := strings.TrimSpace(part)
-		if s == "" {
-			continue
-		}
+	for _, s := range r.List(name, nil) {
 		if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
 			a = a.Unmap()
 			out = append(out, netip.PrefixFrom(a, a.BitLen()))

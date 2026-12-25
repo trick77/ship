@@ -1,33 +1,8 @@
 name: Check
 
-# Reusable: `ship check` on a GitHub runner, the same gate the pre-push hook runs locally. A caller's ci.yaml, head
-# comment included. Private repo:
-#
-#   # Dependabot PRs only (Actions minutes): own pushes are gated by the pre-push hook, a bot PR has none.
-#   # By hand: gh workflow run CI --ref <branch>
-#
-# Public repo, this head comment instead and no `if:` below (the job's own if: here skips all but Dependabot's; the
-# template still says every pull request, changing it fails every repo's push until ship init):
-#
-#   # Every pull request, fork PRs included (read-only token, no secrets): Dependabot and outside contributors have no
-#   # pre-push hook. Own pushes are gated by the hook already. By hand: gh workflow run CI --ref <branch>
-#
-# Then:
-#
-#   on:
-#     pull_request:
-#       branches: [master]
-#     workflow_dispatch:
-#   permissions:
-#     contents: read
-#   concurrency:
-#     group: ci-${{ github.ref }}
-#     cancel-in-progress: true
-#   jobs:
-#     check:
-#       if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'dependabot[bot]'   # private only
-#       uses: trick77/ship/.github/workflows/check.yaml@master
-#       with: { node-version: "22" }   # only with a UI
+# Reusable: `ship check` on a GitHub runner, the same gate the pre-push hook runs locally. The caller is
+# internal/scaffold/templates/ci.yaml. A public repo's has no `if:`: the job's own here skips all but Dependabot's PRs.
+# The template's head comment still says every pull request: changing it fails every repo's push until ship init.
 on:
   workflow_call:
     inputs:

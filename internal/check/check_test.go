@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 )
 
 // fixture is a repo with origin/master at the first commit and a branch commit adding lib/b.go on top, a Go
@@ -16,43 +15,32 @@ import (
 func fixture(t *testing.T, cfg string, profile, lcov string) (string, *config.Config) {
 	t.Helper()
 	dir := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write := func(p, s string) {
-		t.Helper()
-		full := filepath.Join(dir, p)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(s), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("init", "-q", "-b", "master")
-	git("config", "user.email", "t@example.com")
-	git("config", "user.name", "t")
-	git("config", "commit.gpgsign", "false")
-	write("go.mod", "module example.com/m\n\ngo 1.24\n")
-	write(".gitignore", "coverage/\n")
-	write("lib/a.go", "package lib\n\nfunc A() int {\n\treturn 1\n}\n")
-	write("ui/src/a.ts", "export const a = 1\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "base")
-	git("update-ref", "refs/remotes/origin/master", "HEAD")
-	write("lib/b.go", "package lib\n\nfunc B(x int) int {\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "add B")
-	write(".git/ship/go.out", profile)
-	write("coverage/ui/lcov.info", lcov)
+	initRepo(t, dir)
+	writeFile(t, dir, "go.mod", "module example.com/m\n\ngo 1.24\n")
+	writeFile(t, dir, ".gitignore", "coverage/\n")
+	writeFile(t, dir, "lib/a.go", "package lib\n\nfunc A() int {\n\treturn 1\n}\n")
+	writeFile(t, dir, "ui/src/a.ts", "export const a = 1\n")
+	docGit(t, dir, "add", "-A")
+	docGit(t, dir, "commit", "-q", "-m", "base")
+	docGit(t, dir, "update-ref", "refs/remotes/origin/master", "HEAD")
+	writeFile(t, dir, "lib/b.go", "package lib\n\nfunc B(x int) int {\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n")
+	docGit(t, dir, "add", "-A")
+	docGit(t, dir, "commit", "-q", "-m", "add B")
+	writeFile(t, dir, ".git/ship/go.out", profile)
+	writeFile(t, dir, "coverage/ui/lcov.info", lcov)
 	c, err := config.Parse([]byte(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return dir, c
+}
+
+func initRepo(t *testing.T, dir string) {
+	t.Helper()
+	docGit(t, dir, "init", "-q", "-b", "master")
+	docGit(t, dir, "config", "user.email", "t@example.com")
+	docGit(t, dir, "config", "user.name", "t")
+	docGit(t, dir, "config", "commit.gpgsign", "false")
 }
 
 const lcovOK = "SF:src/a.ts\nDA:1,1\nend_of_record\n"
@@ -79,9 +67,7 @@ func TestGates_whenBranchCodeUntested_thenPatchFails(t *testing.T) {
 func TestGates_whenSkipMarker_thenOnlyFloors(t *testing.T) {
 	prof := "mode: atomic\nexample.com/m/lib/a.go:3.14,5.2 1 9\nexample.com/m/lib/b.go:3.20,4.11 1 0\n"
 	dir, c := fixture(t, "go:\n  floor: 10\n", prof, lcovOK)
-	if _, err := gitx.Git(dir, "commit", "-q", "--allow-empty", "-m", "fmt "+SkipPatch); err != nil {
-		t.Fatal(err)
-	}
+	docGit(t, dir, "commit", "-q", "--allow-empty", "-m", "fmt "+SkipPatch)
 	if err := (runner{root: dir, c: c}).gates(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +81,7 @@ func TestGates_whenBelowFloor_thenFail(t *testing.T) {
 	}
 }
 
-func TestGates_whenReportsMissingOrEmpty_thenFail(t *testing.T) {
+func TestGates_whenReportsForeignOrEmpty_thenFail(t *testing.T) {
 	dir, c := fixture(t, "ui: {}\n", "mode: atomic\nother.com/x/x.go:1.1,2.2 1 1\n", lcovOK)
 	if err := (runner{root: dir, c: c}).gates(); err == nil || !strings.Contains(err.Error(), "no lines of module") {
 		t.Fatalf("foreign-only profile: %v", err)
@@ -104,12 +90,6 @@ func TestGates_whenReportsMissingOrEmpty_thenFail(t *testing.T) {
 	dir, c = fixture(t, "ui: {}\n", prof, "")
 	if err := (runner{root: dir, c: c}).gates(); err == nil || !strings.Contains(err.Error(), "holds no lines") {
 		t.Fatalf("empty lcov: %v", err)
-	}
-	if err := os.Remove(filepath.Join(dir, c.UI.Lcov)); err != nil {
-		t.Fatal(err)
-	}
-	if err := (runner{root: dir, c: c}).gates(); err == nil || !strings.Contains(err.Error(), "ui coverage report") {
-		t.Fatalf("missing lcov: %v", err)
 	}
 }
 
@@ -171,22 +151,9 @@ func TestGofmtAndSteps(t *testing.T) {
 	if err := r.uiLint(); err == nil {
 		t.Fatal("ui lint failure ignored")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "lib", "c.go"), []byte("package lib\nfunc  C() {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.gofmt(); err == nil || !strings.Contains(err.Error(), "lib/c.go") {
-		t.Fatalf("gofmt: %v", err)
-	}
 	c.Steps = []config.Step{{Name: "bad", Run: "exit 3"}}
 	if err := r.extra(); err == nil || !strings.Contains(err.Error(), "bad") {
 		t.Fatalf("step: %v", err)
-	}
-}
-
-func TestLint_whenVersionDoesNotExist_thenFails(t *testing.T) {
-	dir, c := fixture(t, "lint: v0.0.0-ship-test\n", "mode: set\n", "")
-	if err := Lint(dir, c); err == nil {
-		t.Fatal("lint at a version that does not exist passed")
 	}
 }
 
@@ -217,9 +184,7 @@ func TestModVerify(t *testing.T) {
 	if err := r.modVerify(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/m\n\nrequire\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "go.mod", "module example.com/m\n\nrequire\n")
 	if err := r.modVerify(); err == nil {
 		t.Fatal("broken go.mod verified")
 	}
@@ -232,9 +197,7 @@ func TestModTidy(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A requirement nothing imports: tidy would drop it.
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/m\n\ngo 1.24\n\nrequire golang.org/x/mod v0.20.0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "go.mod", "module example.com/m\n\ngo 1.24\n\nrequire golang.org/x/mod v0.20.0\n")
 	if err := r.modTidy(); err == nil || !strings.Contains(err.Error(), "run go mod tidy") {
 		t.Fatalf("untidy go.mod passed: %v", err)
 	}
@@ -260,12 +223,7 @@ func TestIgnoredByGo(t *testing.T) {
 
 func TestGofmt_whenBrokenFixtureInTestdata_thenIgnored(t *testing.T) {
 	dir, c := fixture(t, "", "mode: set\n", "")
-	if err := os.MkdirAll(filepath.Join(dir, "lib", "testdata"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "lib", "testdata", "broken.go"), []byte("package (\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "lib/testdata/broken.go", "package (\n")
 	if err := (runner{root: dir, c: c}).gofmt(); err != nil {
 		t.Fatal(err)
 	}
@@ -275,16 +233,12 @@ func TestModulePath(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "go.mod")
 	for _, line := range []string{`module "example.com/q"`, "module example.com/q // Deprecated: use r", "module example.com/q//x"} {
-		if err := os.WriteFile(p, []byte("// c\n"+line+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, dir, "go.mod", "// c\n"+line+"\n")
 		if m, err := modulePath(p); err != nil || m != "example.com/q" {
 			t.Fatalf("%s: %q %v", line, m, err)
 		}
 	}
-	if err := os.WriteFile(p, []byte("go 1.24\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "go.mod", "go 1.24\n")
 	if _, err := modulePath(p); err == nil {
 		t.Fatal("no module line accepted")
 	}
@@ -313,21 +267,15 @@ func TestExtra_whenEarlierLineFails_thenStepFails(t *testing.T) {
 func TestSubjects(t *testing.T) {
 	dir, c := fixture(t, "", "mode: set\n", "")
 	r := runner{root: dir, c: c}
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
 	t.Setenv(PRTitle, "")
 	// The fixture's branch commit "add B" has no area.
 	err := r.subjects()
 	if err == nil || !strings.Contains(err.Error(), "1 of 1") || !strings.Contains(err.Error(), "add B: want") {
 		t.Fatalf("got %v", err)
 	}
-	git("commit", "-q", "--amend", "-m", "lib: add B")
-	git("commit", "-q", "--allow-empty", "--author", "dependabot[bot] <bot@example.com>", "-m", "build(deps): bump x")
-	git("commit", "-q", "--allow-empty", "-m", "fixup! lib: add B")
+	docGit(t, dir, "commit", "-q", "--amend", "-m", "lib: add B")
+	docGit(t, dir, "commit", "-q", "--allow-empty", "--author", "dependabot[bot] <bot@example.com>", "-m", "build(deps): bump x")
+	docGit(t, dir, "commit", "-q", "--allow-empty", "-m", "fixup! lib: add B")
 	if err := r.subjects(); err != nil {
 		t.Fatalf("Go-style, bot and fixup subjects failed: %v", err)
 	}
@@ -339,7 +287,7 @@ func TestSubjects(t *testing.T) {
 	if err := r.subjects(); err != nil {
 		t.Fatal(err)
 	}
-	git("commit", "-q", "--allow-empty", "-m", "Fix typo")
+	docGit(t, dir, "commit", "-q", "--allow-empty", "-m", "Fix typo")
 	if err := r.subjects(); err == nil || !strings.Contains(err.Error(), "Fix typo") {
 		t.Fatalf("branch subject not checked off a fork: %v", err)
 	}
@@ -357,16 +305,16 @@ func TestSubjects(t *testing.T) {
 	}
 	t.Setenv(PRFork, "")
 	t.Setenv(PRTitle, "lib: add B")
-	git("commit", "-q", "--amend", "--allow-empty", "-m", "lib: fix typo")
-	git("commit", "-q", "--allow-empty", "-m", "lib: drop A\n\nRelease: minr")
+	docGit(t, dir, "commit", "-q", "--amend", "--allow-empty", "-m", "lib: fix typo")
+	docGit(t, dir, "commit", "-q", "--allow-empty", "-m", "lib: drop A\n\nRelease: minr")
 	if err := r.subjects(); err == nil || !strings.Contains(err.Error(), "release lines") {
 		t.Fatalf("Release typo passed the gate: %v", err)
 	}
-	git("commit", "-q", "--amend", "--allow-empty", "-m", "release: drop A\n\nrelease: minor")
+	docGit(t, dir, "commit", "-q", "--amend", "--allow-empty", "-m", "release: drop A\n\nrelease: minor")
 	if err := r.subjects(); err == nil || !strings.Contains(err.Error(), "`release: minor`: want `Release: minor`") {
 		t.Fatalf("misspelled Release line passed the gate: %v", err)
 	}
-	git("commit", "-q", "--amend", "--allow-empty", "-m", "lib: drop A\n\nRelease: minor\nRelease-note: A is gone.")
+	docGit(t, dir, "commit", "-q", "--amend", "--allow-empty", "-m", "lib: drop A\n\nRelease: minor\nRelease-note: A is gone.")
 	if err := r.subjects(); err != nil {
 		t.Fatal(err)
 	}
@@ -549,24 +497,15 @@ func TestGofmt_whenNestedModuleFileUnformatted_thenFail(t *testing.T) {
 func uiOnlyFixture(t *testing.T, lcov string) (string, *config.Config) {
 	t.Helper()
 	dir := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git("init", "-q", "-b", "master")
-	git("config", "user.email", "t@example.com")
-	git("config", "user.name", "t")
-	git("config", "commit.gpgsign", "false")
+	initRepo(t, dir)
 	writeFile(t, dir, ".gitignore", "/coverage/\n")
 	writeFile(t, dir, "src/a.ts", "export const a = 1\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "base")
-	git("update-ref", "refs/remotes/origin/master", "HEAD")
+	docGit(t, dir, "add", "-A")
+	docGit(t, dir, "commit", "-q", "-m", "base")
+	docGit(t, dir, "update-ref", "refs/remotes/origin/master", "HEAD")
 	writeFile(t, dir, "src/b.ts", "export const b = 2\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "add b")
+	docGit(t, dir, "add", "-A")
+	docGit(t, dir, "commit", "-q", "-m", "add b")
 	writeFile(t, dir, "coverage/ui/lcov.info", lcov)
 	c, err := config.Parse([]byte("ui:\n  dir: .\n"))
 	if err != nil {

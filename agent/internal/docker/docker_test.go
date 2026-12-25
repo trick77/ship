@@ -9,11 +9,12 @@ import (
 	"testing"
 )
 
-// fakeDocker writes a shell script standing in for docker: it prints its args and two env vars, then exits with
+// fakeDocker puts a shell script standing in for docker on PATH: it prints its args and two env vars, then exits with
 // $FAKE_EXIT after writing $FAKE_STDERR to stderr.
-func fakeDocker(t *testing.T) string {
+func fakeDocker(t *testing.T) {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "docker")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
 	script := `#!/bin/sh
 echo "args=$*"
 echo "given=$GIVEN"
@@ -21,15 +22,15 @@ echo "parent=$PARENT_ONLY"
 printf '%s' "$FAKE_STDERR" >&2
 exit "${FAKE_EXIT:-0}"
 `
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return p
 }
 
 func TestCLIRun(t *testing.T) {
+	fakeDocker(t)
 	t.Setenv("PARENT_ONLY", "leaked")
-	out, err := CLI{Path: fakeDocker(t)}.Run(context.Background(), []string{"GIVEN=yes"}, "ps", "-a", "--filter", "label=x y")
+	out, err := CLI{}.Run(context.Background(), []string{"GIVEN=yes"}, "ps", "-a", "--filter", "label=x y")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,8 +42,9 @@ func TestCLIRun(t *testing.T) {
 
 // Compose prints warnings on stderr and exits 0: a successful run must keep them.
 func TestCLIRunStderrOnSuccess(t *testing.T) {
+	fakeDocker(t)
 	env := []string{"FAKE_STDERR=WARN variable TAG is not set. Defaulting to a blank string.\n"}
-	out, err := CLI{Path: fakeDocker(t)}.Run(context.Background(), env, "compose", "up")
+	out, err := CLI{}.Run(context.Background(), env, "compose", "up")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +57,9 @@ func TestCLIRunStderrOnSuccess(t *testing.T) {
 }
 
 func TestCLIRunEmptyEnvInheritsNothing(t *testing.T) {
+	fakeDocker(t)
 	t.Setenv("PARENT_ONLY", "leaked")
-	out, err := CLI{Path: fakeDocker(t)}.Run(context.Background(), nil, "version")
+	out, err := CLI{}.Run(context.Background(), nil, "version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +69,9 @@ func TestCLIRunEmptyEnvInheritsNothing(t *testing.T) {
 }
 
 func TestCLIRunExitError(t *testing.T) {
+	fakeDocker(t)
 	env := []string{"FAKE_EXIT=3", "FAKE_STDERR=" + strings.Repeat("x", 9000) + "no such container"}
-	out, err := CLI{Path: fakeDocker(t)}.Run(context.Background(), env, "inspect", "nope")
+	out, err := CLI{}.Run(context.Background(), env, "inspect", "nope")
 	var exit *ExitError
 	if !errors.As(err, &exit) {
 		t.Fatalf("err = %v, want *ExitError", err)
@@ -87,24 +91,10 @@ func TestCLIRunExitError(t *testing.T) {
 }
 
 func TestCLIRunMissingBinary(t *testing.T) {
-	_, err := CLI{Path: filepath.Join(t.TempDir(), "absent")}.Run(context.Background(), nil)
+	t.Setenv("PATH", t.TempDir())
+	_, err := CLI{}.Run(context.Background(), nil)
 	var exit *ExitError
 	if err == nil || errors.As(err, &exit) {
 		t.Fatalf("err = %v, want a start error", err)
-	}
-}
-
-func TestCLIDefaultPath(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Rename(fakeDocker(t), filepath.Join(dir, "docker")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-	out, err := CLI{}.Run(context.Background(), nil, "info")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(string(out.Stdout), "args=info\n") {
-		t.Fatalf("out = %q", out)
 	}
 }

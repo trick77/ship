@@ -25,7 +25,6 @@ Why the rules in `AGENTS.md` are what they are. Read the section before changing
 - Never the action's release binary: built with an older Go than consumers' go.mod (v2.14.0 binary = go1.27.0).
 - `--allow-serial-runners`: several checks share one machine (Flow sandbox); golangci's default fails a second run after
   ~5 s on its lock.
-- `internal/check/golangci.yaml` is the family's config, byte-identical to the repos' old copies.
 
 ## Go cache
 

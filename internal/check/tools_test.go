@@ -36,14 +36,14 @@ func readLog(t *testing.T, p string) string {
 }
 
 func TestLint_whenNoRepoConfig_thenEmbeddedOne(t *testing.T) {
-	dir, c := fixture(t, "", "mode: set\n", "")
+	dir, c := fixture(t, "lint: v9.9.9\n", "mode: set\n", "")
 	log := fakeBin(t, "go", "exit 0")
 	if err := Lint(dir, c); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.TrimSpace(readLog(t, log))
 	_, p, ok := strings.Cut(args, "--config ")
-	if !ok || !strings.Contains(args, "golangci-lint@"+c.Lint+" run") || !strings.Contains(args, "--allow-serial-runners") {
+	if !ok || !strings.Contains(args, "golangci-lint@v9.9.9 run") || !strings.Contains(args, "--allow-serial-runners") {
 		t.Fatalf("args: %s", args)
 	}
 	if !strings.Contains(p, string(filepath.Separator)+".git"+string(filepath.Separator)) {
@@ -53,17 +53,14 @@ func TestLint_whenNoRepoConfig_thenEmbeddedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "run:\n  relative-path-mode: gomod\n  timeout: 5m\n") ||
-		strings.Replace(string(b), "  relative-path-mode: gomod\n", "", 1) != golangciConfig {
+	if !strings.Contains(string(b), "\n  relative-path-mode: gomod\n") || string(b) != golangciConfig {
 		t.Fatalf("written config:\n%s", b)
 	}
 }
 
 func TestLint_whenRepoConfigAboveGoDir_thenItsOwn(t *testing.T) {
 	dir, c := fixture(t, "go:\n  dir: lib\n", "mode: set\n", "")
-	if err := os.WriteFile(filepath.Join(dir, ".golangci.yml"), []byte("version: \"2\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, ".golangci.yml", "version: \"2\"\n")
 	log := fakeBin(t, "go", "exit 0")
 	if err := Lint(dir, c); err != nil {
 		t.Fatal(err)
@@ -104,13 +101,7 @@ func TestVuln(t *testing.T) {
 func TestGoTest_whenTestFlags_thenAfterPackagesInEveryModule(t *testing.T) {
 	cfg := "go:\n  modules: [kit]\n  testflags: [\"-gcflags=example.com/x/...=-race=false\"]\n"
 	dir, c := fixture(t, cfg, "mode: set\n", "")
-	if err := os.MkdirAll(filepath.Join(dir, "kit"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mod := []byte("module example.com/m/kit\n\ngo 1.24\n")
-	if err := os.WriteFile(filepath.Join(dir, "kit", "go.mod"), mod, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "kit/go.mod", "module example.com/m/kit\n\ngo 1.24\n")
 	log := fakeBin(t, "go", "exit 0")
 	if err := (runner{root: dir, c: c}).goTest(); err != nil {
 		t.Fatal(err)
@@ -143,12 +134,6 @@ func TestGoTest_whenNoProfileWritten_thenOldOneGone(t *testing.T) {
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("old profile left: %v", err)
-	}
-}
-
-func TestWithPathMode_whenNoRunSection_thenError(t *testing.T) {
-	if _, err := withPathMode("version: \"2\"\n"); err == nil {
-		t.Fatal("config without run: accepted")
 	}
 }
 

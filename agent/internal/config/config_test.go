@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -72,13 +73,7 @@ func TestAllSet(t *testing.T) {
 func TestFaults(t *testing.T) {
 	base := func(extra map[string]string) map[string]string {
 		m := map[string]string{"BACKEND_DEPLOY_TOKEN": tok, "BACKEND_STACKS_DIR": "/srv/stacks"}
-		for k, v := range extra {
-			if v == "" {
-				delete(m, k)
-			} else {
-				m[k] = v
-			}
-		}
+		maps.Copy(m, extra) // an empty value reads as unset
 		return m
 	}
 	for _, tc := range []struct {

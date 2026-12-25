@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 )
 
 func TestCleanEmbed(t *testing.T) {
@@ -18,16 +17,9 @@ func TestCleanEmbed(t *testing.T) {
 		t.Fatalf("missing dir: %v", err)
 	}
 	for _, p := range []string{".gitkeep", "index.html", "assets/a.js"} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dist, p)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dist, p), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, dist, p, "x")
 	}
-	if _, err := gitx.Git(dir, "add", "web/dist/.gitkeep"); err != nil {
-		t.Fatal(err)
-	}
+	docGit(t, dir, "add", "web/dist/.gitkeep")
 	if err := r.cleanEmbed(); err != nil {
 		t.Fatal(err)
 	}
@@ -40,26 +32,18 @@ func TestCleanEmbed(t *testing.T) {
 	}
 
 	// Only the top one survives the emptying: a tracked one below is refused, not deleted.
-	writeFile(t, dir, "web/dist/assets/.gitkeep", "")
-	if _, err := gitx.Git(dir, "add", "web/dist/assets/.gitkeep"); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dist, "assets/.gitkeep", "")
+	docGit(t, dir, "add", "web/dist/assets/.gitkeep")
 	if err := r.cleanEmbed(); err == nil || !strings.Contains(err.Error(), "[web/dist/assets/.gitkeep]") {
 		t.Fatalf("nested .gitkeep: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dist, "assets", ".gitkeep")); err != nil {
 		t.Fatal("nested tracked .gitkeep deleted")
 	}
-	if _, err := gitx.Git(dir, "rm", "-q", "-f", "web/dist/assets/.gitkeep"); err != nil {
-		t.Fatal(err)
-	}
+	docGit(t, dir, "rm", "-q", "-f", "web/dist/assets/.gitkeep")
 
-	if err := os.WriteFile(filepath.Join(dist, "keep.go"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.Git(dir, "add", "web/dist/keep.go"); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dist, "keep.go", "x")
+	docGit(t, dir, "add", "web/dist/keep.go")
 	if err := r.cleanEmbed(); err == nil || !strings.Contains(err.Error(), "tracked files") {
 		t.Fatalf("tracked file: %v", err)
 	}

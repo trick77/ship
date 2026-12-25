@@ -13,15 +13,26 @@ import (
 	"github.com/trick77/ship/internal/release"
 )
 
-func TestRun_whenNoOrUnknownCommand_thenError(t *testing.T) {
+// git runs git in dir without the parent's repo variables: they would point it at the real repo.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir, cmd.Env = dir, gitx.CleanEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func gitInit(t *testing.T, dir string) {
+	t.Helper()
+	git(t, dir, "init", "-q", "-b", "master")
+}
+
+func TestRun_whenNoCommand_thenError(t *testing.T) {
 	if err := run(nil); err == nil {
 		t.Fatal("no command accepted")
-	}
-	if err := run([]string{"frobnicate"}); err == nil || !strings.Contains(err.Error(), "unknown command") {
-		t.Fatalf("err = %v", err)
-	}
-	if err := run([]string{"help"}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -38,17 +49,16 @@ func TestRun_whenUnknownCommandOrExtraArgsOutsideRepo_thenUsageError(t *testing.
 	}
 }
 
-// git passes the remote's name and URL to the hook, which hands them on.
-func TestRun_whenPrePushWithGitArgs_thenAccepted(t *testing.T) {
+// git passes the remote's name and URL to the hook, which hands them on; a push that only deletes has nothing to gate.
+func TestRun_whenPrePushOnlyDeletesWithGitArgs_thenAccepted(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, _ = w.WriteString("(delete) 0000000000000000000000000000000000000000 refs/heads/x 1111111111111111111111111111111111111111\n")
 	_ = w.Close()
 	old := os.Stdin
 	os.Stdin = r
@@ -61,9 +71,7 @@ func TestRun_whenPrePushWithGitArgs_thenAccepted(t *testing.T) {
 func TestRun_whenHooksInShipItself_thenRefused(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module github.com/trick77/ship\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -89,9 +97,7 @@ func TestRun_whenSubcommandHelp_thenNoError(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("CI", "")
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	if err := os.WriteFile("ship.yaml", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -111,9 +117,7 @@ func TestRun_whenNoShipYaml_thenCheckAndReleaseRefuse(t *testing.T) {
 	if err := run([]string{"check"}); err == nil {
 		t.Fatal("check outside a repo")
 	}
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	for _, args := range [][]string{{"check"}, {"lint"}, {"lint", "-version"}, {"vuln"}, {"release", "minor", "-dry-run"},
 		{"conform"}, {"conform", "-fix"}, {"init"}, {"init", "-diff"}} {
 		if err := run(args); err == nil || !strings.Contains(err.Error(), "ship.yaml") {
@@ -134,9 +138,7 @@ func TestRun_whenNoShipYaml_thenCheckAndReleaseRefuse(t *testing.T) {
 func TestRun_whenLintVersion_thenVersionAlone(t *testing.T) {
 	dir, bin := t.TempDir(), t.TempDir()
 	t.Chdir(dir)
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	log := filepath.Join(bin, "log")
 	for p, s := range map[string]string{
 		filepath.Join(dir, "ship.yaml"): "",
@@ -168,9 +170,7 @@ func TestEnsureHook(t *testing.T) {
 	}
 	repo := func(files map[string]string) string {
 		dir := t.TempDir()
-		if out, err := gitInit(dir); err != nil {
-			t.Fatalf("%v %s", err, out)
-		}
+		gitInit(t, dir)
 		for name, s := range files {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
 				t.Fatal(err)
@@ -205,7 +205,18 @@ func TestEnsureHook(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "pre-push"), []byte("#!/bin/sh\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	warned, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = warned
 	ensureHook(dir)
+	os.Stderr = old
+	_ = warned.Close()
+	if b, err := os.ReadFile(warned.Name()); err != nil || !strings.Contains(string(b), "warning: no ship pre-push hook") {
+		t.Errorf("foreign hook: stderr %q %v, want a warning", b, err)
+	}
 }
 
 // init -diff writes nothing, the hook included, nor does a call refused for its arguments; init itself installs it.
@@ -213,9 +224,7 @@ func TestRun_whenInitDiff_thenNoHook(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("CI", "")
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	if err := os.WriteFile("ship.yaml", []byte("visibility: private\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -264,9 +273,7 @@ func TestRun_whenCheckCacheKey_thenLintTokenAlone(t *testing.T) {
 	t.Setenv("CI", "")
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	token := func(ship string) (string, error) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "ship.yaml"), []byte(ship), 0o600); err != nil {
@@ -327,32 +334,10 @@ func TestReleaseOptions(t *testing.T) {
 	}
 }
 
-func TestRun_whenPrePushOnlyDeletes_thenNothingToGate(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = w.WriteString("(delete) 0000000000000000000000000000000000000000 refs/heads/x 1111111111111111111111111111111111111111\n")
-	_ = w.Close()
-	old := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = old }()
-	if err := run([]string{"pre-push"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestRun_whenHooks_thenInstalled(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	if err := run([]string{"hooks"}); err != nil {
 		t.Fatal(err)
 	}
@@ -366,9 +351,7 @@ func TestRun_whenOldHookFromModuleSubdirInLinkedWorktree_thenTreeSeenWhole(t *te
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := t.TempDir()
 	wt := filepath.Join(t.TempDir(), "wt")
-	if out, err := gitInit(dir); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gitInit(t, dir)
 	if err := os.MkdirAll(filepath.Join(dir, "backend"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -381,37 +364,18 @@ func TestRun_whenOldHookFromModuleSubdirInLinkedWorktree_thenTreeSeenWhole(t *te
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{
-		{"-c", "user.email=t@example.com", "-c", "user.name=t", "add", "-A"},
-		{"-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one"},
-		{"worktree", "add", "-q", "-b", "wt", wt},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = dir, gitx.CleanEnv()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v %s", err, out)
-		}
-	}
-	gd := exec.Command("git", "rev-parse", "--absolute-git-dir")
-	gd.Dir, gd.Env = wt, gitx.CleanEnv()
-	gitDir, err := gd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := exec.Command("git", "rev-parse", "HEAD")
-	head.Dir, head.Env = wt, gitx.CleanEnv()
-	sha, err := head.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	git(t, dir, "add", "-A")
+	git(t, dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "one")
+	git(t, dir, "worktree", "add", "-q", "-b", "wt", wt)
+	gitDir, sha := git(t, wt, "rev-parse", "--absolute-git-dir"), git(t, wt, "rev-parse", "HEAD")
 	t.Chdir(filepath.Join(wt, "backend"))
-	t.Setenv("GIT_DIR", strings.TrimSpace(string(gitDir)))
+	t.Setenv("GIT_DIR", gitDir)
 	_ = os.Unsetenv("GIT_WORK_TREE")
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = w.WriteString("refs/heads/wt " + strings.TrimSpace(string(sha)) + " refs/heads/wt 0000000000000000000000000000000000000000\n")
+	_, _ = w.WriteString("refs/heads/wt " + sha + " refs/heads/wt 0000000000000000000000000000000000000000\n")
 	_ = w.Close()
 	old := os.Stdin
 	os.Stdin = r

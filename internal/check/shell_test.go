@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/trick77/ship/internal/gitx"
 )
 
 func TestShebangRe(t *testing.T) {
@@ -46,12 +44,7 @@ func TestShellcheck(t *testing.T) {
 		"bin/tool.py":  "#!/usr/bin/env python3\n",
 		"hooks/x":      "echo x\n",
 	} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, p), []byte(s), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, dir, p, s)
 	}
 	c.Shell = []string{"hooks/x", "./scripts/a.sh"}
 	if err := r.shellcheck(); err != nil {
@@ -61,12 +54,8 @@ func TestShellcheck(t *testing.T) {
 		t.Fatalf("args: %q", args)
 	}
 	// Tracked, gone from disk: git lists it still, shellcheck could not open it. ship.yaml's list stands as written.
-	if err := os.WriteFile(filepath.Join(dir, "gone.sh"), []byte("echo\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.Git(dir, "add", "gone.sh"); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, dir, "gone.sh", "echo\n")
+	docGit(t, dir, "add", "gone.sh")
 	if err := os.Remove(filepath.Join(dir, "gone.sh")); err != nil {
 		t.Fatal(err)
 	}

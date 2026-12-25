@@ -317,8 +317,6 @@ func (r runner) subjects() error {
 	return nil
 }
 
-func (r runner) goDir() string { return filepath.Join(r.root, r.c.Go.Dir) }
-
 // sh runs a shell command in dir, output streamed. -e: a multi-line one fails at its first failing line, not only
 // at the last.
 func (r runner) sh(dir, command string) error {
@@ -549,26 +547,23 @@ func (r runner) uiLint() error {
 // gofmt checks the Go files the go tool builds: testdata/, vendor/ and _ or . directories hold fixtures (often
 // broken on purpose) the build never compiles. Batched, so a big repo never exceeds the argument limit.
 func (r runner) gofmt() error {
-	all, err := gitx.GoFiles(r.root)
+	files, err := gitx.GoFiles(r.root)
 	if err != nil {
 		return err
 	}
-	var files []string
-	for _, f := range all {
-		if !ignoredByGo(f) {
-			files = append(files, f)
-		}
-	}
+	files = slices.DeleteFunc(files, ignoredByGo)
 	// The gofmt of the toolchain go.mod selects (GOTOOLCHAIN), as build and lint use, not whichever is on PATH.
-	goroot, err := goOutput(r.goDir(), "env", "GOROOT")
+	env := exec.Command("go", "env", "GOROOT")
+	// Stderr streamed: a toolchain download, or why it failed.
+	env.Dir, env.Stderr = filepath.Join(r.root, r.c.Go.Dir), os.Stderr
+	goroot, err := env.Output()
 	if err != nil {
-		return err
+		return fmt.Errorf("go env GOROOT: %w", err)
 	}
-	gofmt := filepath.Join(goroot, "bin", "gofmt")
+	gofmt := filepath.Join(strings.TrimSpace(string(goroot)), "bin", "gofmt")
 	var bad []string
-	for len(files) > 0 {
-		n := min(len(files), 500)
-		cmd := exec.Command(gofmt, append([]string{"-l"}, files[:n]...)...) //nolint:gosec // files git lists in the repo
+	for batch := range slices.Chunk(files, 500) {
+		cmd := exec.Command(gofmt, append([]string{"-l"}, batch...)...) //nolint:gosec // files git lists in the repo
 		cmd.Dir = r.root
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -577,23 +572,11 @@ func (r runner) gofmt() error {
 		if s := strings.TrimSpace(string(out)); s != "" {
 			bad = append(bad, s)
 		}
-		files = files[n:]
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("not gofmt'd, run gofmt -w:\n%s", strings.Join(bad, "\n"))
 	}
 	return nil
-}
-
-// goOutput runs go in dir and returns trimmed stdout, stderr streamed (a toolchain download, or why it failed).
-func goOutput(dir string, args ...string) (string, error) {
-	cmd := exec.Command("go", args...) //nolint:gosec // go with ship's own arguments
-	cmd.Dir, cmd.Stderr = dir, os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 // ignoredByGo reports whether the go tool skips the file: under testdata or vendor, or any path element (the file
@@ -637,8 +620,7 @@ func (r runner) vuln() error {
 	})
 }
 
-// golangciConfig is the family's golangci-lint config, byte for byte the copy the repos kept before ship owned it:
-// one set of linters everywhere, no copy to drift.
+// golangciConfig is the family's golangci-lint config: one set of linters everywhere, no copy to drift.
 //
 //go:embed golangci.yaml
 var golangciConfig string
@@ -683,13 +665,8 @@ func (r runner) ownGolangci(dir string) string {
 	}
 }
 
-// writeGolangci writes the embedded config into the git dir (never an untracked file in the tree), with paths
-// relative to go.mod: golangci's default, relative to the config file, would print every issue as ../../x.go.
+// writeGolangci writes the embedded config into the git dir (never an untracked file in the tree).
 func (r runner) writeGolangci() (string, error) {
-	cfg, err := withPathMode(golangciConfig)
-	if err != nil {
-		return "", err
-	}
 	p, err := gitx.GitPath(r.root, "ship/golangci.yaml")
 	if err != nil {
 		return "", err
@@ -703,7 +680,7 @@ func (r runner) writeGolangci() (string, error) {
 		return "", err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.WriteString(cfg); err != nil {
+	if _, err := tmp.WriteString(golangciConfig); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
@@ -711,16 +688,6 @@ func (r runner) writeGolangci() (string, error) {
 		return "", err
 	}
 	return p, os.Rename(tmp.Name(), p)
-}
-
-// withPathMode adds relative-path-mode: gomod to the config's run: section, leaving the embed itself byte-identical
-// to the family's copy.
-func withPathMode(cfg string) (string, error) {
-	out := strings.Replace(cfg, "\nrun:\n", "\nrun:\n  relative-path-mode: gomod\n", 1)
-	if out == cfg {
-		return "", errors.New("golangci config has no run: section to set relative-path-mode in")
-	}
-	return out, nil
 }
 
 func fileExists(p string) bool {
