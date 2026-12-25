@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/trick77/ship/agent/internal/deploy"
@@ -35,6 +37,8 @@ type Options struct {
 	Inventory Inventory
 	Deploys   Deploys
 	Log       *slog.Logger // nil → slog.Default()
+	// AllowFrom names the callers let in, by the address the proxy saw; empty → everyone.
+	AllowFrom []netip.Prefix
 	// Ready is the readiness check behind /readyz; nil mounts no probes.
 	Ready func(context.Context) error
 }
@@ -72,6 +76,11 @@ func Handler(o Options) http.Handler {
 
 func (s *server) auth(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Before the token: a refused address learns nothing about it.
+		if !s.allowed(r) {
+			httpx.WriteError(w, http.StatusForbidden, "address not allowed")
+			return
+		}
 		got, ok := httpx.Bearer(r)
 		if !ok || !secret.Match(got, s.o.Token) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -80,6 +89,19 @@ func (s *server) auth(h http.HandlerFunc) http.Handler {
 		}
 		h(w, r)
 	})
+}
+
+// allowed: no list, or the caller's address is on it. An address that cannot be read is refused.
+func (s *server) allowed(r *http.Request) bool {
+	if len(s.o.AllowFrom) == 0 {
+		return true
+	}
+	ip, err := netip.ParseAddr(httpx.ClientIP(r, trustedHops))
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	return slices.ContainsFunc(s.o.AllowFrom, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 type lastDeploy struct {

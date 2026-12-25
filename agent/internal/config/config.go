@@ -2,6 +2,7 @@
 package config
 
 import (
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ type Config struct {
 	WaitTimeout time.Duration // BACKEND_WAIT_TIMEOUT
 	HelperImage string        // BACKEND_HELPER_IMAGE; empty → the agent's own image
 	LogLevel    string        // LOG_LEVEL
+
+	AllowFrom []netip.Prefix // BACKEND_ALLOW_FROM: the callers let in; empty → everyone
 }
 
 // DefaultAddr is BACKEND_ADDR's default.
@@ -42,6 +45,7 @@ func Load(lookup func(string) string, readFile func(string) ([]byte, error)) (Co
 		WaitTimeout: r.Duration("BACKEND_WAIT_TIMEOUT", 2*time.Minute),
 		HelperImage: r.String("BACKEND_HELPER_IMAGE", ""),
 		LogLevel:    r.String("LOG_LEVEL", ""),
+		AllowFrom:   allowFrom(r, "BACKEND_ALLOW_FROM"),
 	}
 	if c.StacksDir != "" {
 		if !filepath.IsAbs(c.StacksDir) {
