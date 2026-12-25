@@ -5,17 +5,23 @@ import (
 	"strings"
 )
 
-// goose's annotations around a statement with semicolons of its own, each on a line of its own, indented or not.
+// goose's annotations, each on a line of its own, indented or not: StatementBegin and StatementEnd stand around a
+// statement with semicolons of its own.
 const gooseBegin = "-- +goose StatementBegin"
 
-var gooseEndRE = regexp.MustCompile(`\n[ \t]*-- \+goose StatementEnd`)
+var (
+	gooseEndRE = regexp.MustCompile(`\n[ \t]*-- \+goose StatementEnd`)
+	// A BOM before Up is let through: unmatched, the whole file would run, its Down included.
+	gooseUpRE   = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*-- \+goose Up\b`)
+	gooseDownRE = regexp.MustCompile(`(?m)^[ \t]*-- \+goose Down\b`)
+)
 
 // splitStatements splits body on top-level semicolons, never on one inside a single-quoted literal (an E'…' one with
 // its backslash escapes), a double-quoted identifier, a dollar-quoted block (tagged or not), a line comment or a block
-// comment (nested, as Postgres has them). Empty and comment-only statements are dropped, so a trailing semicolon or a
+// comment (nested when the dialect has them so). Empty and comment-only statements are dropped, so a trailing semicolon or a
 // closing comment does not become a blank Exec. A block between goose's StatementBegin and StatementEnd lines is one
 // statement whatever it holds: a trigger's body has semicolons of its own.
-func splitStatements(body string) []string {
+func splitStatements(body string, nested bool) []string {
 	var stmts []string
 	var cur strings.Builder
 	code := false // cur holds more than whitespace and comments
@@ -38,7 +44,7 @@ func splitStatements(body string) []string {
 			if loc := gooseEndRE.FindStringIndex(block); loc != nil {
 				block, next = block[:loc[0]], i+len(gooseBegin)+loc[1]
 			}
-			if len(splitStatements(block)) > 0 { // comments alone are none
+			if len(splitStatements(block, nested)) > 0 { // comments alone are none
 				stmts = append(stmts, strings.TrimSpace(block))
 			}
 			i = next - 1
@@ -50,7 +56,7 @@ func splitStatements(body string) []string {
 			cur.WriteString(body[i : i+j+1])
 			i += j
 		case c == '/' && i+1 < n && body[i+1] == '*':
-			j := blockCommentEnd(body, i)
+			j := blockCommentEnd(body, i, nested)
 			cur.WriteString(body[i:j])
 			i = j - 1
 		case c == '\'':
@@ -93,9 +99,15 @@ func startsLine(body string, i int) bool {
 	return before == "" || before[len(before)-1] == '\n'
 }
 
-// blockCommentEnd is the index just past the block comment opening at body[i], nested ones included; len(body) when
-// it never closes.
-func blockCommentEnd(body string, i int) int {
+// blockCommentEnd is the index just past the block comment opening at body[i], inner ones included when nested;
+// len(body) when it never closes.
+func blockCommentEnd(body string, i int, nested bool) int {
+	if !nested {
+		if j := strings.Index(body[i+2:], "*/"); j >= 0 {
+			return i + 2 + j + 2
+		}
+		return len(body)
+	}
 	depth := 0
 	for n := len(body); i < n; i++ {
 		switch {
