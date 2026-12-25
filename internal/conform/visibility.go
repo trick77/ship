@@ -62,7 +62,7 @@ func (e *env) askGitHub() (string, error) {
 		return "", err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := e.o.HTTP.Do(req)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("cannot ask GitHub for the repo's visibility and no cached answer: %w (retry online; "+
 			"the answer is cached for a day)", err)

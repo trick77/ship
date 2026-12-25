@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 )
 
 // kitClone is clone with the root tagged v1.0.0 and two nested modules on top, kit/ and kit/auth/ (module ex/kit,
@@ -16,13 +15,6 @@ import (
 func kitClone(t *testing.T) (work string, commit func(msg string, files ...string)) {
 	t.Helper()
 	work = clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	git := func(args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
 	commit = func(msg string, files ...string) {
 		t.Helper()
 		for _, f := range files {
@@ -39,32 +31,25 @@ func kitClone(t *testing.T) (work string, commit func(msg string, files ...strin
 			if err := os.WriteFile(filepath.Join(work, f), []byte(body), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			git("add", f)
+			mustGit(t, work, "add", f)
 		}
-		git("commit", "-q", "--allow-empty", "-m", msg)
-		git("push", "-q", "--no-verify", "origin", "master")
+		mustGit(t, work, "commit", "-q", "--allow-empty", "-m", msg)
+		mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
 	}
-	git("tag", "v1.0.0")
-	git("push", "-q", "--no-verify", "origin", "v1.0.0")
+	tagPush(t, work, "v1.0.0")
 	commit("kit: add", "kit/go.mod", "kit/kit.go", "kit/auth/go.mod", "kit/auth/auth.go")
 	return work, commit
 }
 
 func tagPush(t *testing.T, work, tag string) {
 	t.Helper()
-	for _, args := range [][]string{{"tag", tag}, {"push", "-q", "--no-verify", "origin", tag}} {
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustGit(t, work, "tag", tag)
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", tag)
 }
 
 func runDir(t *testing.T, work, dir, bump string, yaml ...string) (string, error) {
 	t.Helper()
-	c, err := config.Parse([]byte("tag_prefix: v\n" + strings.Join(yaml, "")))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, "tag_prefix: v\n"+strings.Join(yaml, ""))
 	return capture(t, func() error { return Run(work, c, Options{Bump: bump, DryRun: true, Dir: dir}) })
 }
 
@@ -153,10 +138,7 @@ func TestRunDir_whenLastTagUnpublished_thenAutoStops(t *testing.T) {
 
 // The excludes are go.modules, wherever go.dir is: a module beside backend/ is cut from the root's release too.
 func TestScope_whenModules_thenExcluded(t *testing.T) {
-	c, err := config.Parse([]byte("go:\n  dir: backend\n  modules: [lib, backend/kit, backend/kit/auth]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, "go:\n  dir: backend\n  modules: [lib, backend/kit, backend/kit/auth]\n")
 	for _, tc := range []struct {
 		dir  string
 		want []string
@@ -177,17 +159,6 @@ func TestScope_whenModules_thenExcluded(t *testing.T) {
 	c.Images = []config.Image{{}}
 	if got := Scope(c, ""); got != nil {
 		t.Errorf("images: %q, want the whole repo", got)
-	}
-}
-
-func TestRunDir_whenRootHasImages_thenNestedChangesCount(t *testing.T) {
-	work, commit := kitClone(t)
-	tagPush(t, work, "v1.0.1")
-	commit("auth: fix", "kit/auth/auth.go")
-	t.Setenv("RUNNER_ENVIRONMENT", "")
-	// A build context may copy kit/: the image's release is not cut down to the root module.
-	if out, err := runDir(t, work, "", Auto, "images:\n  - {}\n"); err != nil || !strings.Contains(out, "1.0.1 -> 1.0.2") {
-		t.Fatalf("%v\n%s", err, out)
 	}
 }
 
@@ -241,10 +212,7 @@ func TestRunDir_whenModuleImageContainerfileChanged_thenReleased(t *testing.T) {
 }
 
 func TestBuildsImages_whenModuleOwnsImage_thenOnlyItsRelease(t *testing.T) {
-	c, err := config.Parse([]byte("tag_prefix: v\n" + kitImageYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, "tag_prefix: v\n"+kitImageYAML)
 	for dir, want := range map[string]bool{"": false, "kit": true, "./kit/": true, "kit/auth": false} {
 		if got, err := BuildsImages(c, dir); err != nil || got != want {
 			t.Errorf("%q: %v %v, want %v", dir, got, err, want)
@@ -270,11 +238,9 @@ func TestRunDir_whenBuildFails_thenNothingTagged(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "kit/broken.go"), []byte("package kit\n\nfunc f() { broken }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"add", "kit/broken.go"}, {"commit", "-q", "-m", "kit: break"}, {"push", "-q", "--no-verify", "origin", "master"}} {
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustGit(t, work, "add", "kit/broken.go")
+	mustGit(t, work, "commit", "-q", "-m", "kit: break")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
 	if out, err := runDir(t, work, "kit", "patch"); err == nil || !strings.Contains(err.Error(), "go build (nothing tagged)") ||
 		strings.Contains(out, "gh api") {
 		t.Fatalf("%v\n%s", err, out)

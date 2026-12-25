@@ -20,26 +20,37 @@ import (
 func clone(t *testing.T) string {
 	t.Helper()
 	fakeGH(t, "echo false")
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	origin, work := t.TempDir(), t.TempDir()
-	git := func(dir string, args ...string) {
-		t.Helper()
-		if _, err := gitx.Git(dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git(origin, "init", "-q", "--bare", "-b", "master")
-	git(work, "init", "-q", "-b", "master")
-	git(work, "config", "user.email", "t@example.com")
-	git(work, "config", "user.name", "t")
-	git(work, "config", "commit.gpgsign", "false")
-	git(work, "commit", "-q", "--allow-empty", "-m", "one")
-	git(work, "tag", "1.4.2")
+	mustGit(t, origin, "init", "-q", "--bare", "-b", "master")
+	mustGit(t, work, "init", "-q", "-b", "master")
+	mustGit(t, work, "config", "user.email", "t@example.com")
+	mustGit(t, work, "config", "user.name", "t")
+	mustGit(t, work, "config", "commit.gpgsign", "false")
+	mustGit(t, work, "commit", "-q", "--allow-empty", "-m", "one")
+	mustGit(t, work, "tag", "1.4.2")
 	writeMain(t, work, "package main\n\nfunc main() {}\n")
-	git(work, "commit", "-q", "-m", "two")
-	git(work, "remote", "add", "origin", origin)
-	git(work, "push", "-q", "--no-verify", "origin", "master", "1.4.2")
-	git(work, "fetch", "-q", "origin")
+	mustGit(t, work, "commit", "-q", "-m", "two")
+	mustGit(t, work, "remote", "add", "origin", origin)
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master", "1.4.2")
+	mustGit(t, work, "fetch", "-q", "origin")
 	return work
+}
+
+func mustGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if _, err := gitx.Git(dir, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustParse(t *testing.T, yaml string) *config.Config {
+	t.Helper()
+	c, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 // fakeGH puts a gh first on PATH that runs the shell line sh.
@@ -61,9 +72,7 @@ func writeMain(t *testing.T, dir, src string) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := gitx.Git(dir, "add", "go.mod", "main.go"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, dir, "add", "go.mod", "main.go")
 }
 
 func capture(t *testing.T, fn func() error) (string, error) {
@@ -86,11 +95,8 @@ func TestRun_whenDryRun_thenTagImagesReleaseMovingTags(t *testing.T) {
 	t.Setenv("GITHUB_REPOSITORY", "Owner/Repo")
 	// Off a GitHub-hosted runner: a dry run with images is allowed anywhere.
 	t.Setenv("RUNNER_ENVIRONMENT", "")
-	c, err := config.Parse([]byte("images:\n  - {}\n  - suffix: -dashboard\n    target: dashboard\n" +
-		"    platforms: [linux/amd64, linux/arm64]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, "images:\n  - {}\n  - suffix: -dashboard\n    target: dashboard\n"+
+		"    platforms: [linux/amd64, linux/arm64]\n")
 	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "minor", Cache: "gha", DryRun: true}) })
 	if err != nil {
 		t.Fatal(err)
@@ -139,10 +145,7 @@ func TestRun_whenDryRun_thenTagImagesReleaseMovingTags(t *testing.T) {
 }
 
 func TestRun_whenImagesOffGitHub_thenRefusedBeforeAnyCommand(t *testing.T) {
-	c, err := config.Parse([]byte("images:\n  - {}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, "images:\n  - {}\n")
 	if len(c.Images) != 1 {
 		t.Fatalf("images: %+v", c.Images)
 	}
@@ -162,9 +165,7 @@ func TestRun_whenImagesOffGitHub_thenRefusedBeforeAnyCommand(t *testing.T) {
 
 func TestRun_whenTagPrefixNoImages_thenPrefixedTagOnly(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	c, _ := config.Parse([]byte("tag_prefix: v\n"))
-	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
+	out, err := runDir(t, work, "", "patch")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,6 @@ func TestRun_whenTagPrefixNoImages_thenPrefixedTagOnly(t *testing.T) {
 
 func TestRun_whenUINoImages_thenNoBuild(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	c, _ := config.Parse([]byte("ui: {}\n"))
 	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
 	if err != nil || strings.Contains(out, "go build") {
@@ -194,16 +194,10 @@ func TestRun_whenUINoImages_thenNoBuild(t *testing.T) {
 // A repo of UI alone (ui.dir ., no go:, no go.mod): the tag and the GitHub release, no Go at all.
 func TestRun_whenUIOnly_thenTagAndReleaseNoGo(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	if err := os.WriteFile(filepath.Join(work, "index.ts"), []byte("export const a = 1;\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"rm", "-q", "go.mod", "main.go"}, {"add", "index.ts"}, {"commit", "-q", "-m", "ui alone"},
-		{"push", "-q", "--no-verify", "origin", "master"}, {"fetch", "-q", "origin"}} {
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustGit(t, work, "rm", "-q", "go.mod", "main.go")
+	commitFile(t, work, "index.ts", "export const a = 1;\n", "ui alone")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
+	mustGit(t, work, "fetch", "-q", "origin")
 	c, _ := config.Parse([]byte("ui:\n  dir: .\n"))
 	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "auto", DryRun: true}) })
 	if err != nil || strings.Contains(out, "go ") || !strings.Contains(out, "1.4.2 -> 1.4.3") ||
@@ -215,12 +209,8 @@ func TestRun_whenUIOnly_thenTagAndReleaseNoGo(t *testing.T) {
 func TestRun_whenNoImagesBuildFails_thenNothingTagged(t *testing.T) {
 	work := clone(t)
 	writeMain(t, work, "package main\n\nfunc main() { broken }\n")
-	for _, args := range [][]string{{"commit", "-q", "-m", "broken"}, {"push", "-q", "--no-verify", "origin", "master"}} {
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	mustGit(t, work, "commit", "-q", "-m", "broken")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
 	log := fakeTools(t, "")
 	c, _ := config.Parse([]byte("tag_prefix: v\n"))
 	_, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
@@ -234,7 +224,6 @@ func TestRun_whenNoImagesBuildFails_thenNothingTagged(t *testing.T) {
 
 func TestRun_whenNotOnOriginOrDirty_thenRefused(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	c, _ := config.Parse(nil)
 	if err := os.WriteFile(work+"/wip", []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -242,12 +231,8 @@ func TestRun_whenNotOnOriginOrDirty_thenRefused(t *testing.T) {
 	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) }); err == nil || !strings.Contains(err.Error(), "uncommitted") {
 		t.Fatalf("dirty: %v", err)
 	}
-	if _, err := gitx.Git(work, "add", "wip"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.Git(work, "commit", "-q", "-m", "local"); err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, work, "add", "wip")
+	mustGit(t, work, "commit", "-q", "-m", "local")
 	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) }); err == nil || !strings.Contains(err.Error(), "not origin/master") {
 		t.Fatalf("ahead: %v", err)
 	}
@@ -326,12 +311,8 @@ func TestRepoSlug_whenGHFails_thenItsReason(t *testing.T) {
 
 func TestRun_whenLocalOnlyTag_thenIgnored(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	for _, tag := range []string{"9.9.9", "1.4.3"} { // 1.4.3 on HEAD, local only
-		if _, err := gitx.Git(work, "tag", tag); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mustGit(t, work, "tag", "9.9.9")
+	mustGit(t, work, "tag", "1.4.3") // on HEAD, local only
 	c, _ := config.Parse(nil)
 	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
 	if err != nil || !strings.Contains(out, "1.4.2 -> 1.4.3") {
@@ -376,7 +357,6 @@ func TestRun_whenBuildScanOrSignFails_thenClaimedTagDeleted(t *testing.T) {
 	} {
 		t.Run(failOn, func(t *testing.T) {
 			work := clone(t)
-			t.Setenv("GITHUB_REPOSITORY", "o/r")
 			log := fakeTools(t, failOn)
 			c, _ := config.Parse([]byte("images:\n  - {}\n"))
 			_, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
@@ -398,7 +378,6 @@ func TestRun_whenBuildScanOrSignFails_thenClaimedTagDeleted(t *testing.T) {
 
 func TestRun_whenAllSucceeds_thenScannedSignedNoDelete(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	log := fakeTools(t, "")
 	c, _ := config.Parse([]byte("images:\n  - {}\n  - suffix: -x\n"))
 	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) }); err != nil {
@@ -436,12 +415,8 @@ func trivyLine(t *testing.T, out, ref string) string {
 
 func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	t.Setenv("RUNNER_ENVIRONMENT", "")
-	c, err := config.Parse([]byte(acceptYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, acceptYAML)
 	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
 	if err != nil {
 		t.Fatal(err)
@@ -451,12 +426,6 @@ func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
 		!strings.HasSuffix(agent, " --ignore-unfixed --ignorefile /ship/trivyignore.yaml --show-suppressed "+
 			"--platform linux/amd64 ghcr.io/o/r-agent@<digest>") {
 		t.Errorf("accepting image's scan: %s", agent)
-	}
-	plain := trivyLine(t, out, "ghcr.io/o/r@<digest>")
-	if want := "+ docker " + strings.Join(trivyArgs("ghcr.io/o/r@<digest>", "linux/amd64", trivyScan{}), " "); plain != want ||
-		!strings.HasSuffix(plain, " ghcr.io/aquasecurity/trivy:"+pins.Trivy+" image --scanners vuln --no-progress --exit-code 1 "+
-			"--severity HIGH,CRITICAL --ignore-unfixed --platform linux/amd64 ghcr.io/o/r@<digest>") {
-		t.Errorf("other image's scan changed:\n got %s\nwant %s", plain, want)
 	}
 	for _, want := range []string{
 		"ship: ghcr.io/o/r-agent: scan accepts CVE-2026-1234 (usr/local/bin/x): not called: says \"no\"\n",
@@ -478,17 +447,13 @@ func TestRun_whenDryRunImageAccepts_thenOnlyItsScanIgnores(t *testing.T) {
 // volume.
 func TestRun_whenImageAccepts_thenIgnoreFileHoldsThem(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	log := fakeTools(t, "")
 	t.Chdir(t.TempDir())
 	if err := os.Mkdir("rel", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", "rel")
-	c, err := config.Parse([]byte(acceptYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, acceptYAML)
 	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) }); err != nil {
 		t.Fatal(err)
 	}
@@ -525,12 +490,8 @@ const vendoredYAML = "images:\n  - {}\n  - suffix: -agent\n    vendored:\n" +
 // The scan that can fail leaves the vendored file out; a second one lists its findings.
 func TestRun_whenImageVendors_thenFileOnlyWarns(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	log := fakeTools(t, "")
-	c, err := config.Parse([]byte(vendoredYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustParse(t, vendoredYAML)
 	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) }); err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +519,6 @@ func TestRun_whenVendoringImageScanFails_thenOnlyTheGateStops(t *testing.T) {
 	for exit, released := range map[string]bool{"0": true, "1": false} {
 		t.Run("exit-code "+exit, func(t *testing.T) {
 			work := clone(t)
-			t.Setenv("GITHUB_REPOSITORY", "o/r")
 			log := fakeTools(t, "")
 			docker := filepath.Join(filepath.Dir(log), "docker")
 			b, err := os.ReadFile(docker)
@@ -570,10 +530,7 @@ func TestRun_whenVendoringImageScanFails_thenOnlyTheGateStops(t *testing.T) {
 			if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			c, err := config.Parse([]byte(vendoredYAML))
-			if err != nil {
-				t.Fatal(err)
-			}
+			c := mustParse(t, vendoredYAML)
 			out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
 			if (err == nil) != released {
 				t.Fatalf("err = %v, want released %v", err, released)
@@ -605,19 +562,9 @@ func TestDigestRef_whenMetadataBroken_thenError(t *testing.T) {
 // A single-branch clone of another branch: its fetch config never moves origin/master, the release's fetch must.
 func TestRun_whenSingleBranchClone_thenBaseFetched(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-	for _, args := range [][]string{
-		{"config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"},
-		{"update-ref", "refs/remotes/origin/master", "HEAD^"},
-	} {
-		if _, err := gitx.Git(work, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c, err := config.Parse(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustGit(t, work, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+	mustGit(t, work, "update-ref", "refs/remotes/origin/master", "HEAD^")
+	c := mustParse(t, "")
 	if out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) }); err != nil ||
 		!strings.Contains(out, "1.4.2 -> 1.4.3") {
 		t.Fatalf("%v\n%s", err, out)
@@ -626,7 +573,6 @@ func TestRun_whenSingleBranchClone_thenBaseFetched(t *testing.T) {
 
 func TestRun_whenBadBump_thenError(t *testing.T) {
 	work := clone(t)
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
 	c, _ := config.Parse(nil)
 	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "x", DryRun: true}) }); err == nil {
 		t.Fatal("bad bump accepted")

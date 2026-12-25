@@ -26,17 +26,15 @@ func Diff(name string, have, want []byte, exists bool) string {
 		}
 		// A hunk: back up over context, run until context+1 unchanged lines in a row (or the end).
 		start := max(0, i-context)
-		end := i
-		for same := 0; end < len(ops) && same <= 2*context; end++ {
+		end, same := i, 0
+		for ; end < len(ops) && same <= 2*context; end++ {
 			if ops[end].kind == ' ' {
 				same++
 			} else {
 				same = 0
 			}
 		}
-		for end > i && ops[end-1].kind == ' ' && trailing(ops[:end]) > context {
-			end--
-		}
+		end -= max(0, same-context)
 		h := ops[start:end]
 		aStart, bStart := h[0].a+1, h[0].b+1
 		var na, nb int
@@ -66,15 +64,6 @@ func Diff(name string, have, want []byte, exists bool) string {
 		i = end
 	}
 	return out.String()
-}
-
-// trailing counts the unchanged lines at the end of ops.
-func trailing(ops []op) int {
-	n := 0
-	for i := len(ops) - 1; i >= 0 && ops[i].kind == ' '; i-- {
-		n++
-	}
-	return n
 }
 
 // noEOL ends the last line of a file without a final newline: a line never holds one, so the line differs from the

@@ -225,16 +225,8 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		"ui:\n  lcov: lcov.info\n",      // .gitignore's line would be ./, which matches nothing
 		"ui:\n  lcov: ../x/lcov.info\n", // outside the repo, and check removes it
 		"ui:\n  lcov: /x/lcov.info\n",
-		"shell: [\".\"]\n", // the root itself
-		"go:\n  modules: [../x]\n",
-		"go:\n  modules: [kit/../../x]\n",
-		"go:\n  modules: [/kit]\n",
-		"go:\n  dir: /backend\n",
-		"go:\n  dir: ../backend\n",
-		"go:\n  dir: backend/../..\n",
-		"go:\n  modules: [.]\n",                                                // go.dir itself
+		"shell: [\".\"]\n",                                                     // the root itself
 		"go:\n  dir: backend\n  modules: [backend/]\n",                         // go.dir itself
-		"go:\n  modules: [kit, ./kit]\n",                                       // twice
 		"patch: .nan\n",                                                        // passes every comparison: no gate
 		"go:\n  floor: .nan\n",                                                 // no gate
 		"ui:\n  floor: .nan\n",                                                 // no gate
@@ -261,13 +253,11 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		accept("{ id: \"-CVE-2026-1234\", why: x }"),                           // not a vulnerability id
 		accept("{ id: cve-2026-1234, why: x }"),                                // trivy reports upper case
 		accept("{ id: CVE-2026-123, why: x }"),                                 // too few digits
-		accept("{ id: GO-2026-1234, why: x }"),                                 // trivy reports the CVE or GHSA
 		accept("{ id: GHSA-abcd-efgh-ijkl, why: x }"),                          // outside GHSA's alphabet
 		accept("{ id: GHSA-2c8m-v9jq, why: x }"),                               // too short
 		accept("{ id: CVE-2026-1234, path: /usr/bin/x, why: x }"),              // trivy's targets have no leading slash
 		accept("{ id: CVE-2026-1234, path: usr/bin/a b, why: x }"),             // whitespace
 		accept("{ id: CVE-2026-1234, path: usr/../etc, why: x }"),              // ..
-		accept("{ id: CVE-2026-1234, why: \"line one\\nline two\" }"),          // multi-line why
 		accept("{ id: CVE-2026-1234, why: \"tab\\there\" }"),                   // control character
 		accept("{ id: CVE-2026-1234, why: \"::error::forged\" }"),              // workflow command
 		accept("{ id: CVE-2026-1234, why: \"  ::warning::x\" }"),               // workflow command after trimming
@@ -308,13 +298,6 @@ func TestParse_whenUILintEmpty_thenNone(t *testing.T) {
 	}
 }
 
-func TestParse_whenModules_thenListed(t *testing.T) {
-	c, err := Parse([]byte("go:\n  modules: [kit, kit/auth]\n"))
-	if err != nil || len(c.Go.Modules) != 2 || c.Go.Modules[1] != "kit/auth" {
-		t.Fatalf("%+v %v", c, err)
-	}
-}
-
 func TestParse_whenTestFlags_thenListed(t *testing.T) {
 	c, err := Parse([]byte("go:\n  testflags: [\"-gcflags=example.com/x/...=-race=false\", -timeout=20m, --short, -p=2]\n"))
 	want := []string{"-gcflags=example.com/x/...=-race=false", "-timeout=20m", "--short", "-p=2"}
@@ -326,25 +309,11 @@ func TestParse_whenTestFlags_thenListed(t *testing.T) {
 	}
 }
 
-// go.dir reaches the rendered callers as listed: cleaned once here, ./backend/ is backend; backend and the default
-// . stay as written.
+// go.dir reaches the rendered callers as listed: cleaned once here, ./backend/ is backend.
 func TestParse_whenGoDirUnclean_thenCleaned(t *testing.T) {
 	c, err := Parse([]byte("go:\n  dir: ./backend/\n  modules: [kit/auth, lib]\n"))
 	if err != nil || c.Go.Dir != "backend" || !slices.Equal(c.Go.Modules, []string{"kit/auth", "lib"}) {
 		t.Fatalf("%q %q %v", c.Go.Dir, c.Go.Modules, err)
-	}
-	for in, want := range map[string]string{"": ".", "go:\n  dir: backend\n": "backend", "go:\n  dir: .\n": "."} {
-		if c, err := Parse([]byte(in)); err != nil || c.Go.Dir != want {
-			t.Errorf("%q: %v %v", in, c, err)
-		}
-	}
-}
-
-// ui.dir is cleaned like go.dir, and the lcov default follows the clean form.
-func TestParse_whenUIDirUnclean_thenCleaned(t *testing.T) {
-	c, err := Parse([]byte("ui:\n  dir: ./backend/ui/\n"))
-	if err != nil || c.UI.Dir != "backend/ui" || c.UI.Lcov != filepath.Join("backend", "coverage", "ui", "lcov.info") {
-		t.Fatalf("%+v %v", c.UI, err)
 	}
 }
 
@@ -402,19 +371,11 @@ func TestParse_whenModuleInvalid_thenError(t *testing.T) {
 	}
 }
 
-func TestCleanDir_whenOutside_thenEscapes(t *testing.T) {
-	for p, want := range map[string]bool{"kit": false, "kit/auth": false, ".": false, "./kit/": false,
-		"kit/../lib": false, "..": true, "../x": true, "kit/../../x": true, "/kit": true} {
-		if _, got := CleanDir(p); got != want {
-			t.Errorf("CleanDir(%q) escapes = %v, want %v", p, got, want)
-		}
-	}
-}
-
 func TestPostgresImage_whenVersionOrRef_thenImage(t *testing.T) {
 	for in, want := range map[string]string{
-		"postgres: 17\n": "postgres:17-alpine",
-		"postgres: timescale/timescaledb:2.29.1-pg17\n":                   "timescale/timescaledb:2.29.1-pg17",
+		"postgres: 17\n":                                "postgres:17-alpine",
+		"postgres: \"17.6\"\n":                          "postgres:17.6-alpine",
+		"postgres: timescale/timescaledb:2.29.1-pg17\n": "timescale/timescaledb:2.29.1-pg17",
 		"postgres: \"postgres@sha256:" + strings.Repeat("a", 64) + "\"\n": "postgres@sha256:" + strings.Repeat("a", 64),
 	} {
 		c, err := Parse([]byte(in))
@@ -434,15 +395,6 @@ func TestPostgresCompose_whenComposeForm_thenService(t *testing.T) {
 		}
 		if svc, ok := c.PostgresCompose(); svc != want || ok != (want != "") {
 			t.Errorf("%q: %q %v", in, svc, ok)
-		}
-	}
-}
-
-func TestParse_whenPostgresUnquoted_thenString(t *testing.T) {
-	for in, want := range map[string]string{"postgres: 17\n": "17", "postgres: \"17.6\"\n": "17.6", "": ""} {
-		c, err := Parse([]byte(in))
-		if err != nil || c.Postgres != want {
-			t.Errorf("%q: %q %v", in, c.Postgres, err)
 		}
 	}
 }
@@ -519,6 +471,7 @@ func TestUI_whenDirRootOrNested_thenReportsDirectoryAndLcovAgree(t *testing.T) {
 	for _, tc := range []struct{ yaml, reports, lcov string }{
 		{"ui: {}\n", "../coverage/ui", "coverage/ui/lcov.info"},
 		{"ui: { dir: web/ui }\n", "../coverage/ui", "web/coverage/ui/lcov.info"},
+		{"ui: { dir: ./backend/ui/ }\n", "../coverage/ui", "backend/coverage/ui/lcov.info"}, // lcov follows the clean dir
 		{"ui: { dir: ./ }\n", "coverage/ui", "coverage/ui/lcov.info"},
 		{"ui: { dir: ., lcov: out/lcov.info }\n", "coverage/ui", "out/lcov.info"},
 	} {

@@ -100,17 +100,6 @@ func parseBlock(line string) (file string, start, end, stmts int, count int64, e
 	return file, start, end, stmts, count, nil
 }
 
-// relTo makes an absolute report path repo-relative. Both sides have symlinks resolved first: on macOS git reports
-// /private/var/... while a tool may write /var/..., and the paths must still meet. A path outside root is an error,
-// never a "../" path that silently matches no changed line.
-func relTo(root, p string) (string, error) {
-	rel, ok := gitx.Inside(root, p)
-	if !ok {
-		return "", fmt.Errorf("lcov: %s is outside the repo %s", p, root)
-	}
-	return rel, nil
-}
-
 // Lcov reads an lcov report (vitest, c8, istanbul) into Lines from its DA: records. SF: paths that are relative
 // are taken relative to base (the UI directory, repo-relative); absolute ones are made relative to root.
 func Lcov(r io.Reader, base, root string) (Lines, error) {
@@ -124,9 +113,10 @@ func Lcov(r io.Reader, base, root string) (Lines, error) {
 		case strings.HasPrefix(line, "SF:"):
 			sf := strings.TrimPrefix(line, "SF:")
 			if filepath.IsAbs(sf) {
-				rel, err := relTo(root, sf)
-				if err != nil {
-					return nil, err
+				// Symlinks resolved: on macOS git reports /private/var/... while a tool may write /var/...
+				rel, ok := gitx.Inside(root, sf)
+				if !ok {
+					return nil, fmt.Errorf("lcov: %s is outside the repo %s", sf, root)
 				}
 				cur = rel
 			} else {

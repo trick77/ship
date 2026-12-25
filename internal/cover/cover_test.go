@@ -55,13 +55,8 @@ other.com/y/y.go:1.1,2.2 1 1
 	}
 	got := l["backend/x/x.go"]
 	want := map[int]bool{4: true, 6: true, 8: true, 9: true, 10: false, 13: false, 14: false}
-	if len(got) != len(want) {
+	if !maps.Equal(got, want) {
 		t.Fatalf("lines %v, want %v", got, want)
-	}
-	for n, c := range want {
-		if got[n] != c {
-			t.Errorf("line %d covered=%v, want %v (all %v)", n, got[n], c, got)
-		}
 	}
 	if len(l) != 1 {
 		t.Fatalf("files %v", l)

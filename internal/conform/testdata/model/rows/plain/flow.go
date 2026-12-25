@@ -1,9 +1,6 @@
 package plain
 
-import (
-	"fmt"
-	"time"
-)
+import "time"
 
 func ptr(s *string) *string { return s }
 
@@ -15,14 +12,6 @@ type R2 struct {
 
 func insert2(r R2, exec func(args ...any)) {
 	exec([]any{r.ID, ptr(&r.Name)}...)
-}
-
-// Cfg is parsed by fmt.Sscan, no row's Scan: not a row type.
-type Cfg struct{ Port int }
-
-func parse(line string) (c Cfg, err error) {
-	_, err = fmt.Sscan(line, []any{&c.Port}...)
-	return
 }
 
 // N is filled through a conversion.

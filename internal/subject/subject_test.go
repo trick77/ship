@@ -73,6 +73,8 @@ func TestRelease(t *testing.T) {
 			"want `Release: minor`"},
 		{"patch spelled out", []string{"a: x\n\nRelease: patch\n"}, "patch", nil, "patch is the default"},
 		{"empty", []string{"a: x\n\nRelease:\n"}, "patch", nil, "want `Release: minor`"},
+		// A misspelled line on master cannot be reworded: the release goes on as patch.
+		{"misspelled", []string{"a: x\n\nrelease: minor\nRelease-Note: y\n"}, "patch", nil, ""},
 	} {
 		bump, notes, err := Release(tc.messages)
 		if bump != tc.bump || !slices.Equal(notes, tc.notes) {
@@ -121,14 +123,6 @@ func TestMisspelled(t *testing.T) {
 				t.Errorf("%s: got %v, want error with %q", tc.name, err, w)
 			}
 		}
-	}
-}
-
-// A misspelled line on master cannot be reworded: the release goes on as patch.
-func TestRelease_whenMisspelled_thenPatchWithoutError(t *testing.T) {
-	bump, notes, err := Release([]string{"a: x\n\nrelease: minor\nRelease-Note: y\n"})
-	if bump != "patch" || len(notes) != 0 || err != nil {
-		t.Errorf("got %s %q %v", bump, notes, err)
 	}
 }
 
