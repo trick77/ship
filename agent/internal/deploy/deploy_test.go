@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,7 +26,7 @@ type call struct {
 	env, args []string
 }
 
-// step answers one kind of docker call: "config", "id", "pull", "inspect", "tag", "up", "rm".
+// step answers one kind of docker call: "ps", "wait", "config", "id", "pull", "inspect", "tag", "up", "rm".
 type step func(ctx context.Context, args []string) (docker.Output, error)
 
 type fakeDocker struct {
@@ -149,7 +150,7 @@ func newFinder() *fakeFinder { return &fakeFinder{before: target, after: targetA
 
 func happySteps() map[string]step {
 	return map[string]step{
-		"config": configures("reg.local/app:latest"), "id": reply("sha256:old\n", nil),
+		"ps": reply("", nil), "config": configures("reg.local/app:latest"), "id": reply("sha256:old\n", nil),
 		"pull": reply("pulled\n", nil), "inspect": version("1.2.3"), "up": reply("started\n", nil),
 	}
 }
@@ -388,7 +389,8 @@ func TestUnverifiedPullRetags(t *testing.T) {
 	}
 }
 
-// A pull that fails or is cancelled may have moved the tag already: the ref goes back to the image it named before.
+// A pull that fails or is cancelled may have moved the tag already: the ref goes back to the image it named before,
+// unless it names the expected version, which another project's pull of the same ref may have brought.
 func TestFailedPullRetags(t *testing.T) {
 	const ref = "reg.local/app:latest"
 	failed := &docker.ExitError{Code: 1, Stderr: "manifest unknown"}
@@ -399,6 +401,7 @@ func TestFailedPullRetags(t *testing.T) {
 		expect   string
 		before   string // the ref's image before the pull, empty when absent
 		after    string // and after it, empty when the inspect fails
+		version  string // the version label of after, default 1.3.0
 		shutdown bool   // the pull hangs until the runner's context ends
 		timeout  bool   // the pull hangs until its timeout
 		tagErr   error
@@ -416,6 +419,10 @@ func TestFailedPullRetags(t *testing.T) {
 			wantTags: back, want: "pull: context deadline exceeded"},
 		{name: "unknown after", ref: ref, expect: "1.4.0", before: "sha256:old", wantTags: back,
 			want: "pull: exit status 1: manifest unknown"},
+		{name: "moved to the expected version", ref: ref, expect: "v1.4.0", before: "sha256:old", after: "sha256:new",
+			version: "1.4.0", want: "pull: exit status 1: manifest unknown"},
+		{name: "moved to the expected version, timeout", ref: ref, expect: "1.4.0", before: "sha256:old",
+			after: "sha256:new", version: "1.4.0", timeout: true, want: "pull: context deadline exceeded"},
 		{name: "not moved", ref: ref, expect: "1.4.0", before: "sha256:old", after: "sha256:old",
 			want: "pull: exit status 1: manifest unknown"},
 		{name: "absent before", ref: ref, expect: "1.4.0", after: "sha256:new",
@@ -431,15 +438,22 @@ func TestFailedPullRetags(t *testing.T) {
 			image := tc.before
 			d := &fakeDocker{steps: happySteps()}
 			d.steps["config"] = configures(tc.ref)
-			d.steps["id"] = func(ctx context.Context, args []string) (docker.Output, error) {
-				if err := ctx.Err(); err != nil {
-					return docker.Output{}, err
+			inspect := func(answer func() string) step {
+				return func(ctx context.Context, args []string) (docker.Output, error) {
+					if err := ctx.Err(); err != nil {
+						return docker.Output{}, err
+					}
+					if image == "" {
+						return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
+					}
+					return reply(answer(), nil)(ctx, args)
 				}
-				if image == "" {
-					return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
-				}
-				return reply(image+"\n", nil)(ctx, args)
 			}
+			d.steps["id"] = inspect(func() string { return image + "\n" })
+			d.steps["inspect"] = inspect(func() string {
+				return fmt.Sprintf(`[{"Id":%q,"Config":{"Labels":{"org.opencontainers.image.version":%q}}}]`,
+					image, cmp.Or(tc.version, "1.3.0"))
+			})
 			d.steps["pull"] = do(func(ctx context.Context, _ []string) error {
 				image = tc.after
 				if tc.shutdown {
@@ -472,10 +486,7 @@ func TestFailedPullRetags(t *testing.T) {
 func upTimesOut(t *testing.T, r *Runner, d *fakeDocker) Deploy {
 	t.Helper()
 	up := d.steps["up"]
-	d.steps["up"] = do(func(ctx context.Context, _ []string) error {
-		<-ctx.Done()
-		return errors.New("signal: killed")
-	})
+	d.steps["up"] = hangs()
 	wait, grace := r.o.WaitTimeout, r.upGrace
 	r.o.WaitTimeout, r.upGrace = time.Millisecond, 0
 	got := run(t, r, Request{Project: "p", Service: "app"})
@@ -497,53 +508,196 @@ func TestUpTimeoutLeavesHelper(t *testing.T) {
 	}
 }
 
-// Two ups of one project would fight over its containers, and a pull would swap the image under the first: the next
-// run waits for the one left behind before anything else.
-func TestNextRunWaitsForLeftUp(t *testing.T) {
-	d := &fakeDocker{steps: happySteps()}
-	d.steps["rm"] = reply("", nil)
-	r := newRunner(t, d, newFinder(), nil)
-	left := []string{"wait", "ship-deploy-" + upTimesOut(t, r, d).ID + "-up"}
-	req := Request{Project: "p", Service: "app"}
-
-	run(t, r, Request{Project: "q", Service: "app"})
-	if w := d.called("wait"); len(w) != 0 {
-		t.Fatalf("another project waited: %v", w)
+// listing answers docker ps on a host that runs these containers, name → labels: the names matching every filter.
+func listing(running map[string][]string) step {
+	return func(_ context.Context, args []string) (docker.Output, error) {
+		var out strings.Builder
+		for _, name := range slices.Sorted(maps.Keys(running)) {
+			match := true
+			for i, a := range args {
+				if a == "--filter" && !slices.Contains(running[name], strings.TrimPrefix(args[i+1], "label=")) {
+					match = false
+				}
+			}
+			if match {
+				out.WriteString(name + "\n")
+			}
+		}
+		return docker.Output{Stdout: []byte(out.String())}, nil
 	}
+}
 
-	configs := len(d.called("config"))
-	d.steps["wait"] = reply("", &docker.ExitError{Code: 1, Stderr: "daemon hiccup"})
-	if got := run(t, r, req); got.State != Failed || got.Error != "earlier up: exit status 1: daemon hiccup" {
-		t.Fatalf("wait failed: %+v", got)
-	}
+func helperLabels(project, step string) []string {
+	return []string{"ship.deploy.project=" + project, "ship.deploy.step=" + step}
+}
 
-	d.steps["wait"] = do(func(ctx context.Context, _ []string) error {
+// hangs answers a docker call that ends only with its context.
+func hangs() step {
+	return do(func(ctx context.Context, _ []string) error {
 		<-ctx.Done()
 		return errors.New("signal: killed")
 	})
-	wait, grace := r.o.WaitTimeout, r.upGrace
-	r.o.WaitTimeout, r.upGrace = time.Millisecond, 0
-	got := run(t, r, req)
-	r.o.WaitTimeout, r.upGrace = wait, grace
-	if got.State != Failed || got.Error != "earlier up: context deadline exceeded" {
-		t.Fatalf("wait timed out: %+v", got)
-	}
-	if n := len(d.called("config")); n != configs {
-		t.Fatalf("%d helpers ran beside the earlier up", n-configs)
-	}
+}
 
-	// --rm has removed it by now.
-	d.steps["wait"] = reply("", &docker.ExitError{Code: 1, Stderr: "Error response from daemon: No such container: x"})
-	for range 2 {
-		if got := run(t, r, req); got.State != Done {
-			t.Fatalf("after the earlier up: %+v", got)
+// Two ups of one project would fight over its containers, and a pull would swap the image under the first: the next
+// run waits for the one left behind before anything else, a restarted agent's too.
+func TestNextRunWaitsForLeftUp(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	left := "ship-deploy-" + upTimesOut(t, newRunner(t, d, newFinder(), nil), d).ID + "-up"
+	up := d.called("up")[0]
+	var labels []string
+	for i, a := range up[:slices.Index(up, "sha256:agent")] {
+		if a == "--label" {
+			labels = append(labels, up[i+1])
 		}
 	}
-	if w := d.called("wait"); !reflect.DeepEqual(w, [][]string{left, left, left}) {
-		t.Fatalf("wait calls = %v, want 3 of %v", w, left)
+	running := map[string][]string{
+		left:                 labels,
+		"ship-deploy-x-pull": helperLabels("p", "pull"),
+		"ship-deploy-y-up":   helperLabels("other", "up"),
+	}
+	d.steps["ps"] = listing(running)
+	started, release := make(chan struct{}), make(chan struct{})
+	d.steps["wait"] = do(func(context.Context, []string) error {
+		close(started)
+		<-release
+		delete(running, left)
+		return nil
+	})
+
+	r := newRunner(t, d, newFinder(), nil)
+	if got := run(t, r, Request{Project: "q", Service: "app"}); got.State != Done || len(d.called("wait")) != 0 {
+		t.Fatalf("another project: %+v, wait %v", got, d.called("wait"))
+	}
+	configs := len(d.called("config"))
+	dep, err := r.Start(context.Background(), Request{Project: "p", Service: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waittest.Done(t, "wait for the earlier up", started)
+	if n := len(d.called("config")); n != configs {
+		t.Errorf("%d helpers ran beside the earlier up", n-configs)
+	}
+	close(release)
+	r.Wait()
+	if got, _ := r.Get(dep.ID); got.State != Done {
+		t.Fatalf("after the earlier up: %+v", got)
+	}
+	if w := d.called("wait"); !reflect.DeepEqual(w, [][]string{{"wait", left}}) {
+		t.Fatalf("wait calls = %v, want one for %s", w, left)
 	}
 	if rm := d.called("rm"); len(rm) != 0 {
 		t.Fatalf("rm calls = %v", rm)
+	}
+}
+
+func TestEarlierUpUnclear(t *testing.T) {
+	const left = "ship-deploy-x-up"
+	hiccup := &docker.ExitError{Code: 1, Stderr: "daemon hiccup"}
+	for _, tc := range []struct {
+		name string
+		gone bool // the helper has left the list once wait returns
+		ps   error
+		want string
+	}{
+		{name: "ps fails", ps: hiccup, want: "earlier up: exit status 1: daemon hiccup"},
+		{name: "wait fails", want: "earlier up ship-deploy-x-up: exit status 1: daemon hiccup"},
+		{name: "wait fails, helper gone", gone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			running := map[string][]string{left: helperLabels("p", "up")}
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["ps"] = listing(running)
+			if tc.ps != nil {
+				d.steps["ps"] = reply("", tc.ps)
+			}
+			d.steps["wait"] = do(func(context.Context, []string) error {
+				if tc.gone {
+					delete(running, left)
+				}
+				return hiccup
+			})
+			got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app"})
+			state, configs := Done, 1
+			if tc.want != "" {
+				state, configs = Failed, 0
+			}
+			if got.State != state || got.Error != tc.want || len(d.called("config")) != configs {
+				t.Fatalf("got %+v, want %s %q", got, state, tc.want)
+			}
+			if rm := d.called("rm"); len(rm) != 0 {
+				t.Fatalf("rm calls = %v", rm)
+			}
+		})
+	}
+}
+
+// A hung up must not lock its project: past the budget of a second up it goes.
+func TestHungUpRemoved(t *testing.T) {
+	const left = "ship-deploy-x-up"
+	for _, tc := range []struct {
+		name  string
+		gone  bool // it exits just as the budget ends
+		rmErr error
+		want  string
+		warn  bool
+	}{
+		{name: "removed", warn: true},
+		{name: "gone by then", gone: true},
+		{name: "remove fails", rmErr: &docker.ExitError{Code: 1, Stderr: "could not kill"},
+			want: "earlier up ship-deploy-x-up: still running after 1ms, remove: exit status 1: could not kill"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			running := map[string][]string{left: helperLabels("p", "up")}
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["ps"] = listing(running)
+			d.steps["wait"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				out, err := hangs()(ctx, args)
+				if tc.gone {
+					delete(running, left)
+				}
+				return out, err
+			}
+			d.steps["rm"] = do(func(ctx context.Context, _ []string) error { return cmp.Or(ctx.Err(), tc.rmErr) })
+			var logBuf bytes.Buffer
+			r := newRunner(t, d, newFinder(), &logBuf)
+			r.o.WaitTimeout, r.upGrace = time.Millisecond, 0
+			got := run(t, r, Request{Project: "p", Service: "app"})
+			state := Done
+			if tc.want != "" {
+				state = Failed
+			}
+			if got.State != state || got.Error != tc.want {
+				t.Fatalf("got %+v, want %s %q", got, state, tc.want)
+			}
+			var rms [][]string
+			if !tc.gone {
+				rms = [][]string{{"rm", "-f", left}}
+			}
+			if rm := d.called("rm"); !reflect.DeepEqual(rm, rms) {
+				t.Fatalf("rm calls = %v, want %v", rm, rms)
+			}
+			if l := logBuf.String(); strings.Contains(l, "level=WARN") != tc.warn || tc.warn && !strings.Contains(l, "helper="+left) {
+				t.Fatalf("log %q", l)
+			}
+		})
+	}
+}
+
+// Shutdown while waiting is no verdict on the earlier up: it is left to finish.
+func TestCancelDuringEarlierUp(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["ps"] = listing(map[string][]string{"ship-deploy-x-up": helperLabels("p", "up")})
+	d.steps["wait"] = func(ctx context.Context, args []string) (docker.Output, error) {
+		cancel()
+		return hangs()(ctx, args)
+	}
+	r := New(ctx, Options{Docker: d, Inventory: newFinder(), Log: slog.New(slog.DiscardHandler)})
+	got := run(t, r, Request{Project: "p", Service: "app"})
+	if got.State != Failed || got.Error != "earlier up ship-deploy-x-up: context canceled" || len(d.called("rm")) != 0 {
+		t.Fatalf("got %+v, rm %v", got, d.called("rm"))
 	}
 }
 
@@ -615,7 +769,7 @@ func TestChangedRef(t *testing.T) {
 	for _, c := range d.calls {
 		order = append(order, kind(c.args))
 	}
-	if want := []string{"config", "id", "pull", "inspect", "up"}; !slices.Equal(order, want) {
+	if want := []string{"ps", "config", "id", "pull", "inspect", "up"}; !slices.Equal(order, want) {
 		t.Fatalf("calls = %v, want %v", order, want)
 	}
 }
@@ -1275,6 +1429,7 @@ func TestHelperArgs(t *testing.T) {
 	got := helperArgs(Options{Socket: "/run/docker.sock", HelperImage: "sha256:agent"}, tg, "ship-deploy-x-pull", "pull", "app")
 	want := []string{
 		"run", "--rm", "--name", "ship-deploy-x-pull",
+		"--label", "ship.deploy.project=web", "--label", "ship.deploy.step=pull",
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
 		"--no-healthcheck", "--log-driver", "none",
@@ -1364,7 +1519,7 @@ func TestNoAgentEnvLeaks(t *testing.T) {
 			}
 		}
 	}
-	if len(kinds) != 6 {
+	if len(kinds) != 7 {
 		t.Fatalf("kinds covered = %v", kinds)
 	}
 }

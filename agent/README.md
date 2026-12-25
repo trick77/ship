@@ -30,13 +30,16 @@ States: `queued` → `pulling` → `starting` → `done`, or `failed` (with `err
 ref the service names now (`compose config --format json`; a changed `.env` can name a new tag), then pulls and starts
 that ref. `expect_version` set: after the pull, the ref's version label must match (a leading `v` ignored), else
 the run fails and the ref is pointed back at the image it named before the pull (none when it was absent or is a
-digest), so no later `up` picks up the rejected pull; the same when the pull itself fails or is
-cancelled after it moved the ref, or when the pulled image cannot be inspected.
+digest), so no later `up` picks up the rejected pull; the same when the pulled image cannot be inspected, or when the
+pull itself fails or is cancelled after the ref moved, unless the ref then names an image of the expected version
+(another project's deploy may have pulled it).
 After `up` the running image's label must match too (`pull_policy: always` pulls again), else, or when that image cannot
 be inspected (`after: inspect: …`), the run fails and the service stays on what `up` started.
 Stopping the agent fails a run that has not reached `up`; an `up` already running is left to finish. So is one that
 takes longer than `BACKEND_WAIT_TIMEOUT` plus a minute: its run fails (`up: still running after …`), and the project's
-next deploy first waits for it, just as long at most (`earlier up: …`). Deploys are kept in memory only.
+next deploy first waits for it, just as long at most, after an agent restart too. Still running then, it counts as
+hung: the agent removes it, logs a warning and goes on. When docker cannot list, wait for or remove it, the deploy
+fails (`earlier up …`). Deploys are kept in memory only.
 
 `/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
 forwarding headers (`/agent -healthcheck` inside the container, the image's `HEALTHCHECK`); anyone else gets 404.
@@ -84,7 +87,8 @@ The agent runs as uid 65532 with only the docker socket. A stack's `.env` is oft
 read it, and compose must. So each compose call (`config`, `pull`, `up`) runs in a short-lived helper container
 from the agent's own image: `docker compose` as root with only `DAC_READ_SEARCH` (read any file, write none),
 `--read-only`, `--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted
-read-only at its host path, `--log-driver none` (`config` prints the stack's environment values).
+read-only at its host path, `--log-driver none` (`config` prints the stack's environment values). Its labels
+`ship.deploy.project` and `ship.deploy.step` are how a later deploy finds an `up` still running.
 
 The helper's image is named `repo@digest` (the agent's own, read at start): no container keeps it between deploys,
 so a prune or a newer pull of the agent's tag may drop it. A deploy pulls it back first, under the pull timeout. An
