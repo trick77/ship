@@ -431,6 +431,59 @@ func TestGoModules_whenNestedUnlisted_thenFail(t *testing.T) {
 	}
 }
 
+// go.modules refuses the root, so the error must not send anyone there.
+func TestGoModules_whenRootModuleBesideGoDir_thenFail(t *testing.T) {
+	dir, c := fixture(t, "go:\n  dir: sub\n", "mode: set\n", "")
+	writeFile(t, dir, "sub/go.mod", "module example.com/m/sub\n\ngo 1.24\n")
+	r := runner{root: dir, c: c}
+	if err := r.goModules(); err == nil || !strings.HasPrefix(err.Error(), "go.mod at the repo root not gated: go.dir is sub") {
+		t.Fatalf("ungated root module passed: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.goModules(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// go names a toolchain it cannot fetch on stderr alone: the step must not swallow it.
+func TestGofmt_whenGoEnvFails_thenItsReasonShown(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	fakeBin(t, "go", "echo 'go: download go1.99: no network' >&2; exit 1")
+	p := filepath.Join(t.TempDir(), "stderr")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = f
+	err = (runner{root: dir, c: c}).gofmt()
+	os.Stderr = old
+	_ = f.Close()
+	if err == nil || !strings.Contains(err.Error(), "go env GOROOT") {
+		t.Fatalf("err = %v", err)
+	}
+	if b, err := os.ReadFile(p); err != nil || !strings.Contains(string(b), "no network") {
+		t.Fatalf("go's reason lost: %q %v", b, err)
+	}
+}
+
+// A report ui.test did not write must never be read as its own; a non-empty dir in its place cannot be removed.
+func TestUITest_whenOldReportStays_thenFail(t *testing.T) {
+	dir, c := fixture(t, "ui:\n  test: \"true\"\n", "mode: set\n", lcovOK)
+	r := runner{root: dir, c: c}
+	for range 2 { // the second run finds no report to remove
+		if err := r.uiTest(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, dir, c.UI.Lcov+"/x", "x")
+	if err := r.uiTest(); err == nil {
+		t.Fatal("a report that could not be removed passed")
+	}
+}
+
 // nestedFixture adds module example.com/m/sub at sub/ (untracked: changed lines of the branch) with sub's profile.
 func nestedFixture(t *testing.T, cfg, subProfile string) (string, *config.Config) {
 	t.Helper()

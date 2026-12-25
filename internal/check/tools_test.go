@@ -1,6 +1,7 @@
 package check
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,6 +209,13 @@ func TestAuditResult(t *testing.T) {
 			"ENOLOCK: This command requires an existing lockfile."},
 		{"", "npm error code EAI_AGAIN\n", exit1, "EAI_AGAIN"},
 		{"garbage", "", nil, "unreadable --json output"},
+		{"", "", errors.New("signal: killed"), "signal: killed: unreadable --json output"},
+		{"", "npm warn old\n", errors.New("signal: killed"), "signal: killed: npm warn old"},
+		// An audit endpoint failure: npm fills message, never the error object.
+		{`{"message":"request to https://r/x failed","error":{"summary":"","detail":""}}`, "npm warn audit x", exit1,
+			"): request to https://r/x failed"},
+		{`{"error":{"summary":"","detail":""}}`, "npm warn audit 503\n", exit1, "): npm warn audit 503"},
+		{`{"error":{"code":"E503"}}`, "", errors.New("exit status 1"), "): E503: exit status 1"},
 		{`{}`, "npm error weird", exit1, "no high or critical advisory reported: npm error weird"},
 	} {
 		err := auditResult([]byte(tt.out), tt.stderr, tt.runErr)

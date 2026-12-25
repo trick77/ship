@@ -103,7 +103,7 @@ var (
 	ansi      = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 	goFail    = regexp.MustCompile(`^\s*--- FAIL: (\S+)`)
 	goPkgFail = regexp.MustCompile(`^FAIL\t(\S+)(?:\t| \[|$)`)
-	goPkgOK   = regexp.MustCompile(`^ok\s+\S+`)
+	goPkgOK   = regexp.MustCompile(`^ok\s*\t(\S+)\t`)
 	goRunning = regexp.MustCompile(`^\t\t(\S+) \(`)
 	// vitest projects (workspaces, browser mode) put the project before the file: ` FAIL  |unit| <file> > ...`.
 	viFail     = regexp.MustCompile(`^\s*FAIL\s+(?:\|[^|]+\|\s+)?(\S+) > (.+)$`)
@@ -147,7 +147,10 @@ func (f *failures) line(s string) {
 		}
 		f.pending, f.timedOut = nil, false
 	case goPkgOK.MatchString(s):
-		f.pending, f.timedOut = nil, false
+		// Another's is output a test printed: the tests that failed before it are still this package's.
+		if f.ours(goPkgOK.FindStringSubmatch(s)[1]) {
+			f.pending, f.timedOut = nil, false
+		}
 	case viFileFail.MatchString(s):
 		f.add(Failure{Step: f.step, Scope: viFileFail.FindStringSubmatch(s)[1]})
 	case viFail.MatchString(s):

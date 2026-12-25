@@ -93,6 +93,28 @@ func TestPostgres_whenTerminalCloses_thenRemoved(t *testing.T) {
 	}
 }
 
+// A signal while docker run still starts the container, before its id is known. The fake docker sends it to its parent.
+func TestPostgres_whenSignaledDuringDockerRun_thenRemoved(t *testing.T) {
+	if os.Getenv(hupChild) != "" {
+		if _, _, err := pgRunner("17").postgres(); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(30 * time.Second) // a hang guard, the signal ends the process
+		t.Fatal("SIGTERM ignored")
+	}
+	t.Setenv(TestDSN, "")
+	t.Setenv(hupChild, "1")
+	log := fakeBin(t, "docker", `[ "$1" = run ] && kill -TERM "$PPID"`+"\n"+fakeDocker)
+	out, err := exec.Command(os.Args[0], "-test.run=^TestPostgres_whenSignaledDuringDockerRun_thenRemoved$").CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 130 {
+		t.Errorf("%v, want exit 130\n%s", err, out)
+	}
+	if calls := readLog(t, log); !strings.Contains(calls, "rm -f cid1\n") {
+		t.Errorf("container left running:\n%s", calls)
+	}
+}
+
 func TestPostgres_whenCompose_thenServiceImage(t *testing.T) {
 	t.Setenv(TestDSN, "")
 	log := fakeBin(t, "docker", fakeDocker)

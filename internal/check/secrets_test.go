@@ -119,6 +119,36 @@ func TestSecrets_whenKeyOnlyInHistory_thenFail(t *testing.T) {
 	}
 }
 
+// git C-quotes such a name unless asked for NULs; two commits, so a separator between them would show.
+func TestSecrets_whenEnvInQuotedDirOnlyInHistory_thenFail(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	for _, p := range []string{`we"ird/.env`, "lib/.env"} {
+		writeFile(t, dir, p, "A=1\n")
+		docGit(t, dir, "add", "-A")
+		docGit(t, dir, "commit", "-q", "-m", "lib: env")
+	}
+	docGit(t, dir, "rm", "-q", "-r", `we"ird`, "lib/.env")
+	docGit(t, dir, "commit", "-q", "-m", "lib: drop env")
+	err := (runner{root: dir, c: c}).secrets()
+	for _, want := range []string{"\n  we\"ird/.env: a commit", "\n  lib/.env: a commit"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+}
+
+// Stricter than the tree scan on purpose (TestSecrets_whenClean's bin.dat passes): what is pushed stays in history.
+func TestSecrets_whenBinaryCommitted_thenHistoryScanStillFails(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	writeFile(t, dir, "bin.dat", "\x00"+key("sk-"))
+	docGit(t, dir, "add", "-A")
+	docGit(t, dir, "commit", "-q", "-m", "lib: bin")
+	err := (runner{root: dir, c: c}).secrets()
+	if err == nil || !strings.Contains(err.Error(), "bin.dat: sk-Ab3…") || !strings.Contains(err.Error(), "1 secret-shaped") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // The PEM header is anchored to its line: an added line must reach the pattern without its diff marker.
 func TestScanPatch_whenKeyFileAdded_thenHit(t *testing.T) {
 	patch := "commit abc\n--- /dev/null\n+++ b/k.pem\n@@ -0,0 +1,2 @@\n+-----BEGIN " + "PRIVATE KEY-----\n+MIIE\n"
