@@ -135,7 +135,8 @@ func Healthcheck(url string) int {
 
 func healthcheck(url string, w io.Writer) int {
 	c := http.Client{
-		Timeout:       3 * time.Second,
+		// Longer than a readiness run: a hanging check must come back as its 503, not as this client giving up.
+		Timeout:       CheckTimeout + 2*time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := c.Get(url) //nolint:gosec // the process's own listener, from its own config

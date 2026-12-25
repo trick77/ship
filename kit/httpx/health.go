@@ -103,7 +103,10 @@ func (rd *readiness) serve(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	rd.transition(ctx, check, err)
+	// A client that gave up cancelled the check: that says nothing about the dependency, the next probe does.
+	if r.Context().Err() == nil {
+		rd.transition(ctx, check, err)
+	}
 	if err != nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "check": check})
 		return
