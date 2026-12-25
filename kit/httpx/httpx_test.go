@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,30 @@ func TestWriteJSONAndError(t *testing.T) {
 	}
 	if body := strings.TrimSpace(rec.Body.String()); body != `{"error":"nope"}` {
 		t.Errorf("body = %s", body)
+	}
+}
+
+func TestWriteJSONBytes(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteJSON(rec, http.StatusCreated, map[string]string{"a": "<b>"})
+	if rec.Code != http.StatusCreated || rec.Body.String() != `{"a":"\u003cb\u003e"}`+"\n" {
+		t.Errorf("got %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// A value JSON cannot hold is a server bug: a logged 500, not an empty 200.
+func TestWriteJSONUnmarshallable(t *testing.T) {
+	var logBuf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(old)
+	rec := httptest.NewRecorder()
+	WriteJSON(rec, http.StatusOK, map[string]float64{"x": math.NaN()})
+	if rec.Code != http.StatusInternalServerError || rec.Body.String() != `{"error":"internal server error"}`+"\n" {
+		t.Errorf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if l := logBuf.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "NaN") {
+		t.Errorf("log %q", l)
 	}
 }
 

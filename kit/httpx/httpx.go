@@ -6,19 +6,29 @@ package httpx
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/trick77/ship/kit/logging"
 )
 
 // WriteJSON writes v as JSON with status. Never cached: API bodies describe state that a cached copy would misreport,
-// and some carry freshly minted secrets.
+// and some carry freshly minted secrets. A v that JSON cannot hold (NaN, a channel) is logged and answered with a 500.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		slog.Error("encode response", "value_type", fmt.Sprintf("%T", v), logging.Err(err))
+		WriteError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(b, '\n'))
 }
 
 // WriteError writes the canonical error body, {"error": msg}. msg reaches the client: an internal detail belongs in
