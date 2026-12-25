@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -26,7 +27,8 @@ var ownKeys = map[string]bool{
 
 // SplunkHandler writes one JSON object per line: timestamp, msg, log_level, service, env, then the context's bound
 // attrs, the handler's own and the record's. Groups, WithGroup's and slog.Group values alike, flatten to dotted keys
-// (a group with an empty key inlines, an empty group is dropped). Safe for concurrent use.
+// (a group with an empty key inlines, an empty group is dropped). Secrets are masked (Redact), inside lists and objects
+// too. Safe for concurrent use.
 type SplunkHandler struct {
 	mu      *sync.Mutex
 	w       io.Writer
@@ -34,6 +36,7 @@ type SplunkHandler struct {
 	service string
 	env     string
 	now     func() time.Time
+	redact  func(string) string
 	attrs   []slog.Attr
 	group   string
 }
@@ -44,9 +47,14 @@ type SplunkOption func(*SplunkHandler)
 // WithClock injects the timestamp source for records without one; tests pin it.
 func WithClock(now func() time.Time) SplunkOption { return func(h *SplunkHandler) { h.now = now } }
 
+// WithRedact runs redact over every string after Redact, for a service's own token shapes; nil is none.
+func WithRedact(redact func(string) string) SplunkOption {
+	return func(h *SplunkHandler) { h.redact = redactor(redact) }
+}
+
 // NewSplunkHandler writes to w at level, stamping service and env on every line.
 func NewSplunkHandler(w io.Writer, level slog.Leveler, service, env string, opts ...SplunkOption) *SplunkHandler {
-	h := &SplunkHandler{mu: &sync.Mutex{}, w: w, level: level, service: service, env: env, now: time.Now}
+	h := &SplunkHandler{mu: &sync.Mutex{}, w: w, level: level, service: service, env: env, now: time.Now, redact: Redact}
 	for _, o := range opts {
 		o(h)
 	}
@@ -118,13 +126,14 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 		ts = h.now()
 	}
 	writeField(&buf, "timestamp", ts.UTC().Format("2006-01-02T15:04:05.000000Z"), true)
-	writeField(&buf, "msg", r.Message, false)
+	writeField(&buf, "msg", h.redact(r.Message), false)
 	writeField(&buf, "log_level", levelName(r.Level), false)
 	writeField(&buf, "service", h.service, false)
 	writeField(&buf, "env", h.env, false)
 
 	seen := map[string]bool{}
 	eachField(ctx, h.attrs, h.group, r, func(key string, v slog.Value) {
+		key = h.redact(key)
 		if splunkReserved[key] || ownKeys[key] {
 			key = "splunk_" + key
 		}
@@ -132,7 +141,7 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 			return
 		}
 		seen[key] = true
-		writeField(&buf, key, attrValue(v), false)
+		writeField(&buf, key, maskValue(attrValue(v), h.redact), false)
 	})
 	buf.WriteString("}\n")
 
@@ -140,6 +149,36 @@ func (h *SplunkHandler) Handle(ctx context.Context, r slog.Record) error {
 	defer h.mu.Unlock()
 	_, err := h.w.Write(buf.Bytes())
 	return err
+}
+
+// jsonString is a string in valid JSON, a key or a value.
+var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// maskValue masks what attrValue returned: text as it is, any other value in the strings of its JSON, each decoded
+// first, for an escape inside a secret hides it from the patterns.
+func maskValue(v any, mask func(string) string) any {
+	switch t := v.(type) {
+	case nil, bool, int64, uint64, float64:
+		return v
+	case string:
+		return mask(t)
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return mask(err.Error())
+	}
+	return json.RawMessage(jsonString.ReplaceAllFunc(b, func(quoted []byte) []byte {
+		var s string
+		if json.Unmarshal(quoted, &s) != nil {
+			return quoted
+		}
+		masked := mask(s)
+		if masked == s {
+			return quoted
+		}
+		out, _ := json.Marshal(masked)
+		return out
+	}))
 }
 
 // eachField calls f for every attr of a line, flattened to dotted keys and resolved: the context's bound attrs first,

@@ -71,8 +71,17 @@ func NewECSHandler(w io.Writer, level slog.Leveler, service, version string, red
 	return &ECSHandler{mu: &sync.Mutex{}, w: w, level: level, service: service, version: version, redact: masker(redact)}
 }
 
-// masker is Redact, then own when there is one.
+// redactor is Redact, then own when there is one.
+func redactor(own func(string) string) func(string) string {
+	if own == nil {
+		return Redact
+	}
+	return func(s string) string { return own(Redact(s)) }
+}
+
+// masker is redactor for a line of limited length.
 func masker(own func(string) string) func(string) string {
+	mask := redactor(own)
 	return func(s string) string {
 		// A whole line's worth is more than render keeps of any value: masking a huge one in full is wasted work.
 		if len(s) > maxLine {
@@ -82,10 +91,7 @@ func masker(own func(string) string) func(string) string {
 				s = s[:i]
 			}
 		}
-		if s = Redact(s); own != nil {
-			s = own(s)
-		}
-		return s
+		return mask(s)
 	}
 }
 

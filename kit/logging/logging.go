@@ -23,7 +23,8 @@ type Format int
 const (
 	// Text is slog's key=value text, for humans reading a terminal or `docker logs`.
 	Text Format = iota
-	// Splunk is one JSON object per line, timestamp first, reserved Splunk keys renamed (see SplunkHandler).
+	// Splunk is one JSON object per line, timestamp first, reserved Splunk keys renamed, secrets
+	// masked (see SplunkHandler).
 	Splunk
 	// ECS is one ECS Logging JSON object per line (see ECSHandler), and text on a
 	// terminal outside a container. Secrets are masked in both.
@@ -46,7 +47,8 @@ type Options struct {
 	Env string
 	// Version is stamped on every ECS line; empty is version.String().
 	Version string
-	// Redact masks a service's own token shapes with ECS, after the package's Redact; nil is none.
+	// Redact masks a service's own token shapes with Splunk and ECS, after the package's Redact, which always runs
+	// there; nil is none. Text is not masked.
 	Redact func(string) string
 }
 
@@ -73,7 +75,7 @@ func Setup(o Options) (*slog.Logger, error) {
 	case Text:
 		h = contextHandler{inner: slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl})}
 	case Splunk:
-		h = NewSplunkHandler(w, lvl, o.Service, o.Env)
+		h = NewSplunkHandler(w, lvl, o.Service, o.Env, WithRedact(o.Redact))
 	case ECS:
 		if o.Service == "" {
 			return nil, errors.New("ECS logging needs Options.Service")
