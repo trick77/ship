@@ -199,33 +199,58 @@ func TestHealthCheckHangs(t *testing.T) {
 	})
 }
 
-// A probing client that gives up says nothing about the dependency: no failure, and no restore after one.
+// A probing client that gives up does not cut the check short: the check's own result is what counts.
 func TestHealthClientGone(t *testing.T) {
-	var logs bytes.Buffer
-	var down bool
-	mux := http.NewServeMux()
-	Health(mux, slog.New(slog.NewTextHandler(&logs, nil)), Check{Name: "db", Run: func(ctx context.Context) error {
-		if down {
-			return errors.New("db refused")
-		}
-		return ctx.Err()
-	}})
-	gone, cancel := context.WithCancel(t.Context())
-	cancel()
-	if rec := probeReady(gone, mux); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("the check did not see the cancel: %d", rec.Code)
+	// probe leaves while the check hangs, then lets release end the check (or not: CheckTimeout does).
+	probe := func(t *testing.T, release func(chan<- error)) (code int, logged string) {
+		var logs bytes.Buffer
+		started, result := make(chan struct{}), make(chan error, 1)
+		mux := http.NewServeMux()
+		Health(mux, slog.New(slog.NewTextHandler(&logs, nil)), Check{Name: "db", Run: func(ctx context.Context) error {
+			close(started)
+			select {
+			case err := <-result:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+		client, leave := context.WithCancel(t.Context())
+		defer leave()
+		done := make(chan int)
+		go func() { done <- probeReady(client, mux).Code }()
+		<-started
+		leave()
+		synctest.Wait() // a check that sees the cancel has returned by now
+		release(result)
+		return <-done, logs.String()
 	}
-	probeReady(t.Context(), mux)
-	if logs.Len() != 0 {
-		t.Errorf("a client that left was logged: %s", logs.String())
+	for _, tc := range []struct {
+		name    string
+		release func(chan<- error)
+		wantErr string
+	}{
+		{"fails", func(c chan<- error) { c <- errors.New("db refused") }, "db refused"},
+		{"hangs", func(chan<- error) {}, "deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, logged := probe(t, tc.release)
+				if !strings.Contains(logged, "check=db") || !strings.Contains(logged, tc.wantErr) {
+					t.Errorf("want check=db with %q, logged %q", tc.wantErr, logged)
+				}
+			})
+		})
 	}
-	// A failure seen with the client gone is logged by the next probe that stays.
-	down = true
-	probeReady(gone, mux)
-	probeReady(t.Context(), mux)
-	if n := strings.Count(logs.String(), "db refused"); n != 1 {
-		t.Errorf("failure logged %d times: %s", n, logs.String())
-	}
+	t.Run("succeeds", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// 200 only if the check returned the released nil.
+			code, logged := probe(t, func(c chan<- error) { c <- nil })
+			if code != http.StatusOK || logged != "" {
+				t.Errorf("readyz = %d, logged %q; want 200 and no line", code, logged)
+			}
+		})
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

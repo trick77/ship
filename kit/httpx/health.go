@@ -91,7 +91,9 @@ type readiness struct {
 }
 
 func (rd *readiness) serve(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), CheckTimeout)
+	// Not the client's cancel: a prober whose timeout is below CheckTimeout would cut a hanging check short every
+	// time, and the log would never name it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), CheckTimeout)
 	defer cancel()
 	var (
 		check string
@@ -103,10 +105,7 @@ func (rd *readiness) serve(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	// A client that gave up cancelled the check: that says nothing about the dependency, the next probe does.
-	if r.Context().Err() == nil {
-		rd.transition(ctx, check, err)
-	}
+	rd.transition(ctx, check, err)
 	if err != nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "check": check})
 		return
