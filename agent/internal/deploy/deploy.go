@@ -288,7 +288,7 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	if err != nil {
 		return ref, Snapshot{}, fmt.Errorf("pull: %w", err)
 	}
-	got, err := r.pulledVersion(ref)
+	got, err := r.imageVersion(r.ctx, ref)
 	if err != nil {
 		err = fmt.Errorf("inspect: %w", err)
 		if req.ExpectVersion != "" {
@@ -326,11 +326,20 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	case !ok:
 		return ref, Snapshot{}, errors.New("after: service gone")
 	}
-	// Under `pull_policy: always` up pulled again: the tag may have moved since the check above.
-	if req.ExpectVersion != "" && !sameVersion(now.Version, req.ExpectVersion) {
-		return ref, Snapshot{}, fmt.Errorf("started version %q, expected %q", now.Version, req.ExpectVersion)
+	after := snapshot(now)
+	if req.ExpectVersion != "" {
+		// The inventory leaves the version empty both for an image without the label and for a failed inspect.
+		if after.Version == "" {
+			if after.Version, err = r.imageVersion(upCtx, after.ImageID); err != nil {
+				return ref, Snapshot{}, fmt.Errorf("after: inspect: %w", err)
+			}
+		}
+		// Under `pull_policy: always` up pulled again: the tag may have moved since the check above.
+		if !sameVersion(after.Version, req.ExpectVersion) {
+			return ref, Snapshot{}, fmt.Errorf("started version %q, expected %q", after.Version, req.ExpectVersion)
+		}
 	}
-	return ref, snapshot(now), nil
+	return ref, after, nil
 }
 
 // sameVersion compares ignoring a leading v; an image without a version label (got empty) never matches.
@@ -411,11 +420,14 @@ func (r *Runner) imageID(ref string) string {
 	return strings.TrimSpace(string(o.Stdout))
 }
 
-// pulledVersion reads the version label of the image ref now points at.
-func (r *Runner) pulledVersion(ref string) (string, error) {
-	o, err := r.o.Docker.Run(r.ctx, docker.Env(), "image", "inspect", ref)
+// imageVersion reads the version label of the image that ref, a ref or an image id, names now; empty without one.
+func (r *Runner) imageVersion(ctx context.Context, ref string) (string, error) {
+	if ref == "" {
+		return "", errors.New("no image id")
+	}
+	o, err := r.o.Docker.Run(ctx, docker.Env(), "image", "inspect", ref)
 	if err != nil {
-		return "", short(r.ctx, err)
+		return "", short(ctx, err)
 	}
 	var imgs []struct {
 		ID     string `json:"Id"`

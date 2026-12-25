@@ -581,6 +581,13 @@ func TestStartedVersionMismatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &fakeDocker{steps: happySteps()}
+			pulled := d.steps["inspect"]
+			d.steps["inspect"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if args[len(args)-1] == "sha256:new" {
+					return version(tc.started)(ctx, args)
+				}
+				return pulled(ctx, args)
+			}
 			f := newFinder()
 			f.after = func(p string) inventory.Target {
 				tg := targetAfter(p)
@@ -594,6 +601,64 @@ func TestStartedVersionMismatch(t *testing.T) {
 			}
 			if got.State != want || got.Error != tc.wantError || len(d.called("up")) != 1 || len(d.called("tag")) != 0 {
 				t.Fatalf("got %+v, want %s %q", got, want, tc.wantError)
+			}
+		})
+	}
+}
+
+// The inventory swallows a failed image inspect: its empty version is no verdict, the running image is read directly.
+func TestStartedVersionNotInspected(t *testing.T) {
+	for _, tc := range []struct {
+		name, expect, imageID string
+		started               step // inspect of the running image
+		wantInspects          int  // of the running image
+		wantVersion           string
+		wantError             string
+	}{
+		{"matches", "v1.2.3", "sha256:new", version("1.2.3"), 1, "1.2.3", ""},
+		{"differs", "1.2.3", "sha256:new", version("1.3.0"), 1, "", `started version "1.3.0", expected "1.2.3"`},
+		{"no label", "1.2.3", "sha256:new", reply(`[{"Id":"sha256:new","Config":{}}]`, nil), 1, "",
+			`started version "", expected "1.2.3"`},
+		{"inspect fails", "1.2.3", "sha256:new", reply("", &docker.ExitError{Code: 1, Stderr: "daemon hiccup"}), 1, "",
+			"after: inspect: exit status 1: daemon hiccup"},
+		{"no image id", "1.2.3", "", nil, 0, "", "after: inspect: no image id"},
+		{"nothing expected", "", "sha256:new", nil, 0, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Shutdown during up: the check still has to run.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["up"] = do(func(context.Context, []string) error {
+				cancel()
+				return nil
+			})
+			inspects := 0
+			pulled := d.steps["inspect"]
+			d.steps["inspect"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if args[len(args)-1] == "reg.local/app:latest" {
+					return pulled(ctx, args)
+				}
+				inspects++
+				if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil || args[len(args)-1] != tc.imageID {
+					t.Errorf("inspect %v, deadline %v, context %v", args, ok, ctx.Err())
+				}
+				return tc.started(ctx, args)
+			}
+			f := newFinder()
+			f.after = func(p string) inventory.Target {
+				tg := targetAfter(p)
+				tg.ImageID, tg.Digest, tg.Version = tc.imageID, "", ""
+				return tg
+			}
+			r := New(ctx, Options{Docker: d, Inventory: f, Log: slog.New(slog.DiscardHandler)})
+			got := run(t, r, Request{Project: "p", Service: "app", ExpectVersion: tc.expect})
+			want, after := Done, Snapshot{ImageID: tc.imageID, Version: tc.wantVersion}
+			if tc.wantError != "" {
+				want, after = Failed, Snapshot{}
+			}
+			if got.State != want || got.Error != tc.wantError || got.After != after || inspects != tc.wantInspects {
+				t.Fatalf("got %+v after %d inspects, want %s %q %+v", got, inspects, want, tc.wantError, after)
 			}
 		})
 	}
