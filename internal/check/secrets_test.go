@@ -14,14 +14,33 @@ func key(prefix string) string { return prefix + strings.Repeat("Ab3", 8) }
 
 func TestSecretIn(t *testing.T) {
 	for line, hit := range map[string]bool{
-		"api_key = \"" + key("sk-") + "\"":              true,
-		"token: " + key("tp-"):                          true,
-		key("ghp_") + strings.Repeat("x", 12):           true,
-		"AKIA" + strings.Repeat("Q", 16):                true,
-		"use an sk- key, see docs":                      false,
-		"http-" + strings.Repeat("handler-", 4):         false, // no word boundary before tp-
-		"disk-" + strings.Repeat("encryption-", 3):      false,
-		"k := \"" + key("sk-") + "\" // " + AllowSecret: false,
+		"api_key = \"" + key("sk-") + "\"":               true,
+		"token: " + key("tp-"):                           true,
+		key("ghp_") + strings.Repeat("x", 12):            true,
+		"AKIA" + strings.Repeat("Q", 16):                 true,
+		"XAI_KEY=xai-" + strings.Repeat("Ab3", 27):       true,
+		"model: xai-grok-4-fast-reasoning":               false,
+		"route \"xai-chat-completions\"":                 false,
+		"  -----BEGIN RSA " + "PRIVATE KEY-----":         true, // a YAML block scalar
+		"-----BEGIN PGP " + "PRIVATE KEY BLOCK-----":     true,
+		"-----BEGIN " + "PRIVATE KEY-----":               true,
+		"-----BEGIN EC " + "PRIVATE KEY-----":            true,
+		"-----BEGIN OPENSSH " + "PRIVATE KEY-----\r":     true,
+		"s := \"-----BEGIN " + "PRIVATE KEY-----\\n\"":   false, // a fixture's string, not a key file
+		"-----BEGIN PUBLIC KEY-----":                     false,
+		"-----BEGIN CERTIFICATE-----":                    false,
+		"slack: xoxb-" + "123456789012-" + key(""):       true,
+		"SLACK_BOT_TOKEN=xoxb-your-bot-token":            false,
+		"AIza" + strings.Repeat("Ab3_-", 7):              true,
+		"AIza is how a Google key starts":                false,
+		"bot" + "123456789:AA" + strings.Repeat("x", 33): true,
+		"1234567:AA" + strings.Repeat("x", 33):           false, // a bot id has 8 digits or more
+		"123456789:AA" + strings.Repeat("x", 20):         false, // the secret part is 35 long
+		"12:34:AA at 2026-12-25T08:15:38Z":               false,
+		"use an sk- key, see docs":                       false,
+		"http-" + strings.Repeat("handler-", 4):          false, // no word boundary before tp-
+		"disk-" + strings.Repeat("encryption-", 3):       false,
+		"k := \"" + key("sk-") + "\" // " + AllowSecret:  false,
 	} {
 		if got := secretIn(line) != ""; got != hit {
 			t.Errorf("%q: hit %v", line, got)
@@ -97,6 +116,15 @@ func TestSecrets_whenKeyOnlyInHistory_thenFail(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
+	}
+}
+
+// The PEM header is anchored to its line: an added line must reach the pattern without its diff marker.
+func TestScanPatch_whenKeyFileAdded_thenHit(t *testing.T) {
+	patch := "commit abc\n--- /dev/null\n+++ b/k.pem\n@@ -0,0 +1,2 @@\n+-----BEGIN " + "PRIVATE KEY-----\n+MIIE\n"
+	hits, err := scanPatch(patch)
+	if err != nil || len(hits) != 1 || !strings.HasPrefix(hits[0], "commit abc k.pem: -----B") {
+		t.Fatalf("hits: %v err %v", hits, err)
 	}
 }
 
