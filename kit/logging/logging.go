@@ -117,9 +117,10 @@ func ParseLevel(s string) (slog.Level, error) {
 	return 0, fmt.Errorf("%q is %w", s, ErrLevel)
 }
 
-// Err is the canonical error attr: key "err". A nil error yields an empty attr, which slog drops.
+// Err is the canonical error attr: key "err". A nil error, a typed nil pointer included, yields an empty attr, which
+// slog drops.
 func Err(err error) slog.Attr {
-	if err == nil {
+	if isNil(err) {
 		return slog.Attr{}
 	}
 	return slog.String("err", err.Error())
