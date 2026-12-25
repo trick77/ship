@@ -87,7 +87,7 @@ func Setup(o Options) (*slog.Logger, error) {
 		// A container may have a terminal (docker compose run), its log is collected all the same.
 		if isTerminal(w) && !inContainer() {
 			h = contextHandler{inner: slog.NewTextHandler(w, &slog.HandlerOptions{Level: lvl,
-				ReplaceAttr: redactAttr(masker(o.Redact))})}
+				ReplaceAttr: redactAttr(o.Redact)})}
 		} else {
 			h = NewECSHandler(w, lvl, o.Service, v, o.Redact)
 		}
@@ -157,8 +157,13 @@ func Bound(ctx context.Context) []slog.Attr {
 	return attrs
 }
 
-// latest drops every bound attr a later binding with the same key overrides, keeping first-binding order.
-func latest(bound []slog.Attr) []slog.Attr {
+// latest drops every bound attr a later binding with the same key overrides, the members of an inline group each on
+// its own.
+func latest(attrs []slog.Attr) []slog.Attr {
+	bound := make([]slog.Attr, 0, len(attrs))
+	for _, a := range attrs {
+		bound = appendInlined(bound, a)
+	}
 	last := make(map[string]int, len(bound))
 	for i, a := range bound {
 		last[a.Key] = i
@@ -170,6 +175,23 @@ func latest(bound []slog.Attr) []slog.Attr {
 		}
 	}
 	return out
+}
+
+// appendInlined appends a, a group with an empty key as its members and an empty attr not at all.
+func appendInlined(to []slog.Attr, a slog.Attr) []slog.Attr {
+	if a.Key == "" {
+		a.Value = a.Value.Resolve()
+		if a.Value.Kind() == slog.KindGroup {
+			for _, m := range a.Value.Group() {
+				to = appendInlined(to, m)
+			}
+			return to
+		}
+		if a.Equal(slog.Attr{}) {
+			return to
+		}
+	}
+	return append(to, a)
 }
 
 // contextHandler adds a context's bound attrs to a wrapped handler's records, top level, the way SplunkHandler writes

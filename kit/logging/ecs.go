@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/netip"
 	"os"
 	"path"
@@ -24,6 +23,9 @@ const ecsVersion = "1.6.0"
 
 // maxLine is the longest line, newline included: Docker cuts a longer one into pieces that are no JSON any more.
 const maxLine = 16 << 10
+
+// maxStack is the most a line keeps of a stack trace, and so of any value.
+const maxStack = 6 << 10
 
 // maxKey is the longest label key, a number against duplicates not counted.
 const maxKey = 128
@@ -83,12 +85,16 @@ func redactor(own func(string) string) func(string) string {
 func masker(own func(string) string) func(string) string {
 	mask := redactor(own)
 	return func(s string) string {
-		// A whole line's worth is more than render keeps of any value: masking a huge one in full is wasted work.
+		// Masking costs about 60 ms per MB, and a line's worth is mostly more than render keeps of any value.
 		if len(s) > maxLine {
-			s = s[:maxLine]
+			head := s[:maxLine]
 			// The last word may be half a secret, which no pattern knows any more.
-			if i := strings.LastIndexAny(s, " \t\r\n"); i > maxLine/2 {
-				s = s[:i]
+			if i := strings.LastIndexAny(head, " \t\r\n"); i > maxLine/2 {
+				head = head[:i]
+			}
+			// Still too long for render, which cuts it and says so. Shorter, and the rest of s would be lost unmarked.
+			if head = mask(head); len(head) > maxStack {
+				return head
 			}
 		}
 		return mask(s)
@@ -136,7 +142,7 @@ type ecsLine struct {
 // Handle renders one line.
 func (h *ECSHandler) Handle(ctx context.Context, r slog.Record) error {
 	l := h.line(ctx, r)
-	b := l.render(4<<10, 6<<10, false)
+	b := l.render(4<<10, maxStack, false)
 	// Too long: shorter values, the stack trace first to go, then fewer labels.
 	for _, c := range []struct{ val, stack int }{{1 << 10, 2 << 10}, {256, 0}} {
 		if len(b) > maxLine {
@@ -291,12 +297,8 @@ func ecsValue(v slog.Value) any {
 	switch v.Kind() {
 	case slog.KindDuration:
 		return float64(v.Duration().Microseconds()) / 1000
-	case slog.KindInt64, slog.KindUint64, slog.KindBool, slog.KindTime:
+	case slog.KindInt64, slog.KindUint64, slog.KindFloat64, slog.KindBool, slog.KindTime:
 		return attrValue(v)
-	case slog.KindFloat64:
-		if f := v.Float64(); !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return f
-		}
 	case slog.KindAny:
 		a := v.Any()
 		if isNil(a) {
@@ -362,9 +364,12 @@ func anyText(a any) (s string) {
 	return fmt.Sprintf("%+v", a)
 }
 
-// redactAttr is a text handler's ReplaceAttr that masks every value.
-func redactAttr(mask func(string) string) func([]string, slog.Attr) slog.Attr {
+// redactAttr is a text handler's ReplaceAttr that masks every key and value with redactor(own), whole: a terminal has
+// no line limit. slog does not show it a group's name.
+func redactAttr(own func(string) string) func([]string, slog.Attr) slog.Attr {
+	mask := redactor(own)
 	return func(_ []string, a slog.Attr) slog.Attr {
+		a.Key = mask(a.Key)
 		if _, ok := a.Value.Any().(slog.Level); ok {
 			return a
 		}

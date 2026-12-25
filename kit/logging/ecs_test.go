@@ -340,12 +340,44 @@ func TestECSCollidingLabelsAllSurvive(t *testing.T) {
 
 func TestTerminalTextIsMaskedToo(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: redactAttr(masker(nil))}))
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: redactAttr(nil)}))
 	log.Warn("ghp_hunter2", "err", errors.New("Bearer hunter2"), slog.Group("g", "u", "https://u:hunter2@h"), "n", 1,
-		"level", "Bearer hunter2", "opt", new(int))
+		"level", "Bearer hunter2", "ghp_hunter2", 1, "ghp_hunter2b", slog.LevelInfo, "opt", new(int))
 	if out := buf.String(); strings.Contains(out, "hunter2") || !strings.Contains(out, "level=WARN") ||
 		!strings.Contains(out, "n=1") || !strings.Contains(out, "opt=0\n") {
 		t.Errorf("line = %s", out)
+	}
+}
+
+// A terminal has no line limit: nothing is cut there, let alone silently.
+func TestTerminalTextIsNotCut(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: redactAttr(nil)}))
+	long := strings.Repeat("v", 2*maxLine)
+	log.Info("x", "v", long+" Bearer hunter2 end")
+	if !strings.HasSuffix(buf.String(), long+" "+Redacted+` end"`+"\n") {
+		t.Errorf("line of %d bytes ends %q", buf.Len(), tail(buf.String()))
+	}
+}
+
+// Masking may leave little of what was looked at: the text behind a huge secret counts, and a cut in it is marked.
+func TestECSKeepsTheTextBehindAHugeSecret(t *testing.T) {
+	token := "Bearer " + strings.Repeat("t", maxLine+1000)
+	for in, want := range map[string]string{
+		token + " upstream said 500": Redacted + " upstream said 500",
+		// No space to cut at: half the password must not get through either.
+		"ghp_" + strings.Repeat("t", maxLine-20) + ",postgres://u:hunter2@h/d": Redacted + ",postgres://" + Redacted + "@h/d",
+	} {
+		log, buf := newECS(t)
+		log.Info("x", "err", in)
+		if m := decode(t, buf.String()); m["error.message"] != want || m["labels"] != nil {
+			t.Errorf("error.message = %.80v, labels %v, want %q", m["error.message"], m["labels"], want)
+		}
+	}
+	log, buf := newECS(t)
+	log.Info("x", "err", token+strings.Repeat(" more", maxLine))
+	if m := decode(t, buf.String()); labels(t, m)["truncated"] != true {
+		t.Errorf("a cut value is not marked: %v", m["labels"])
 	}
 }
 
