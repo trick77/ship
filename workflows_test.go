@@ -81,6 +81,51 @@ func TestCIRelease_whenMaster_thenEveryModuleReleased(t *testing.T) {
 	}
 }
 
+// release.yaml writes the Go cache check.yaml reads: a key off the prefix, or other paths (part of the cache's identity),
+// and every PR silently compiles the linter again.
+func TestGoCache_whenSeededByRelease_thenFoundByCheck(t *testing.T) {
+	type step struct {
+		ID   string            `yaml:"id"`
+		Uses string            `yaml:"uses"`
+		Run  string            `yaml:"run"`
+		With map[string]string `yaml:"with"`
+	}
+	steps := func(f, job string) []step {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var w struct {
+			Jobs map[string]struct {
+				Steps []step `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(b, &w); err != nil {
+			t.Fatal(err)
+		}
+		return w.Jobs[job].Steps
+	}
+	paths := map[string]bool{}
+	var prefix, seed string
+	for _, s := range slices.Concat(steps(".github/workflows/check.yaml", "check"), steps(".github/workflows/release.yaml", "release")) {
+		if strings.HasPrefix(s.Uses, "actions/cache/") {
+			paths[s.With["path"]] = true
+		}
+		if s.ID == "cache" {
+			prefix = s.With["restore-keys"]
+		}
+		if s.ID == "week" {
+			seed = strings.NewReplacer("$RUNNER_OS", "${{ runner.os }}", "$RUNNER_ARCH", "${{ runner.arch }}").Replace(s.Run)
+		}
+	}
+	if len(paths) != 1 {
+		t.Errorf("cache paths differ: %v", paths)
+	}
+	if prefix == "" || !strings.Contains(seed, `"key=`+prefix) {
+		t.Errorf("release.yaml's key does not start with check.yaml's prefix %q:\n%s", prefix, seed)
+	}
+}
+
 // A consumer's PR runs check.yaml only when Dependabot opened it, never in a fork: the hook gated every other one. A
 // lost term runs what was tested already, or leaves a bump untested.
 func TestCheck_whenPullRequest_thenDependabotsAlone(t *testing.T) {

@@ -37,7 +37,8 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 30 for the release, the rest for the cache after it.
+    timeout-minutes: 45
     concurrency:
       # Per module: their tags never collide, and a group holds one pending run only, cancelling a third.
       group: release-${{ github.repository }}-${{ inputs.dir }}
@@ -65,8 +66,22 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
           check-latest: true
-          cache: ${{ steps.go.outputs.version != 'stable' }}
-          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
+          cache: false
+      # check.yaml's Go cache, written below: a PR reads no cache but its own and master's, and on master nothing else
+      # runs. A new one a week, so a new linter or Go patch gets in. Not setup-go's beside it: the same files twice.
+      - id: week
+        if: steps.go.outputs.version != 'stable'
+        run: echo "key=ship-check-go-$RUNNER_OS-$RUNNER_ARCH-${{ steps.go.outputs.version }}-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        if: steps.week.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.week.outputs.key }}
+          restore-keys: ship-check-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-
       # Default: stable's sha on GitHub, as the pre-push hook runs it. Not @stable: the module proxy can still serve
       # an older one, and a release cannot be undone. Not github.job_workflow_sha: empty for a caller (2026-10-11).
       # Resolved once: shape and the release run the same ship.
@@ -138,3 +153,26 @@ jobs:
           case "$BUMP" in patch|minor|major|auto) ;; *) echo "::error::bump '$BUMP'"; exit 1 ;; esac
           # -dir only when set: a ship input from before -dir still runs.
           $SHIP release "$BUMP" -cache gha ${DIR:+-dir "$DIR"}
+      # The week's first release fills check.yaml's Go cache (step week). The release is out: nothing here may fail it.
+      # Findings are the gate's to report, but a linter that never ran must not be saved: the key stands all week.
+      # go test, not go build: that compiles nothing at all where a UI embed is missing.
+      - id: seed
+        if: inputs.dir == '' && steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        working-directory: ${{ inputs.go-dir }}
+        env:
+          SHIP: ${{ steps.ship.outputs.run }}
+        run: |
+          out="$($SHIP lint 2>&1 || true)"
+          grep -qE '^[0-9]+ issues' <<< "$out" || { echo "$out"; echo "::warning::golangci-lint did not run, no cache for the PRs"; exit 1; }
+          CGO_ENABLED=1 go test -race -run '^$' ./... || true
+      - if: steps.seed.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.week.outputs.key }}

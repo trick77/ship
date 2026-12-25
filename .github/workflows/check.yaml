@@ -104,8 +104,23 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
           check-latest: true
-          cache: ${{ steps.go.outputs.version != 'stable' }}
-          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
+          cache: false
+      # Go's caches, not setup-go's: that one keys on go.sum, a Go bump PR never hits it. By prefix: a PR reads its own
+      # caches and master's, which release.yaml writes with linter and race build in it.
+      - id: cache
+        if: steps.go.outputs.version != 'stable'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ship-check-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ github.run_id }}
+          restore-keys: ship-check-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-
+      # go drops what it has not used for 5 days, once a day, at the end of any command: `go run ship` would throw an
+      # older cache's linter away before the lint. Trimmed just now, it says.
+      - if: steps.cache.outputs.cache-matched-key != ''
+        run: date +%s > ~/.cache/go-build/trim.txt
       - if: inputs.node-version != ''
         uses: actions/setup-node@v7
         with:
@@ -155,3 +170,12 @@ jobs:
             SHIP="go run github.com/trick77/ship@$sha"
           fi
           $SHIP check
+      # Only where there was none: a PR on top of master's cache would store a second copy.
+      - if: steps.go.outputs.version != 'stable' && steps.cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ship-check-go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ github.run_id }}
