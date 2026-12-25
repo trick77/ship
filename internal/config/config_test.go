@@ -222,6 +222,9 @@ func TestParse_whenUnknownKeyOrBadValue_thenError(t *testing.T) {
 		"postgres: \"compose:a b\"\n",
 		"ui:\n  embed: .\n",
 		"ui:\n  embed: ../x\n",
+		"ui:\n  lcov: lcov.info\n",      // .gitignore's line would be ./, which matches nothing
+		"ui:\n  lcov: ../x/lcov.info\n", // outside the repo, and check removes it
+		"ui:\n  lcov: /x/lcov.info\n",
 		"shell: [\".\"]\n", // the root itself
 		"go:\n  modules: [../x]\n",
 		"go:\n  modules: [kit/../../x]\n",
@@ -423,6 +426,7 @@ func TestPostgresImage_whenVersionOrRef_thenImage(t *testing.T) {
 
 func TestPostgresCompose_whenComposeForm_thenService(t *testing.T) {
 	for in, want := range map[string]string{"postgres: compose:db\n": "db", "postgres: compose:pg_test.1\n": "pg_test.1",
+		"postgres: compose:_db\n": "_db", "postgres: compose:.db\n": ".db", "postgres: compose:-db\n": "-db",
 		"postgres: 17\n": "", "postgres: timescale/timescaledb:2.29.1-pg17\n": ""} {
 		c, err := Parse([]byte(in))
 		if err != nil {
