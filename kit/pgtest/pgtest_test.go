@@ -156,17 +156,6 @@ func TestFailures(t *testing.T) {
 			t.Fatalf("got %q", s.fatal)
 		}
 	})
-	t.Run("migration fails every caller", func(t *testing.T) {
-		drv, _ := newServer(t)
-		tp := &Template{Driver: drv, Migrate: func(context.Context, string) error { return errors.New("bad sql") }}
-		for range 2 {
-			s := &stubTB{TB: t}
-			s.run(func(tb testing.TB) { tp.DSN(tb) })
-			if !strings.Contains(s.fatal, "template") {
-				t.Fatalf("got %q", s.fatal)
-			}
-		}
-	})
 	// A template that fails after CREATE has no name for Close: build drops it, or it outlives the run.
 	for _, step := range []string{"migrate", "ALTER DATABASE", "pg_terminate_backend"} {
 		t.Run("failed template dropped after "+step, func(t *testing.T) {
@@ -182,10 +171,12 @@ func TestFailures(t *testing.T) {
 			if step != "migrate" {
 				f.fail = step
 			}
-			s := &stubTB{TB: t}
-			s.run(func(tb testing.TB) { tp.DSN(tb) })
-			if !strings.Contains(s.fatal, "template") {
-				t.Fatalf("got %q", s.fatal)
+			for range 2 { // the failure is every caller's, without a second build
+				s := &stubTB{TB: t}
+				s.run(func(tb testing.TB) { tp.DSN(tb) })
+				if !strings.Contains(s.fatal, "template") {
+					t.Fatalf("got %q", s.fatal)
+				}
 			}
 			got := f.statements()
 			if want := "DROP DATABASE IF EXISTS " + dbName(t, tplDSN) + " WITH (FORCE)"; got[len(got)-1] != want {

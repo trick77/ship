@@ -75,22 +75,17 @@ func TestSessionRejectsTampering(t *testing.T) {
 	s := newSessions(t, SessionConfig{})
 	_, ck := roundTrip(t, s, Claims{Subject: "u"})
 	payload, sig, _ := strings.Cut(ck.Value, ".")
-	other := newSessions(t, SessionConfig{})
+	_, foreign := roundTrip(t, newSessions(t, SessionConfig{}), Claims{Subject: "u"})
 	for name, value := range map[string]string{
 		"no separator":  payload,
 		"edited":        payload + "x." + sig,
 		"bad base64":    "!!!." + s.sign("!!!"),
 		"bad json":      "e30x." + s.sign("e30x"),
-		"wrong key":     "",
+		"wrong key":     foreign.Value,
 		"empty payload": "." + s.sign(""),
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		if name == "wrong key" {
-			_, ck2 := roundTrip(t, other, Claims{Subject: "u"})
-			req.AddCookie(ck2)
-		} else {
-			req.AddCookie(&http.Cookie{Name: "app_session", Value: value})
-		}
+		req.AddCookie(&http.Cookie{Name: "app_session", Value: value})
 		if _, ok := s.Read(req); ok {
 			t.Errorf("%s: accepted", name)
 		}

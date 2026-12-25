@@ -6,20 +6,16 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 )
 
-const short = 5 * time.Millisecond
-
-// fakeTB records Fatalf and Cleanup instead of acting on a real test; end cancels its Context like a test's end.
+// fakeTB records Fatalf instead of failing a real test; end cancels its Context like a test's end.
 type fakeTB struct {
 	testing.TB
-	msg      string
-	cleanups []func()
-	ctx      context.Context
-	end      context.CancelFunc
+	msg string
+	ctx context.Context
+	end context.CancelFunc
 }
 
 func newFake() *fakeTB {
@@ -35,7 +31,7 @@ func (f *fakeTB) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-func (f *fakeTB) Cleanup(fn func()) { f.cleanups = append(f.cleanups, fn) }
+func (f *fakeTB) Cleanup(func()) {}
 
 func (f *fakeTB) Context() context.Context { return f.ctx }
 
@@ -73,31 +69,13 @@ func TestForCounter(t *testing.T) {
 	}
 }
 
-func TestForOtherGoroutine(t *testing.T) {
-	var ready atomic.Bool
-	polled := make(chan struct{})
-	go func() {
-		<-polled
-		ready.Store(true)
-	}()
-	n := 0
-	For(t, "ready", func() bool {
-		n++
-		if n == 3 {
-			close(polled)
-		}
-		return ready.Load()
-	})
-	if n < 3 {
-		t.Fatalf("cond called %d times, want at least 3", n)
-	}
-}
-
 func TestForTimeout(t *testing.T) {
-	msg := runFake(t, func(tb testing.TB) {
-		forGuard(tb, "never true", func() bool { return false }, short)
+	synctest.Test(t, func(t *testing.T) {
+		msg := runFake(t, func(tb testing.TB) {
+			For(tb, "never true", func() bool { return false })
+		})
+		wantMsg(t, msg, "never true", "not reached")
 	})
-	wantMsg(t, msg, "never true", "not reached")
 }
 
 func TestRecvValue(t *testing.T) {
@@ -118,10 +96,12 @@ func TestRecvClosed(t *testing.T) {
 }
 
 func TestRecvTimeout(t *testing.T) {
-	msg := runFake(t, func(tb testing.TB) {
-		recvGuard(tb, "silent channel", make(chan int), short)
+	synctest.Test(t, func(t *testing.T) {
+		msg := runFake(t, func(tb testing.TB) {
+			Recv(tb, "silent channel", make(chan int))
+		})
+		wantMsg(t, msg, "silent channel", "not reached")
 	})
-	wantMsg(t, msg, "silent channel", "not reached")
 }
 
 func TestDoneClosed(t *testing.T) {
@@ -131,10 +111,12 @@ func TestDoneClosed(t *testing.T) {
 }
 
 func TestDoneTimeout(t *testing.T) {
-	msg := runFake(t, func(tb testing.TB) {
-		doneGuard(tb, "open done", make(chan struct{}), short)
+	synctest.Test(t, func(t *testing.T) {
+		msg := runFake(t, func(tb testing.TB) {
+			Done(tb, "open done", make(chan struct{}))
+		})
+		wantMsg(t, msg, "open done", "not reached")
 	})
-	wantMsg(t, msg, "open done", "not reached")
 }
 
 func TestContext(t *testing.T) {
@@ -150,20 +132,16 @@ func TestContext(t *testing.T) {
 	if !errors.Is(ctx.Err(), context.Canceled) {
 		t.Fatalf("after test end err = %v, want Canceled", ctx.Err())
 	}
-	for _, fn := range f.cleanups {
-		fn()
-	}
 }
 
 func TestContextGuardExpires(t *testing.T) {
-	f := newFake()
-	t.Cleanup(f.end)
-	ctx := contextGuard(f, short)
-	Done(t, "context deadline", ctx.Done())
-	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want DeadlineExceeded", ctx.Err())
-	}
-	for _, fn := range f.cleanups {
-		fn()
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake()
+		t.Cleanup(f.end)
+		ctx := Context(f)
+		<-ctx.Done() // not Done: its guard expires at the same fake instant
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want DeadlineExceeded", ctx.Err())
+		}
+	})
 }

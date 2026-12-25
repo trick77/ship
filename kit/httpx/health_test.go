@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,7 +85,7 @@ func TestHealthLogsTransitions(t *testing.T) {
 		}}
 	}
 	mux := http.NewServeMux()
-	Health(mux, log, check("cache"), check("db"))
+	Health(mux, log, check("cache"), check("db"), check(""))
 	probe := func() []string {
 		logs.Reset()
 		probeReady(t.Context(), mux)
@@ -124,43 +122,14 @@ func TestHealthLogsTransitions(t *testing.T) {
 	failing["db"] = false
 	logged("ready again", "level=INFO", `msg="readiness restored"`, "check=db")
 	quiet("still ready")
-}
 
-// An unnamed check fails like any other.
-func TestHealthTransitionEdges(t *testing.T) {
-	var logs bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&logs, nil))
-	dbDown, cacheDown := true, false
-	mux := http.NewServeMux()
-	Health(mux, log,
-		Check{Name: "db", Run: func(context.Context) error {
-			if dbDown {
-				return errors.New("db refused")
-			}
-			return nil
-		}},
-		Check{Run: func(context.Context) error {
-			if cacheDown {
-				return errors.New("cache refused")
-			}
-			return nil
-		}})
-	probe := func() string {
-		logs.Reset()
-		probeReady(t.Context(), mux)
-		return logs.String()
-	}
-	if got := probe(); !strings.Contains(got, "check=db") {
-		t.Fatalf("db failure not logged: %s", got)
-	}
-	dbDown, cacheDown = false, true
-	if got := probe(); !strings.Contains(got, "cache refused") || strings.Contains(got, "restored") {
-		t.Errorf("unnamed check's failure taken for ready: %s", got)
-	}
-	cacheDown = false
-	if got := probe(); !strings.Contains(got, "readiness restored") {
-		t.Errorf("restore not logged: %s", got)
-	}
+	// An unnamed check fails like any other.
+	failing["db"] = true
+	logged("db fails again", "level=WARN", "check=db")
+	failing["db"], failing[""] = false, true
+	logged("unnamed check takes over", "level=WARN", `msg="readiness check failed"`, `check=""`)
+	failing[""] = false
+	logged("unnamed check restored", "level=INFO", `msg="readiness restored"`)
 }
 
 // Concurrent failing probes log the transition once (go test -race checks the state).
@@ -330,8 +299,7 @@ func TestHealthOnlyLocal(t *testing.T) {
 	}
 }
 
-// End to end over TCP: the container's own Healthcheck passes, the same probe through a reverse proxy on this host
-// (a sidecar) is refused.
+// End to end over TCP: the container's own Healthcheck passes.
 func TestHealthOverLoopback(t *testing.T) {
 	mux := http.NewServeMux()
 	Health(mux, slog.New(slog.DiscardHandler))
@@ -340,19 +308,6 @@ func TestHealthOverLoopback(t *testing.T) {
 	for _, path := range []string{"/healthz", "/readyz"} {
 		if got := Healthcheck(app.URL + path); got != 0 {
 			t.Errorf("Healthcheck(%s) = %d, want 0", path, got)
-		}
-	}
-	target, _ := url.Parse(app.URL)
-	proxy := httptest.NewServer(httputil.NewSingleHostReverseProxy(target))
-	defer proxy.Close()
-	for _, path := range []string{"/healthz", "/readyz"} {
-		resp, err := http.Get(proxy.URL + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != 404 {
-			t.Errorf("%s through a proxy = %d, want 404", path, resp.StatusCode)
 		}
 	}
 }

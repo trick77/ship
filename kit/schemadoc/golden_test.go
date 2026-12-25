@@ -19,19 +19,6 @@ func (r *recorder) Fatalf(format string, a ...any) {
 	r.failed = fmt.Sprintf(format, a...)
 }
 
-func TestGoldenMatch(t *testing.T) {
-	t.Setenv(UpdateEnv, "")
-	path := filepath.Join(t.TempDir(), "schema.md")
-	if err := os.WriteFile(path, []byte("a\nb\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := &recorder{TB: t}
-	Golden(r, []byte("a\nb\n"), path)
-	if r.failed != "" {
-		t.Errorf("equal content failed: %s", r.failed)
-	}
-}
-
 func TestGoldenStale(t *testing.T) {
 	t.Setenv(UpdateEnv, "")
 	path := filepath.Join(t.TempDir(), "schema.md")

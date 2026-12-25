@@ -24,16 +24,11 @@ const (
 // It must be called from the test goroutine (it calls Fatalf).
 func For(t testing.TB, what string, cond func() bool) {
 	t.Helper()
-	forGuard(t, what, cond, HangGuard)
-}
-
-func forGuard(t testing.TB, what string, cond func() bool, d time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(d)
+	deadline := time.Now().Add(HangGuard)
 	step := pollStart
 	for !cond() {
 		if !time.Now().Before(deadline) {
-			t.Fatalf("waittest: %s: not reached within %s", what, d)
+			t.Fatalf("waittest: %s: not reached within %s", what, HangGuard)
 		}
 		time.Sleep(step)
 		step = min(step*2, pollMax)
@@ -46,13 +41,8 @@ func forGuard(t testing.TB, what string, cond func() bool, d time.Duration) {
 // It must be called from the test goroutine (it calls Fatalf).
 func Recv[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
-	return recvGuard(t, what, ch, HangGuard)
-}
-
-func recvGuard[T any](t testing.TB, what string, ch <-chan T, d time.Duration) T {
-	t.Helper()
 	var v T
-	timer := time.NewTimer(d)
+	timer := time.NewTimer(HangGuard)
 	defer timer.Stop()
 	select {
 	case got, ok := <-ch:
@@ -61,7 +51,7 @@ func recvGuard[T any](t testing.TB, what string, ch <-chan T, d time.Duration) T
 		}
 		v = got
 	case <-timer.C:
-		t.Fatalf("waittest: %s: not reached within %s", what, d)
+		t.Fatalf("waittest: %s: not reached within %s", what, HangGuard)
 	}
 	return v
 }
@@ -70,17 +60,12 @@ func recvGuard[T any](t testing.TB, what string, ch <-chan T, d time.Duration) T
 // It must be called from the test goroutine (it calls Fatalf).
 func Done[T any](t testing.TB, what string, ch <-chan T) {
 	t.Helper()
-	doneGuard(t, what, ch, HangGuard)
-}
-
-func doneGuard[T any](t testing.TB, what string, ch <-chan T, d time.Duration) {
-	t.Helper()
-	timer := time.NewTimer(d)
+	timer := time.NewTimer(HangGuard)
 	defer timer.Stop()
 	select {
 	case <-ch:
 	case <-timer.C:
-		t.Fatalf("waittest: %s: not reached within %s", what, d)
+		t.Fatalf("waittest: %s: not reached within %s", what, HangGuard)
 	}
 }
 
@@ -89,12 +74,7 @@ func doneGuard[T any](t testing.TB, what string, ch <-chan T, d time.Duration) {
 // short context.WithTimeout in tests).
 func Context(t testing.TB) context.Context {
 	t.Helper()
-	return contextGuard(t, HangGuard)
-}
-
-func contextGuard(t testing.TB, d time.Duration) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), d)
+	ctx, cancel := context.WithTimeout(t.Context(), HangGuard)
 	t.Cleanup(cancel)
 	return ctx
 }

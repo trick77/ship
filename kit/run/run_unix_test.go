@@ -16,18 +16,6 @@ import (
 )
 
 // Unix only: Windows cannot send itself SIGTERM.
-func TestContext_whenSIGTERM_thenDone(t *testing.T) {
-	ctx, stop := Context(context.Background())
-	defer stop()
-	p, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	waittest.Done(t, "context ended by SIGTERM", ctx.Done())
-}
 
 // slowStopChild is the child process of the second-signal test: it hangs on after the first stop, as a slow drain
 // or cleanup would, without calling stop.

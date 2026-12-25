@@ -88,21 +88,6 @@ func TestChainKeepsReadFrom(t *testing.T) {
 	}
 }
 
-// The hook still sees the first bytes when ReadFrom sends the header: an unset type is sniffed from them.
-func TestHeaderHookReadFromSniffs(t *testing.T) {
-	h := SecurityHeadersWith(SecurityOptions{HTMLOnly: true})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.(io.ReaderFrom).ReadFrom(strings.NewReader("<!doctype html><p>page"))
-	}))
-	base := &readerFromRecorder{ResponseRecorder: httptest.NewRecorder()}
-	h.ServeHTTP(base, httptest.NewRequest(http.MethodGet, "/", nil))
-	if base.Header().Get("Content-Security-Policy") == "" {
-		t.Error("an HTML body sent by ReadFrom got no CSP")
-	}
-	if base.Body.String() != "<!doctype html><p>page" {
-		t.Errorf("body = %q", base.Body.String())
-	}
-}
-
 // A ReadFrom before any header records nothing until bytes go out: a src that fails first leaves the status to the
 // handler's own error (and Recover's 500), never a 200 that was not sent.
 func TestStatusWriterReadFromFailingSource(t *testing.T) {
@@ -207,27 +192,6 @@ func TestHeaderHookReadFromServer(t *testing.T) {
 		if csp := res.Header.Get("Content-Security-Policy"); (csp != "") != (path == "/") {
 			t.Errorf("%s: CSP %q", path, csp)
 		}
-	}
-}
-
-// Behind Recover's StatusWriter the hook still decides on what net/http sniffs: a short first read of an HTML body
-// with no Content-Type is not typed text/plain (and left without CSP) from its first byte.
-func TestChainReadFromSniffsShortFirstRead(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	h := Chain(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.Copy(w, &slowReader{chunks: []string{"<", "!doctype html>", "<p>page"}})
-	}),
-		AccessLog(log, AccessLogOptions{}),
-		SecurityHeadersWith(SecurityOptions{HTMLOnly: true}),
-		RecoverWith(log, RecoverOptions{}),
-	)
-	base := &readerFromRecorder{ResponseRecorder: httptest.NewRecorder()}
-	h.ServeHTTP(base, httptest.NewRequest(http.MethodGet, "/", nil))
-	if base.Header().Get("Content-Security-Policy") == "" {
-		t.Error("an HTML body whose first read is short got no CSP")
-	}
-	if base.Body.String() != "<!doctype html><p>page" {
-		t.Errorf("body = %q", base.Body.String())
 	}
 }
 

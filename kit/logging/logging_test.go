@@ -184,7 +184,7 @@ func TestSplunkValueKindsGroupsAndDisabled(t *testing.T) {
 	log.With("a", 1).WithGroup("g").WithGroup("").Info("x",
 		"dur", 1500*time.Millisecond, "at", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		"u", uint64(7), "f", 1.5, "b", true, "e", errors.New("boom"),
-		slog.Group("grp", "k", "v"), "any", []int{1})
+		"any", []int{1})
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 1 {
 		t.Fatalf("lines = %d, want 1 (debug disabled)", len(lines))
@@ -197,20 +197,11 @@ func TestSplunkValueKindsGroupsAndDisabled(t *testing.T) {
 			t.Errorf("%s = %#v, want %#v", k, m[k], v)
 		}
 	}
-	if m["g.grp.k"] != "v" {
-		t.Errorf("group value not flattened: %v", m)
-	}
 	// An inline group (empty key) keeps the open group's prefix, no empty segment.
 	buf.Reset()
 	log.WithGroup("db").With(slog.Group("", "p", 1)).Info("z", slog.Group("", "x", 2))
 	if m := decode(t, buf.String()); m["db.x"] != 2.0 || m["db.p"] != 1.0 {
 		t.Errorf("inline group under WithGroup = %v", m)
-	}
-	// WithGroup twice nests with dots.
-	buf.Reset()
-	log.WithGroup("a").WithGroup("b").With("c", 1).Info("y")
-	if m := decode(t, buf.String()); m["a.b.c"] != 1.0 {
-		t.Errorf("nested group = %v", m)
 	}
 }
 

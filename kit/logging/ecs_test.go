@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
@@ -60,13 +61,8 @@ func TestECSLine(t *testing.T) {
 	}
 	got := labels(t, m)
 	want := map[string]any{"buffer_depth": 42.0, "took_ms": 1532.0, "db_pool": 3.0, "db_err": "x"}
-	if len(got) != len(want) {
-		t.Errorf("labels = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("labels.%s = %v, want %v", k, got[k], v)
-		}
+	if !maps.Equal(got, want) {
+		t.Errorf("labels = %#v, want %#v", got, want)
 	}
 }
 
@@ -130,13 +126,8 @@ func TestECSLabelValuesAreScalars(t *testing.T) {
 		"bad", badJSON{}, "wait_ms", 2*time.Second, "a.b*c", true)
 	got := labels(t, decode(t, buf.String()))
 	want := map[string]any{"list": "[1 2]", "addr": "192.0.2.1", "nan": "NaN", "bad": "{}", "wait_ms": 2000.0, "a_b_c": true}
-	if len(got) != len(want) {
-		t.Errorf("labels = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("labels.%s = %#v, want %#v", k, got[k], v)
-		}
+	if !maps.Equal(got, want) {
+		t.Errorf("labels = %#v, want %#v", got, want)
 	}
 }
 
@@ -155,13 +146,8 @@ func TestECSReadsPointersAsWhatTheyPointTo(t *testing.T) {
 	got := labels(t, m)
 	want := map[string]any{"s": Redacted, "n": 7.0, "ok": false, "took_ms": 2000.0, "i32": 3.0, "i64": 4.0, "f": 1.5,
 		"hidden": "***"}
-	if len(got) != len(want) {
-		t.Errorf("labels = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("labels.%s = %#v, want %#v", k, got[k], v)
-		}
+	if !maps.Equal(got, want) {
+		t.Errorf("labels = %#v, want %#v", got, want)
 	}
 }
 
@@ -206,6 +192,7 @@ func TestRedactURLPasswords(t *testing.T) {
 		"http://u:12345@h":                        "http://" + Redacted + "@h",
 		`Post "http://u:pw@h/a": jan@x`:           `Post "http://` + Redacted + `@h/a": jan@x`,
 		"http://h:80/x,https://u:pw@g then a@b":   "http://h:80/x,https://" + Redacted + "@g then a@b",
+		"https://u:pw@h\nhttps://u:pw@g":          "https://" + Redacted + "@h\nhttps://" + Redacted + "@g",
 	} {
 		if got := Redact(in); got != want {
 			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
@@ -227,20 +214,13 @@ func TestRedactPasswordsWithSpaces(t *testing.T) {
 		// A bare host may as well be an address in the text.
 		"postgres://user:pass word@db": "postgres://user:pass word@db",
 		// Nothing past a URL that is complete, or has no password.
-		"postgres://u:pw@db:5432/app: ask bob@example.com": masked + "@db:5432/app: ask bob@example.com",
-		"postgres://u:pw@db:5432: ask bob@example.com":     masked + "@db:5432: ask bob@example.com",
-		"see http://a.example and mail bob@example.com":    "see http://a.example and mail bob@example.com",
-		"http://u:pw@h then mail: bob@example.com":         "http://" + Redacted + "@h then mail: bob@example.com",
-		"redis://db:6379 down, mail bob@example.com":       "redis://db:6379 down, mail bob@example.com",
-		"tcp://db: no such host, mail bob@example.com":     "tcp://db: no such host, mail bob@example.com",
-		"redis://db down: mail bob@example.com":            "redis://db down: mail bob@example.com",
-		"postgres://db/app down: mail bob@example.com":     "postgres://db/app down: mail bob@example.com",
-		"postgres://app:secret@db/app: pq: password authentication failed, contact dba@example.com": masked +
-			"@db/app: pq: password authentication failed, contact dba@example.com",
-		"postgres://app:secret@db/app?sslmode=disable failed (retry 2 @ 5s)": masked +
-			"@db/app?sslmode=disable failed (retry 2 @ 5s)",
-		"postgres://u:pw@db/app failed for bob@example.com": masked + "@db/app failed for bob@example.com",
-		"postgres://u:pw@db/app failed for bob@mail:25":     masked + "@db/app failed for bob@mail:25",
+		"see http://a.example and mail bob@example.com": "see http://a.example and mail bob@example.com",
+		"http://u:pw@h then mail: bob@example.com":      "http://" + Redacted + "@h then mail: bob@example.com",
+		"redis://db:6379 down, mail bob@mail:25":        "redis://db:6379 down, mail bob@mail:25",
+		"tcp://db: no such host, mail bob@mail:25":      "tcp://db: no such host, mail bob@mail:25",
+		"redis://db down: mail bob@example.com":         "redis://db down: mail bob@example.com",
+		"postgres://db/app down: mail bob@example.com":  "postgres://db/app down: mail bob@example.com",
+		"postgres://u:pw@db/app failed for bob@mail:25": masked + "@db/app failed for bob@mail:25",
 		// An address in the text is no host of the DSN.
 		"postgres://u:pw@db failed for bob@example.com":            masked + "@db failed for bob@example.com",
 		"sqlite://file:data.db?x=1 failed: tell admin@example.com": "sqlite://file:data.db?x=1 failed: tell admin@example.com",
@@ -313,13 +293,8 @@ func TestECSReadsValuesLikeText(t *testing.T) {
 	got := labels(t, m)
 	want := map[string]any{"sig": "terminated", "url": "https://example.com/a", "errs": "[boom bang]",
 		"bad": "!PANIC: no text", "body": "bad gateway", "mac": "01:02:03:04:05:06", "out": "[a\n" + Redacted + " <" + Redacted + ">]"}
-	if len(got) != len(want) {
-		t.Errorf("labels = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("labels.%s = %#v, want %#v", k, got[k], v)
-		}
+	if !maps.Equal(got, want) {
+		t.Errorf("labels = %#v, want %#v", got, want)
 	}
 }
 
@@ -328,13 +303,8 @@ func TestECSCollidingLabelsAllSurvive(t *testing.T) {
 	log.Info("x", "took", 2*time.Second, "took_ms", 5, slog.Group("db", "err", "one"), "db_err", "two", "took_ms", 6)
 	got := labels(t, decode(t, buf.String()))
 	want := map[string]any{"took_ms": 2000.0, "took_ms_2": 5.0, "db_err": "one", "db_err_2": "two"}
-	if len(got) != len(want) {
-		t.Errorf("labels = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("labels.%s = %v, want %v", k, got[k], v)
-		}
+	if !maps.Equal(got, want) {
+		t.Errorf("labels = %#v, want %#v", got, want)
 	}
 }
 

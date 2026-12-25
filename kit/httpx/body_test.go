@@ -1,7 +1,6 @@
 package httpx
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,8 +12,12 @@ import (
 
 func TestDecodeJSON(t *testing.T) {
 	type body struct {
-		URL string `json:"url"`
+		URL  string `json:"url"`
+		Opts struct {
+			Depth int `json:"depth"`
+		} `json:"opts"`
 	}
+	strict := DecodeOptions{Strict: true}
 	tests := []struct {
 		name     string
 		body     string
@@ -39,13 +42,19 @@ func TestDecodeJSON(t *testing.T) {
 		{name: "empty allowed", body: ``, opts: DecodeOptions{AllowEmpty: true}, wantOK: true, wantURL: "default"},
 		{name: "malformed with empty allowed", body: `{`, opts: DecodeOptions{AllowEmpty: true}, wantCode: 400,
 			wantMsg: "malformed request"},
+		{name: "strict, known fields", body: `{"url":"x","opts":{"depth":2}}`, opts: strict, wantOK: true, wantURL: "x"},
+		{name: "strict, unknown field", body: `{"url":"x","sneaky":"hunter2"}`, opts: strict, wantCode: 400,
+			wantMsg: "malformed request"},
+		{name: "strict, unknown nested field", body: `{"url":"x","opts":{"depth":2,"sneaky":"hunter2"}}`, opts: strict,
+			wantCode: 400, wantMsg: "malformed request"},
+		{name: "unknown field by default", body: `{"url":"x","sneaky":"hunter2"}`, wantOK: true, wantURL: "x"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body))
 			dst := body{URL: "default"}
-			ok := DecodeJSONWith(rec, r, &dst, 32, tt.opts)
+			ok := DecodeJSONWith(rec, r, &dst, 64, tt.opts)
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
@@ -55,58 +64,9 @@ func TestDecodeJSON(t *testing.T) {
 				}
 				return
 			}
-			var got map[string]string
-			_ = json.Unmarshal(rec.Body.Bytes(), &got)
-			if rec.Code != tt.wantCode || got["error"] != tt.wantMsg {
-				t.Errorf("answer = %d %q, want %d %q", rec.Code, got["error"], tt.wantCode, tt.wantMsg)
-			}
-		})
-	}
-}
-
-func TestDecodeJSONStrict(t *testing.T) {
-	type body struct {
-		URL  string `json:"url"`
-		Opts struct {
-			Depth int `json:"depth"`
-		} `json:"opts"`
-	}
-	strict := DecodeOptions{Strict: true}
-	tests := []struct {
-		name    string
-		body    string
-		opts    DecodeOptions
-		wantMsg string // "" = accepted
-	}{
-		{name: "known fields", body: `{"url":"x","opts":{"depth":2}}`, opts: strict},
-		{name: "unknown field", body: `{"url":"x","sneaky":"hunter2"}`, opts: strict, wantMsg: "malformed request"},
-		{name: "unknown nested field", body: `{"url":"x","opts":{"depth":2,"sneaky":"hunter2"}}`, opts: strict,
-			wantMsg: "malformed request"},
-		{name: "own message", body: `{"sneaky":"hunter2"}`, opts: DecodeOptions{Strict: true, BadRequest: "url is required"},
-			wantMsg: "url is required"},
-		{name: "unknown field by default", body: `{"url":"x","sneaky":"hunter2"}`},
-		{name: "empty allowed", body: ``, opts: DecodeOptions{Strict: true, AllowEmpty: true}},
-		{name: "unknown field with empty allowed", body: `{"sneaky":"hunter2"}`,
-			opts: DecodeOptions{Strict: true, AllowEmpty: true}, wantMsg: "malformed request"},
-		{name: "empty", body: ``, opts: strict, wantMsg: "malformed request"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.body))
-			ok := DecodeJSONWith(rec, r, &body{}, 1<<10, tt.opts)
-			if ok != (tt.wantMsg == "") {
-				t.Fatalf("ok = %v, answer %q", ok, rec.Body)
-			}
-			if ok {
-				if rec.Body.Len() != 0 {
-					t.Errorf("accepted, but wrote %q", rec.Body)
-				}
-				return
-			}
-			// The whole body, so neither the field's name nor its value can be in it.
-			if want := `{"error":"` + tt.wantMsg + `"}` + "\n"; rec.Code != 400 || rec.Body.String() != want {
-				t.Errorf("answer = %d %q, want 400 %q", rec.Code, rec.Body, want)
+			// The whole body, so neither an unknown field's name nor its value can be in it.
+			if want := `{"error":"` + tt.wantMsg + `"}` + "\n"; rec.Code != tt.wantCode || rec.Body.String() != want {
+				t.Errorf("answer = %d %q, want %d %q", rec.Code, rec.Body, tt.wantCode, want)
 			}
 		})
 	}

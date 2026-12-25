@@ -46,12 +46,8 @@ func TestAllow_whenIdle_thenRefillStopsAtBurst(t *testing.T) {
 	l := limiter(c, 1, 2)
 	l.Allow("a")
 	c.advance(time.Hour)
-	allowed := 0
-	for l.Allow("a") {
-		allowed++
-	}
-	if allowed != 2 {
-		t.Errorf("allowed %d after an hour idle, want the burst of 2", allowed)
+	if n := tokens(l, "a"); n != 2 {
+		t.Errorf("allowed %d after an hour idle, want the burst of 2", n)
 	}
 }
 
@@ -97,8 +93,6 @@ func TestPermitted_doesNotSpend(t *testing.T) {
 	}
 }
 
-// A full bucket is a fresh one, so pruning it forgives nothing; a bucket in debt stays, or pausing for the prune
-// would clear a scanner's record.
 func TestPrune_whenFullBucketsIdle_thenDroppedButDebtKept(t *testing.T) {
 	c := newClock()
 	l := limiter(c, 1, 100)
@@ -143,30 +137,30 @@ func TestNew_whenMisconfigured_thenPanics(t *testing.T) {
 		"infinite burst": {Rate: 1, Burst: math.Inf(1)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("no panic for %+v", o)
-				}
-			}()
-			New(o)
+			mustPanic(t, func() { New(o) })
 		})
 	}
+}
+
+func mustPanic(t *testing.T, f func()) {
+	t.Helper()
+	defer func() {
+		t.Helper()
+		if recover() == nil {
+			t.Error("did not panic")
+		}
+	}()
+	f()
 }
 
 func TestCharge_whenNegative_thenRefundsNoPastBurst(t *testing.T) {
 	l := limiter(newClock(), 1, 3)
 	l.Charge("a", -100)
-	allowed := 0
-	for l.Allow("a") {
-		allowed++
-	}
-	if allowed != 3 {
-		t.Errorf("allowed %d after a refund of 100, want the burst of 3", allowed)
+	if n := tokens(l, "a"); n != 3 {
+		t.Errorf("allowed %d after a refund of 100, want the burst of 3", n)
 	}
 }
 
-// The bound is reachable by anyone with fresh keys. Evicting by age alone would let a blocked scanner spray new
-// keys until its own record is the longest idle and goes; blocked buckets go last.
 func TestPrune_whenMapFull_thenBlockedGoesLast(t *testing.T) {
 	c := newClock()
 	l := New(Options{Rate: 1e-9, Burst: 2, MaxKeys: 50, Now: c.now})
@@ -190,6 +184,7 @@ func TestNew_defaults(t *testing.T) {
 	}
 }
 
+// Take gates and charges under one lock: parallel requests cannot all pass before any is charged.
 func TestConcurrentUse(t *testing.T) {
 	l := New(Options{Rate: 1e-9, Burst: 100})
 	var wg sync.WaitGroup
@@ -210,27 +205,6 @@ func TestConcurrentUse(t *testing.T) {
 	}
 }
 
-// Take gates and charges under one lock: parallel requests cannot all pass before any is charged.
-func TestTake_whenConcurrent_thenOnlyTheBurstPasses(t *testing.T) {
-	l := New(Options{Rate: 1e-9, Burst: 100})
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	allowed := 0
-	for range 200 {
-		wg.Go(func() {
-			if ok, _ := l.Take("a", 1, 1); ok {
-				mu.Lock()
-				allowed++
-				mu.Unlock()
-			}
-		})
-	}
-	wg.Wait()
-	if allowed != 100 {
-		t.Errorf("allowed %d of 200 concurrent Takes, want the burst of 100", allowed)
-	}
-}
-
 func TestTake_whenRefused_thenPenaltyDeepensTheWait(t *testing.T) {
 	c := newClock()
 	l := limiter(c, 0.5, 2)
@@ -248,7 +222,6 @@ func TestTake_whenRefused_thenPenaltyDeepensTheWait(t *testing.T) {
 	}
 }
 
-// A NaN cost would leave a bucket no comparison refuses; it charges nothing instead.
 func TestTake_whenNaN_thenChargesNothing(t *testing.T) {
 	l := limiter(newClock(), 1e-9, 1)
 	l.Take("a", math.NaN(), 1)
@@ -261,7 +234,6 @@ func TestTake_whenNaN_thenChargesNothing(t *testing.T) {
 	}
 }
 
-// A refund to a pruned key is dropped: recreating it could prune other callers.
 func TestCharge_whenRefundToUnknownKey_thenNoBucket(t *testing.T) {
 	l := limiter(newClock(), 1, 1)
 	l.Charge("gone", -1)

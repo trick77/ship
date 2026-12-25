@@ -83,8 +83,6 @@ func TestUpPostgres(t *testing.T) {
 		"COMMIT",
 		"SELECT pg_advisory_unlock($1)",
 	}
-	got = without(got, "ROLLBACK")
-	want = without(want, "ROLLBACK")
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("statements:\n got %q\nwant %q", got, want)
 	}
@@ -98,16 +96,6 @@ func TestUpPostgres(t *testing.T) {
 	if err != nil || len(pending) != 0 {
 		t.Errorf("Pending after Up = %v, %v", pending, err)
 	}
-}
-
-func without(s []string, drop string) []string {
-	var out []string
-	for _, v := range s {
-		if v != drop {
-			out = append(out, v)
-		}
-	}
-	return out
 }
 
 func TestUpFailureLeavesFileUnrecorded(t *testing.T) {

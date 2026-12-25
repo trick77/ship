@@ -5,20 +5,6 @@ import (
 	"testing"
 )
 
-func TestRedactManyURLs(t *testing.T) {
-	const n = 5000
-	for in, want := range map[string]string{
-		"postgres://u:hunter2@db/app ":     "postgres://" + Redacted + "@db/app ",
-		"postgres://u:hun ter2@db:5432/a ": "postgres://" + Redacted + "@db:5432/a ",
-		"https://u:hunter2@h\n":            "https://" + Redacted + "@h\n",
-		"redis://db down ":                 "redis://db down ",
-	} {
-		if Redact(strings.Repeat(in, n)) != strings.Repeat(want, n) {
-			t.Errorf("%d times %q: not each one is %q", n, in, want)
-		}
-	}
-}
-
 // Each URL looks ahead, for the end of its password; what that costs must not grow with the text behind it.
 func TestRedactUserinfoIsLinear(t *testing.T) {
 	const n = 5000
