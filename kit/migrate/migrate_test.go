@@ -216,6 +216,41 @@ func TestUpSectionNoTransaction(t *testing.T) {
 	}
 }
 
+// The annotations count on a line of their own only: a mention in a comment must not cut statements off.
+func TestUpSectionMentionedAnnotations(t *testing.T) {
+	for body, want := range map[string]string{
+		"-- +goose Up\nSELECT 1; -- the -- +goose Down below\nSELECT 2;\n-- +goose Down\nSELECT 3;\n": "\nSELECT 1; -- the -- +goose Down below\nSELECT 2;\n",
+		"SELECT 1; -- unlike -- +goose Up\nSELECT 2;\n":                                               "SELECT 1; -- unlike -- +goose Up\nSELECT 2;\n",
+		"\t-- +goose Up\nSELECT 1;\n  -- +goose Down\nSELECT 2;\n":                                    "\nSELECT 1;\n",
+		"\ufeff-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 2;\n":                                  "\nSELECT 1;\n",
+	} {
+		if got, _ := upSection(body, NoTxMarker); got != want {
+			t.Errorf("%q: %q, want %q", body, got, want)
+		}
+	}
+}
+
+// SQLite ends a block comment at the first */, Postgres nests them: each file's statement must run.
+func TestNoTxBlockComments(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dialect Dialect
+		comment string
+	}{
+		"sqlite":        {SQLite, "/* see /* old */"},
+		"sqlite banner": {SQLite, "/*/// tables ///*/"},
+		"postgres":      {Postgres(1), "/* see /* old */ more; */"},
+	} {
+		db := newFake()
+		fsys := files(map[string]string{"001_x.sql": NoTxMarker + "\n" + tc.comment + " CREATE TABLE x (id int);\n"})
+		if _, err := Up(context.Background(), db.open(t), fsys, Options{Dialect: tc.dialect, Log: quiet}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if all := strings.Join(db.statements(), "\n"); !strings.Contains(all, tc.comment+" CREATE TABLE x (id int)") {
+			t.Errorf("%s: statement not run: %s", name, all)
+		}
+	}
+}
+
 func TestAdoptGoose(t *testing.T) {
 	fsys := files(map[string]string{"00001_schema.sql": "", "00002_runs.sql": "", "00003_cone.sql": "", "00004_new.sql": ""})
 	db := newFake()
@@ -304,7 +339,7 @@ func TestSplitStatements(t *testing.T) {
 		{" -- +goose StatementBegin\nBEGIN a; b;", []string{"BEGIN a; b;"}},
 		{"SELECT 1; -- see -- +goose StatementBegin\nSELECT 2;", []string{"SELECT 1", "-- see -- +goose StatementBegin\nSELECT 2"}},
 	} {
-		if got := splitStatements(tt.in); !reflect.DeepEqual(got, tt.want) {
+		if got := splitStatements(tt.in, true); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("splitStatements(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}

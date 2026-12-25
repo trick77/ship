@@ -53,6 +53,8 @@ type Dialect struct {
 	TableExists string
 	// Lock and Unlock serialise migrators across processes on conn; nil for an engine that needs none.
 	Lock, Unlock func(ctx context.Context, conn *sql.Conn) error
+	// flatComments: a block comment ends at the first */, as in SQLite; Postgres nests them, the default.
+	flatComments bool
 }
 
 // SQLite takes no lock across the run: one file, one writer. Two migrators started together may both read a file as
@@ -65,7 +67,8 @@ var SQLite = Dialect{
 		name TEXT PRIMARY KEY,
 		applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 	)`,
-	TableExists: `SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+	TableExists:  `SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+	flatComments: true,
 }
 
 // Postgres serialises migrators with pg_advisory_lock(lockKey). The key is arbitrary but fixed per app: advisory
@@ -177,7 +180,7 @@ func Up(ctx context.Context, db *sql.DB, fsys fs.FS, o Options) ([]string, error
 				continue
 			}
 			start := time.Now()
-			if err := apply(ctx, conn, m, insert, o.NoTxMarker); err != nil {
+			if err := apply(ctx, conn, m, insert, o); err != nil {
 				return fmt.Errorf("apply %s: %w", m.Name, err)
 			}
 			applied = append(applied, m.Name)
@@ -373,13 +376,13 @@ func appliedNames(ctx context.Context, conn *sql.Conn) (map[string]bool, error) 
 	return done, rows.Err()
 }
 
-func apply(ctx context.Context, conn *sql.Conn, m Migration, insert, marker string) error {
-	body, noTx := upSection(m.body, marker)
+func apply(ctx context.Context, conn *sql.Conn, m Migration, insert string, o Options) error {
+	body, noTx := upSection(m.body, o.NoTxMarker)
 	if noTx {
 		// Statement by statement: a multi-statement body goes over the simple-query protocol, which Postgres wraps
 		// in an implicit transaction anyway. A partial failure leaves the file unrecorded, so it is retried; its
 		// statements must be idempotent.
-		for _, stmt := range splitStatements(body) {
+		for _, stmt := range splitStatements(body, !o.Dialect.flatComments) {
 			if _, err := conn.ExecContext(ctx, stmt); err != nil {
 				return err
 			}
@@ -406,16 +409,17 @@ func apply(ctx context.Context, conn *sql.Conn, m Migration, insert, marker stri
 
 // upSection is what to execute and whether outside a transaction. A goose-annotated file (a repo coming from goose)
 // runs its "-- +goose Up" section only, never the Down below it; "-- +goose NO TRANSACTION" is honoured like the
-// marker, on a line of its own anywhere in the file, as goose reads it.
+// marker. Each annotation counts on a line of its own only, as goose reads it: a comment or string mentioning one
+// must not cut the file, which would still be recorded as applied.
 func upSection(body, marker string) (string, bool) {
 	noTx := strings.HasPrefix(strings.TrimSpace(body), marker)
-	if i := strings.Index(body, "-- +goose Up"); i >= 0 {
+	if up := gooseUpRE.FindStringIndex(body); up != nil {
 		for l := range strings.Lines(body) {
 			noTx = noTx || strings.HasPrefix(strings.TrimSpace(l), "-- +goose NO TRANSACTION")
 		}
-		body = body[i+len("-- +goose Up"):]
-		if j := strings.Index(body, "-- +goose Down"); j >= 0 {
-			body = body[:j]
+		body = body[up[1]:]
+		if down := gooseDownRE.FindStringIndex(body); down != nil {
+			body = body[:down[0]]
 		}
 	}
 	return body, noTx
