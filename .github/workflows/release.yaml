@@ -61,15 +61,33 @@ jobs:
           v="$(awk '$1 == "go" || ($1 == "toolchain" && sub(/^go/, "", $2)) { split($2, p, "."); if (p[1] ~ /^[0-9]+$/ && (p[1] > a + 0 || (p[1] == a + 0 && p[2] + 0 > b))) { a = p[1] + 0; b = p[2] + 0 } } END { if (a != "") print a "." b }' "$MOD")"
           [[ "$v" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::$MOD: no go version"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v7
+      - id: setup
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.go.outputs.version }}
           check-latest: true
-          cache: ${{ steps.go.outputs.version != 'stable' }}
-          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
+          # ship's own cache below, as check.yaml (the why there).
+          cache: false
+      - id: gopaths
+        if: steps.go.outputs.version != 'stable'
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      # By prefix, as check.yaml (the why there; a test keeps them one).
+      - id: gocache
+        if: steps.go.outputs.version != 'stable'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.gopaths.outputs.build }}
+            ${{ steps.gopaths.outputs.mod }}
+          key: ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+          restore-keys: |
+            ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+            ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-
       # Default: stable's sha on GitHub, as the pre-push hook runs it. Not @stable: the module proxy can still serve
       # an older one, and a release cannot be undone. Not github.job_workflow_sha: empty for a caller (2026-10-11).
-      # Resolved once: shape and the release run the same ship.
+      # Resolved once: shape, the release and the cache steps run the same ship.
       - id: ship
         env:
           SHIP: ${{ inputs.ship }}
@@ -138,3 +156,44 @@ jobs:
           case "$BUMP" in patch|minor|major|auto) ;; *) echo "::error::bump '$BUMP'"; exit 1 ;; esac
           # -dir only when set: a ship input from before -dir still runs.
           $SHIP release "$BUMP" -cache gha ${DIR:+-dir "$DIR"}
+      # The release fills the cache Dependabot's check runs restore: a consumer's only regular run on the default
+      # branch, whose caches alone every PR sees. Key and script as check.yaml, a test keeps them one. Already there
+      # under this key: neither lint nor save. Nothing here turns a released run red.
+      - id: cachekey
+        if: >-
+          steps.go.outputs.version != 'stable' &&
+          github.ref_name == github.event.repository.default_branch
+        continue-on-error: true
+        working-directory: ${{ inputs.go-dir }}
+        env:
+          SHIP: ${{ steps.ship.outputs.run }}
+          PREFIX: ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+        run: |
+          t="$($SHIP check -cache-key 2>/dev/null)" || t=""
+          if [[ ! "$t" =~ ^[0-9a-f]{16}$ ]]; then
+            echo "::notice::ship check -cache-key gave no token: cache key ends in none"
+            t=none
+          fi
+          echo "key=$PREFIX-$t" >> "$GITHUB_OUTPUT"
+      # Builds golangci-lint and the dependencies into the cache for the check runs. A red lint (go:embed without the UI
+      # build) leaves the release green, and what it built is saved.
+      - if: >-
+          steps.go.outputs.version != 'stable' &&
+          github.ref_name == github.event.repository.default_branch &&
+          steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key
+        continue-on-error: true
+        working-directory: ${{ inputs.go-dir }}
+        env:
+          SHIP: ${{ steps.ship.outputs.run }}
+        run: $SHIP lint
+      - if: >-
+          steps.go.outputs.version != 'stable' &&
+          github.ref_name == github.event.repository.default_branch &&
+          steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.gopaths.outputs.build }}
+            ${{ steps.gopaths.outputs.mod }}
+          key: ${{ steps.cachekey.outputs.key }}

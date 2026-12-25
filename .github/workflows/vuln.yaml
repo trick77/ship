@@ -60,8 +60,8 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
           check-latest: true
-          # Same key as check.yaml's cache: a scan saving it first would leave check a cache without its builds. The
-          # scan gains nothing from one.
+          # The scan gains nothing from one: check.yaml's cache is keyed and filled for golangci-lint, and a scan would
+          # not save its own.
           cache: false
       # Default: stable's sha on GitHub, as check.yaml runs it (the why there).
       - working-directory: ${{ inputs.go-dir }}
