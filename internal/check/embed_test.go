@@ -39,6 +39,21 @@ func TestCleanEmbed(t *testing.T) {
 		t.Fatalf("left: %v", left)
 	}
 
+	// Only the top one survives the emptying: a tracked one below is refused, not deleted.
+	writeFile(t, dir, "web/dist/assets/.gitkeep", "")
+	if _, err := gitx.Git(dir, "add", "web/dist/assets/.gitkeep"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cleanEmbed(); err == nil || !strings.Contains(err.Error(), "[web/dist/assets/.gitkeep]") {
+		t.Fatalf("nested .gitkeep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dist, "assets", ".gitkeep")); err != nil {
+		t.Fatal("nested tracked .gitkeep deleted")
+	}
+	if _, err := gitx.Git(dir, "rm", "-q", "-f", "web/dist/assets/.gitkeep"); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := os.WriteFile(filepath.Join(dist, "keep.go"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

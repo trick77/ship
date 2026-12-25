@@ -4,6 +4,7 @@ package check
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -397,7 +398,7 @@ func (r runner) eachModule(fn func(dir string) error) error {
 	return nil
 }
 
-// goModules fails on a listed module without a go.mod and on a nested go.mod not listed: a module the gate does not
+// goModules fails on a listed module without a go.mod and on any other go.mod but go.dir's: a module the gate does not
 // know is never built, linted or tested, and nothing would say so. Untracked ones count: they are about to be added.
 func (r runner) goModules() error {
 	listed := map[string]bool{}
@@ -407,8 +408,8 @@ func (r runner) goModules() error {
 		}
 		listed[m] = true
 	}
-	// A pathspec's * crosses /: */go.mod finds every go.mod below the root.
-	files, err := gitx.Files(r.root, "*/go.mod")
+	// A pathspec's * crosses /: */go.mod finds every go.mod below the root, not the root's.
+	files, err := gitx.Files(r.root, "go.mod", "*/go.mod")
 	if err != nil {
 		return err
 	}
@@ -421,6 +422,10 @@ func (r runner) goModules() error {
 		unlisted = append(unlisted, d)
 	}
 	goless := !r.c.HasGo(r.root)
+	if slices.Contains(unlisted, ".") { // config refuses the root in go.modules
+		return fmt.Errorf("go.mod at the repo root not gated: go.dir is %s; move that module below the root and list it "+
+			"in go.modules, or point go.dir at the root", r.c.Go.Dir)
+	}
 	if len(unlisted) > 0 {
 		slices.Sort(unlisted)
 		// Without go: every go.mod is one: a Go repo that forgot go: never passes as one of UI alone.
@@ -472,6 +477,8 @@ type auditReport struct {
 	Error *struct {
 		Code, Summary string
 	} `json:"error"`
+	// Message holds the cause when the audit endpoint fails: npm then leaves Error's fields empty.
+	Message         string `json:"message"`
 	Vulnerabilities map[string]struct {
 		Severity string            `json:"severity"`
 		Via      []json.RawMessage `json:"via"`
@@ -485,14 +492,18 @@ func auditResult(out []byte, stderr string, runErr error) error {
 		return fmt.Errorf("npm audit could not run (npm or the registry, not a vulnerability): %s", why)
 	}
 	if err := json.Unmarshal(out, &rep); err != nil {
-		why := strings.TrimSpace(stderr)
-		if why == "" {
-			why = fmt.Sprintf("unreadable --json output: %v", err)
+		why := cmp.Or(strings.TrimSpace(stderr), fmt.Sprintf("unreadable --json output: %v", err))
+		if runErr != nil { // a killed npm leaves its cause here alone
+			why = fmt.Sprintf("%v: %s", runErr, why)
 		}
 		return npmFailed(why)
 	}
-	if rep.Error != nil {
-		return npmFailed(rep.Error.Code + ": " + rep.Error.Summary)
+	if e := rep.Error; e != nil {
+		why := cmp.Or(e.Summary, rep.Message, strings.TrimSpace(stderr), fmt.Sprint(runErr))
+		if e.Code != "" {
+			why = e.Code + ": " + why
+		}
+		return npmFailed(why)
 	}
 	high := func(sev string) bool { return sev == "high" || sev == "critical" }
 	var found []string
@@ -574,10 +585,10 @@ func (r runner) gofmt() error {
 	return nil
 }
 
-// goOutput runs go in dir and returns trimmed stdout.
+// goOutput runs go in dir and returns trimmed stdout, stderr streamed (a toolchain download, or why it failed).
 func goOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("go", args...) //nolint:gosec // go with ship's own arguments
-	cmd.Dir = dir
+	cmd.Dir, cmd.Stderr = dir, os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
@@ -785,7 +796,9 @@ func (r runner) uiTest() error {
 		return nil
 	}
 	// A stale report must never pass for this run's.
-	_ = os.Remove(filepath.Join(r.root, r.c.UI.Lcov))
+	if err := os.Remove(filepath.Join(r.root, r.c.UI.Lcov)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	return r.sh(filepath.Join(r.root, r.c.UI.Dir), r.c.UI.Test)
 }
 

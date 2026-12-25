@@ -80,12 +80,13 @@ func (r runner) historySecrets(rng string) ([]string, error) {
 		}
 		return append(args, rng)
 	}
-	added, err := gitx.Git(r.root, log("--format=", "--name-only", "--diff-filter=A", "--no-renames",
+	// -z: git C-quotes a name holding a quote or backslash otherwise, its closing quote hides the .env.
+	added, err := gitx.GitZ(r.root, log("-z", "--format=", "--name-only", "--diff-filter=A", "--no-renames",
 		"--diff-merges=first-parent")...)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range strings.Split(added, "\n") {
+	for _, f := range added {
 		if isEnv(f) {
 			hits = append(hits, f+": a commit not yet on origin adds .env")
 		}
@@ -97,7 +98,8 @@ func (r runner) historySecrets(rng string) ([]string, error) {
 	for _, m := range msgs {
 		hits = append(hits, scanSecrets("commit message", []byte(strings.TrimLeft(m, "\n")))...)
 	}
-	// --text, --no-textconv: a .gitattributes (-diff, binary, a textconv) would hide a file's lines.
+	// --text, --no-textconv: a .gitattributes (-diff, binary, a textconv) would hide a file's lines. Real binaries are
+	// scanned with it, unlike in the tree, on purpose: a key pushed inside one stays in origin's history.
 	patch, err := gitx.Git(r.root, log("-p", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", "--no-renames",
 		"--diff-merges=first-parent", "--src-prefix=a/", "--dst-prefix=b/", "--format=commit %h")...)
 	if err != nil {

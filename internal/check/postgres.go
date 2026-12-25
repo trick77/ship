@@ -24,8 +24,8 @@ var pgWait = 60 * time.Second
 
 // postgres starts ship.yaml postgres's image (config.PostgresImage; compose:<service>: that service's image in the
 // root compose files) for go test unless SHIP_TEST_DSN is set, and returns the env go test gets and a stop func
-// (never nil, safe to call twice). The container is removed by stop, on SIGINT, SIGTERM or SIGHUP (a closed
-// terminal), and by docker itself (--rm) should ship die harder.
+// (never nil, safe to call twice). The container is removed by stop and on SIGINT, SIGTERM or SIGHUP (a closed
+// terminal). A SIGKILL leaves it running: --rm acts only once the container exits.
 func (r runner) postgres() (env []string, stop func(), err error) {
 	stop = func() {}
 	v := r.c.Postgres
@@ -47,27 +47,30 @@ func (r runner) postgres() (env []string, stop func(), err error) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return nil, stop, fmt.Errorf("postgres %s needs docker on PATH (or %s pointing at a server)", v, TestDSN)
 	}
+	// Before docker run: a signal while it starts the container waits in sig until the id to remove is known. The price:
+	// a SIGTERM to ship alone during an image pull acts only once the pull ends (Ctrl-C reaches docker as well).
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	// Under nohup SIGHUP is ignored and stays so: Notify would turn it back on.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(sig, syscall.SIGHUP)
+	}
 	// Loopback only, a free port: never reachable from the network, never clashing with a local server. The data is
 	// thrown away with the container, so nothing is synced: under parallel tests on Docker for Mac every commit and
 	// CREATE DATABASE waited on fsync (noergler store: 17 s at -parallel 4 with it, 0.9 s without).
 	id, err := docker("run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ship", img,
 		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
 	if err != nil {
+		signal.Stop(sig)
 		return nil, stop, err
 	}
 	var once sync.Once
-	sig := make(chan os.Signal, 1)
 	stop = func() {
 		once.Do(func() {
 			signal.Stop(sig)
 			close(sig)
 			_, _ = docker("rm", "-f", id)
 		})
-	}
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	// Under nohup SIGHUP is ignored and stays so: Notify would turn it back on.
-	if !signal.Ignored(syscall.SIGHUP) {
-		signal.Notify(sig, syscall.SIGHUP)
 	}
 	go func() {
 		if _, ok := <-sig; ok {

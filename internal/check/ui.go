@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -34,9 +35,10 @@ func (r runner) cleanEmbed() error {
 	if err != nil {
 		return err
 	}
-	tracked = slices.DeleteFunc(tracked, func(f string) bool { return filepath.Base(f) == ".gitkeep" })
+	// Its own alone: the emptying below takes a subdirectory whole.
+	tracked = slices.DeleteFunc(tracked, func(f string) bool { return f == path.Join(rel, ".gitkeep") })
 	if len(tracked) > 0 {
-		return fmt.Errorf("ui.embed %s holds tracked files, only .gitkeep may be: %v", e, tracked)
+		return fmt.Errorf("ui.embed %s holds tracked files, only %s/.gitkeep may be: %v", e, e, tracked)
 	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {

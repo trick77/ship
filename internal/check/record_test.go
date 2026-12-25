@@ -103,6 +103,28 @@ func TestFailures_projectsBuildFailedAndForeign(t *testing.T) {
 	}
 }
 
+// A later test's own output reading like a passed package must not forget the test that failed before it.
+func TestFailures_whenTestPrintsOK_thenNameKept(t *testing.T) {
+	f := &failures{modules: []string{"github.com/o/r"}}
+	f.setStep("go test")
+	f.line("--- FAIL: TestA (0.00s)")
+	f.line("ok  \texample.com/m/lib\t0.1s")
+	f.line("ok done")
+	f.line("ok  \tgithub.com/o/r/x is fine")
+	f.line("FAIL\tgithub.com/o/r/a\t0.2s")
+	// A stray FAIL line without its package's ends with the next package's ok.
+	f.line("--- FAIL: TestStray (0.00s)")
+	f.line("ok  \tgithub.com/o/r/b\t(cached)")
+	f.line("FAIL\tgithub.com/o/r/c\t0.2s")
+	want := []Failure{
+		{Step: "go test", Scope: "github.com/o/r/a", Name: "TestA"},
+		{Step: "go test", Scope: "github.com/o/r/c"},
+	}
+	if got := f.all(); !slices.Equal(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
 // A stream without newlines past maxLine is dropped, not held; the lines after it still read.
 func TestLineWriter_dropsOverlongLine(t *testing.T) {
 	var got []string
