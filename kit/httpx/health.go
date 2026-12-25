@@ -32,9 +32,10 @@ const CheckTimeout = 5 * time.Second
 // goes to log.
 //
 // Both answer only a direct caller on this host: the peer is loopback and the request carries no X-Forwarded-For,
-// Forwarded or X-Real-IP. Anyone else gets 404, as for a path that does not exist. The probes are the
-// orchestrator's, which probes from inside (Healthcheck, an exec probe); nobody else needs to know they exist. A
-// proxy in the same network namespace (a sidecar) connects from loopback too, its forwarding header refuses it.
+// X-Forwarded-Host, X-Forwarded-Proto, Forwarded, X-Real-IP or Via. Anyone else gets 404, as for a
+// path that does not exist. The probes are the orchestrator's, which probes from inside (Healthcheck, an exec probe);
+// nobody else needs to know they exist. A proxy in the same network namespace (a sidecar) connects from loopback too,
+// its header refuses it; one that sets none of them passes for a direct caller and has to keep both paths to itself.
 //
 // The log reports transitions, not probes: an orchestrator probes every few seconds, so a line per failing probe
 // buries the log for as long as a dependency is down. One warn when a check starts failing (its name and error),
@@ -64,10 +65,13 @@ func local(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// isLocal: the TCP peer is loopback and no proxy forwarded the request. A forwarding header only ever refuses, so
-// a caller cannot add one to get in.
+// proxyHeaders, in canonical form, are what a proxy adds to a request it passes on.
+var proxyHeaders = []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip", "Via"}
+
+// isLocal: the TCP peer is loopback and nothing says a proxy forwarded the request. A proxy's header only ever
+// refuses, so a caller cannot add one to get in.
 func isLocal(r *http.Request) bool {
-	for _, h := range []string{"X-Forwarded-For", "Forwarded", "X-Real-Ip"} {
+	for _, h := range proxyHeaders {
 		if _, ok := r.Header[h]; ok {
 			return false
 		}
