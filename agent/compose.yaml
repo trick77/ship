@@ -1,0 +1,48 @@
+# The deploy agent's own stack. Everything host-specific comes from .env next to it: README.md, "Compose file".
+services:
+  agent:
+    image: ghcr.io/trick77/ship-agent:latest
+    restart: unless-stopped
+    user: "65532:65532"
+    # The docker socket's group: stat -c %g /var/run/docker.sock
+    group_add: ["${DOCKER_GID:?set DOCKER_GID in .env}"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      TZ: ${TIMEZONE:-UTC}
+      BACKEND_STACKS_DIR: ${BACKEND_STACKS_DIR:?set BACKEND_STACKS_DIR in .env}
+      BACKEND_DEPLOY_TOKEN_FILE: /run/secrets/token
+      BACKEND_ALLOW_FROM: ${BACKEND_ALLOW_FROM:-}
+      BACKEND_DOCKER_CONFIG_FILE: ${BACKEND_DOCKER_CONFIG_FILE:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./token:/run/secrets/token:ro
+    healthcheck:
+      test: ["CMD", "/agent", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    networks: [proxy]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.ship-agent.rule: Host(`${PUBLIC_FQDN:?set PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent/`)
+      traefik.http.routers.ship-agent.priority: "1000"
+      traefik.http.routers.ship-agent.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.ship-agent.tls: "true"
+      # Empty: Traefik serves a certificate it already has.
+      traefik.http.routers.ship-agent.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-}
+      traefik.http.routers.ship-agent.middlewares: ship-agent-strip,ship-agent-ratelimit
+      # The agent serves /v1/…; Traefik strips the prefix.
+      traefik.http.middlewares.ship-agent-strip.stripprefix.prefixes: /ship-agent
+      # The agent has no rate limiter of its own.
+      traefik.http.middlewares.ship-agent-ratelimit.ratelimit.average: "10"
+      traefik.http.middlewares.ship-agent-ratelimit.ratelimit.burst: "20"
+      traefik.http.services.ship-agent.loadbalancer.server.port: "8080"
+
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:-traefik}
+    external: true
