@@ -17,7 +17,7 @@ var (
 	area   = `[A-Za-z0-9][A-Za-z0-9._/+-]*`
 	shape  = regexp.MustCompile(`^(` + area + `(?:, ?` + area + `)*): (\S.*)$`)
 	prNum  = regexp.MustCompile(` \(#\d+\)$`)
-	revert = regexp.MustCompile(`^Revert "(.*)"$`)
+	revert = regexp.MustCompile(`^(?:Revert|Reapply) "(.*)"$`)
 )
 
 // Parse splits s into its areas and text; ok is false when s is not `area: what`.
@@ -75,8 +75,8 @@ func Release(messages []string) (bump string, notes []string, err error) {
 	return bump, notes, errors.Join(errs...)
 }
 
-// Check reports what makes s no Go-style subject. git's own `Revert "…"` and the fixup!/squash!/amend! commits
-// rebase --autosquash folds away pass when what they wrap does.
+// Check reports what makes s no Go-style subject. git's own `Revert "…"` and `Reapply "…"` (a reverted
+// revert) and the fixup!/squash!/amend! commits rebase --autosquash folds away pass when what they wrap does.
 func Check(s string) error {
 	for _, p := range []string{"fixup! ", "squash! ", "amend! "} {
 		if rest, ok := strings.CutPrefix(s, p); ok {
