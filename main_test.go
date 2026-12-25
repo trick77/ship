@@ -84,6 +84,27 @@ func TestRun_whenHelpOutsideRepo_thenUsage(t *testing.T) {
 	}
 }
 
+// Asked for, not a failure; and a question, so no hook either.
+func TestRun_whenSubcommandHelp_thenNoError(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("CI", "")
+	if out, err := gitInit(dir); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := os.WriteFile("ship.yaml", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"release", "-h"}, {"release", "minor", "--help"}, {"conform", "-h"}, {"init", "-help"}} {
+		if err := run(args); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(".git", "hooks", "pre-push")); err == nil {
+		t.Error("help installed the hook")
+	}
+}
+
 func TestRun_whenNoShipYaml_thenCheckAndReleaseRefuse(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
