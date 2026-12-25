@@ -85,7 +85,7 @@ jobs:
       # toolchain lines: below either, go (GOTOOLCHAIN=auto) switches to that exact, unpatched version. Copied in
       # release.yaml and vuln.yaml, a test keeps them one. A repo of UI alone (ship.yaml's top-level ui: and no go:,
       # quoted or not, a BOM dropped; no go.mod) has no Go of its own: ship runs on the newest stable, uncached (no
-      # go.sum to key on).
+      # go.mod or go.sum to key on).
       - id: go
         env:
           MOD: ${{ inputs.go-dir }}/go.mod
@@ -100,12 +100,32 @@ jobs:
           v="$(awk '$1 == "go" || ($1 == "toolchain" && sub(/^go/, "", $2)) { split($2, p, "."); if (p[1] ~ /^[0-9]+$/ && (p[1] > a + 0 || (p[1] == a + 0 && p[2] + 0 > b))) { a = p[1] + 0; b = p[2] + 0 } } END { if (a != "") print a "." b }' "$MOD")"
           [[ "$v" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::$MOD: no go version"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@v7
+      - id: setup
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.go.outputs.version }}
           check-latest: true
-          cache: ${{ steps.go.outputs.version != 'stable' }}
-          cache-dependency-path: ${{ inputs.go-dir }}/go.sum
+          # ship's own cache below: setup-go has no restore-keys (a go.sum bump misses), and one key for check and
+          # release: the smaller cache saved first stays (docs/decisions.md, Go cache).
+          cache: false
+      - id: gopaths
+        if: steps.go.outputs.version != 'stable'
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      # By prefix, never an exact hit: the saved key ends in the tool token, which only ship knows. The newest cache of
+      # these modules, else of this Go. release.yaml restores the same, a test keeps them one.
+      - id: gocache
+        if: steps.go.outputs.version != 'stable'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.gopaths.outputs.build }}
+            ${{ steps.gopaths.outputs.mod }}
+          key: ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+          restore-keys: |
+            ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+            ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-
       - if: inputs.node-version != ''
         uses: actions/setup-node@v7
         with:
@@ -134,19 +154,13 @@ jobs:
           done
           docker exec ship-postgres pg_isready -h 127.0.0.1 -U postgres
           echo "SHIP_TEST_DSN=postgres://postgres:ship@127.0.0.1:5432/postgres?sslmode=disable" >> "$GITHUB_ENV"
-      # shellcheck (ship check's step for a repo's shell scripts): preinstalled on GitHub's ubuntu runner images.
-      - working-directory: ${{ inputs.go-dir }}
+      # Default: the sha of ship's stable branch (the newest master its own CI passed) on GitHub, as the pre-push hook
+      # runs it, so hook and CI gate alike. Not @stable: the module proxy can still serve an older one. Not
+      # github.job_workflow_sha: empty for a caller (2026-10-11), and master's, not stable's.
+      # Resolved once: the gate and the cache key run the same ship.
+      - id: ship
         env:
           SHIP: ${{ inputs.ship }}
-          # A squash merge makes the PR title master's subject: the gate checks it with the branch's. Through env,
-          # never ${{ }} in the script: a title is untrusted input. Empty off a pull_request event, and for a bot's PR
-          # (Dependabot: `Bump x from …`, past 76 chars), skipped as its commits are.
-          SHIP_PR_TITLE: ${{ github.event.pull_request.user.type != 'Bot' && github.event.pull_request.title || '' }}
-          # A fork PR: only the title is checked, the squash merge drops the contributor's branch subjects.
-          SHIP_PR_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-        # Default: the sha of ship's stable branch (the newest master its own CI passed) on GitHub, as the pre-push hook
-        # runs it, so hook and CI gate alike. Not @stable: the module proxy can still serve an older one. Not
-        # github.job_workflow_sha: empty for a caller (2026-10-11), and master's, not stable's.
         run: |
           if [ -z "$SHIP" ]; then
             # Exactly refs/heads/stable: ls-remote matches by suffix, so x/refs/heads/stable would match too.
@@ -154,4 +168,46 @@ jobs:
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve ship's stable on GitHub: '$sha'"; exit 1; }
             SHIP="go run github.com/trick77/ship@$sha"
           fi
-          $SHIP check
+          echo "run=$SHIP" >> "$GITHUB_OUTPUT"
+      # shellcheck (ship check's step for a repo's shell scripts): preinstalled on GitHub's ubuntu runner images.
+      - working-directory: ${{ inputs.go-dir }}
+        env:
+          SHIP: ${{ steps.ship.outputs.run }}
+          # A squash merge makes the PR title master's subject: the gate checks it with the branch's. Through env,
+          # never ${{ }} in the script: a title is untrusted input. Empty off a pull_request event, and for a bot's PR
+          # (Dependabot: `Bump x from …`, past 76 chars), skipped as its commits are.
+          SHIP_PR_TITLE: ${{ github.event.pull_request.user.type != 'Bot' && github.event.pull_request.title || '' }}
+          # A fork PR: only the title is checked, the squash merge drops the contributor's branch subjects.
+          SHIP_PR_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: $SHIP check
+      # The cache is saved by the default branch's runs alone: a PR's is scoped to that PR, no other can restore it, and
+      # takes ~400 MB of the repo's 10 GB. Only after a green gate (never a status function in these ifs): a
+      # half-built cache under the key would match from then on and never be replaced. Nothing here turns a run red.
+      # A ship without -cache-key (stable in the minutes after a merge) fails on the argument before anything runs.
+      - id: cachekey
+        if: >-
+          steps.go.outputs.version != 'stable' && github.event_name != 'pull_request' &&
+          github.ref_name == github.event.repository.default_branch
+        continue-on-error: true
+        working-directory: ${{ inputs.go-dir }}
+        env:
+          SHIP: ${{ steps.ship.outputs.run }}
+          PREFIX: ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+        run: |
+          t="$($SHIP check -cache-key 2>/dev/null)" || t=""
+          if [[ ! "$t" =~ ^[0-9a-f]{16}$ ]]; then
+            echo "::notice::ship check -cache-key gave no token: cache key ends in none"
+            t=none
+          fi
+          echo "key=$PREFIX-$t" >> "$GITHUB_OUTPUT"
+      - if: >-
+          steps.go.outputs.version != 'stable' && github.event_name != 'pull_request' &&
+          github.ref_name == github.event.repository.default_branch &&
+          steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ${{ steps.gopaths.outputs.build }}
+            ${{ steps.gopaths.outputs.mod }}
+          key: ${{ steps.cachekey.outputs.key }}

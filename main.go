@@ -3,6 +3,7 @@
 // describes itself in ship.yaml.
 //
 //	ship check                     everything CI checks, locally
+//	ship check -cache-key          print the token the workflows' Go cache key ends in, check nothing
 //	ship lint                      golangci-lint alone, at the version check runs
 //	ship vuln                      govulncheck alone, at the version check runs
 //	ship conform [-fix]            the repo against ship's canon
@@ -13,10 +14,13 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/trick77/ship/internal/check"
 	"github.com/trick77/ship/internal/config"
@@ -28,7 +32,8 @@ import (
 
 const usage = `usage: ship <command>
 
-  check                                       run the gate: everything CI checks, locally
+  check [-cache-key]                          run the gate: everything CI checks, locally; -cache-key: print the token
+                                              the workflows' Go cache key ends in, check nothing
   lint                                        golangci-lint alone, at the version check runs
   vuln                                        govulncheck alone, at the version check runs
   conform [-fix]                              the repo against ship's canon (check's first step); -fix: init first
@@ -56,10 +61,11 @@ func run(args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+	cacheKey := slices.Equal(args, []string{"check", "-cache-key"})
 	// Before any repo lookup: a typo outside a repo reads as one, never as git's error.
 	switch args[0] {
 	case "check", "lint", "vuln", "hooks":
-		if len(args) > 1 {
+		if len(args) > 1 && !cacheKey {
 			fmt.Fprint(os.Stderr, usage)
 			return fmt.Errorf("%s: unexpected arguments %v", args[0], args[1:])
 		}
@@ -80,6 +86,14 @@ func run(args []string) error {
 	root, err := gitx.Root(wd)
 	if err != nil {
 		return err
+	}
+	if cacheKey { // before ensureHook: a question, it changes nothing
+		c, err := config.Load(root)
+		if err != nil {
+			return err
+		}
+		fmt.Println(cacheToken(c.Lint))
+		return nil
 	}
 	switch args[0] {
 	case "check":
@@ -163,6 +177,14 @@ func run(args []string) error {
 		}
 		return release.Run(root, c, o)
 	}
+}
+
+// cacheToken stands for the tools the workflows' Go cache holds, 16 hex digits: a new golangci-lint is a new key, else
+// the old cache would match and never be saved again. golangci-lint alone: the release's warm run (ship lint) builds
+// nothing else, a govulncheck bump would only save the same cache twice.
+func cacheToken(lint string) string {
+	sum := sha256.Sum256([]byte(lint))
+	return hex.EncodeToString(sum[:8])
 }
 
 // ensureHook gives a ship repo's clone its pre-push hook when check, conform or init runs there by hand: a clone

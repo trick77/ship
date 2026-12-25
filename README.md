@@ -105,7 +105,7 @@ test`). A tool that watches the gate takes them from there (Flow lists a project
 
 | | |
 |---|---|
-| `ship check` | conform, fetch, commit subjects, secret scan, ui embed, ui build, npm audit, go modules, gofmt, go mod verify, go mod tidy, build, govulncheck, golangci-lint (incl. govet), ui lint, shellcheck, steps, postgres, go test (-race, coverage), ui test, floors, patch gate |
+| `ship check [-cache-key]` | conform, fetch, commit subjects, secret scan, ui embed, ui build, npm audit, go modules, gofmt, go mod verify, go mod tidy, build, govulncheck, golangci-lint (incl. govet), ui lint, shellcheck, steps, postgres, go test (-race, coverage), ui test, floors, patch gate. `-cache-key`: print the token the Check and Release workflows' Go cache key ends in, check nothing |
 | `ship conform [-fix]` / `ship init [-diff]` | the repo against ship's canon / write the files ship owns (see Conform) |
 | `ship lint` | golangci-lint alone, at the version `ship check` runs: a Makefile's quick lint, no version of its own |
 | `ship vuln` | govulncheck alone, at the version `ship check` runs, every module: the Vuln workflow's scan (weekly in public repos) |

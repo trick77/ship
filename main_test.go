@@ -1,9 +1,11 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -180,6 +182,71 @@ func TestRun_whenInitDiff_thenNoHook(t *testing.T) {
 		_, err := os.Stat(filepath.Join(".git", "hooks", "pre-push"))
 		if got := err == nil; got != tc.want {
 			t.Errorf("%v: hook %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+// cacheKeyOut is what `ship check -cache-key` prints in the working directory.
+func cacheKeyOut(t *testing.T) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	runErr := run([]string{"check", "-cache-key"})
+	os.Stdout = old
+	_ = w.Close()
+	b, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), runErr
+}
+
+// The workflows' Go cache key ends in it: the same while the linter is, a new one with a new linter. A question alone:
+// no hook, no run record, though check would install one here. A ship.yaml ship cannot read is an error, never a token.
+func TestRun_whenCheckCacheKey_thenLintTokenAlone(t *testing.T) {
+	t.Setenv("CI", "")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if out, err := gitInit(dir); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	token := func(ship string) (string, error) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "ship.yaml"), []byte(ship), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cacheKeyOut(t)
+	}
+	seen := map[string]string{}
+	for _, ship := range []string{"", "lint: v2.1.0\n", "lint: v2.1.1\n"} {
+		got, err := token(ship)
+		if err != nil || !regexp.MustCompile(`^[0-9a-f]{16}\n$`).MatchString(got) {
+			t.Fatalf("%q: %q %v, want one line of 16 hex digits", ship, got, err)
+		}
+		if again, err := token(ship + "patch: 80\n"); err != nil || again != got {
+			t.Errorf("%q: same linter, token %q then %q (%v)", ship, got, again, err)
+		}
+		if other, ok := seen[got]; ok {
+			t.Errorf("%q and %q: one token %q", ship, other, got)
+		}
+		seen[got] = ship
+	}
+	if got, err := token("lint: [\n"); err == nil || got != "" {
+		t.Errorf("broken ship.yaml: %q %v, want an error and no token", got, err)
+	}
+	for _, p := range []string{"hooks/pre-push", "ship"} {
+		if _, err := os.Stat(filepath.Join(dir, ".git", p)); err == nil {
+			t.Errorf(".git/%s written", p)
+		}
+	}
+	for _, args := range [][]string{{"check", "-x"}, {"check", "-cache-key", "x"}, {"lint", "-cache-key"}} {
+		if err := run(args); err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+			t.Errorf("%v: %v", args, err)
 		}
 	}
 }

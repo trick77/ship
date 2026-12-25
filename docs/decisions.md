@@ -27,6 +27,25 @@ Why the rules in `AGENTS.md` are what they are. Read the section before changing
   ~5 s on its lock.
 - `internal/check/golangci.yaml` is the family's config, byte-identical to the repos' old copies.
 
+## Go cache
+
+check.yaml and release.yaml keep their own (`ship-go-<os>-<arch>-go<version>-<hash go.mod, go.sum>-<tool token>`), not
+setup-go's.
+
+- setup-go gave both one key: the release saved its small cache first (41 MB, trick77/ovh-restock, 2026-12-25), check hit
+  it exactly and never saved its own (~400 MB). No restore-keys either: a go.sum bump, so every Dependabot Go PR, missed.
+  golangci-lint (built from source, 51-54 s) was rebuilt on every run, gate 116 s.
+- GitHub scopes a cache a PR run saves to that PR (`refs/pull/N/merge`); other PRs see the default branch's alone. So PRs
+  restore and never save: ~400 MB each of the repo's 10 GB, for nobody.
+- The release writes it: consumers never run check on master (Dependabot PRs and dispatch), Release is their only regular
+  master run. It runs `ship lint` after releasing, only when the key is new.
+- The tool token (`ship check -cache-key`, the golangci-lint version) is in the key: a cache is never overwritten, after a
+  golangci bump the old key would hit exactly and never be saved again. Restore goes by prefix, so the old one still helps.
+  `none`: a ship without the flag, the workflows' YAML is live before stable moves.
+- A red check does not save: a half-built cache under the key would never be replaced.
+- Stays cold: govulncheck's build and the test builds (-race, coverage), `ship lint` does not build them. Hence no
+  govulncheck version in the token.
+
 ## Repo of UI alone
 
 `config.HasGo` false: `ui:`, no `go:`, no root go.mod in git's listing (an ignored one would make hook and CI disagree).

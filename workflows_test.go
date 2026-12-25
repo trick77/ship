@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,9 +264,9 @@ func TestSetupGo_whenRun_thenNewestPatchOfGoMod(t *testing.T) {
 					next.With["check-latest"] != "true" || next.With["go-version-file"] != "" {
 					t.Errorf("%s: step go not followed by setup-go with its version and check-latest: %+v", f, next)
 				}
-				// No go.sum to key a cache on without Go: setup-go would warn on every run.
-				if c := next.With["cache"]; c != "false" && c != "${{ steps.go.outputs.version != 'stable' }}" {
-					t.Errorf("%s: setup-go caches a repo of UI alone (no go.sum): cache %q", f, c)
+				// setup-go's default is true: its key is the one check and release shared (docs/decisions.md, Go cache).
+				if c := next.With["cache"]; c != "false" {
+					t.Errorf("%s: setup-go cache %q, want false: check and release have ship's own", f, c)
 				}
 			}
 		}
@@ -328,6 +329,171 @@ func TestSetupGo_whenRun_thenNewestPatchOfGoMod(t *testing.T) {
 		}
 		if err != nil || string(got) != "version="+tc.want+"\n" {
 			t.Errorf("%q %q: got %q (%v %s), want version=%s", tc.ship, tc.mod, got, err, msg, tc.want)
+		}
+	}
+}
+
+// cacheStep is a workflow step as the Go cache tests read it.
+type cacheStep struct {
+	ID              string            `yaml:"id"`
+	If              string            `yaml:"if"`
+	Uses            string            `yaml:"uses"`
+	Run             string            `yaml:"run"`
+	Dir             string            `yaml:"working-directory"`
+	ContinueOnError bool              `yaml:"continue-on-error"`
+	Env             map[string]string `yaml:"env"`
+	With            map[string]string `yaml:"with"`
+}
+
+// jobSteps are the steps of a workflow's one job.
+func jobSteps(t *testing.T, name string) []cacheStep {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(".github/workflows", name+".yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Jobs map[string]struct {
+			Steps []cacheStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatal(err)
+	}
+	return w.Jobs[name].Steps
+}
+
+// stepAt is the index of the one step is matches.
+func stepAt(t *testing.T, steps []cacheStep, what string, is func(cacheStep) bool) int {
+	t.Helper()
+	at := -1
+	for i, s := range steps {
+		if !is(s) {
+			continue
+		}
+		if at >= 0 {
+			t.Fatalf("two steps: %s", what)
+		}
+		at = i
+	}
+	if at < 0 {
+		t.Fatalf("no step: %s", what)
+	}
+	return at
+}
+
+// The release saves the cache Dependabot's check runs restore: keys or paths apart, every bump builds golangci-lint
+// again, and nothing fails. A lost condition fills the quota with caches no other run sees, or a cache step turns a
+// released run red.
+func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing.T) {
+	const (
+		notUIOnly = "steps.go.outputs.version != 'stable'"
+		onDefault = "github.ref_name == github.event.repository.default_branch"
+		notPR     = "github.event_name != 'pull_request'"
+		changed   = "steps.cachekey.outputs.key != '' && " +
+			"steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key"
+		prefix = "ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-"
+		sums   = "${{ hashFiles('**/go.mod', '**/go.sum') }}"
+	)
+	var restores, saves, keys []cacheStep
+	for _, tc := range []struct{ name, main, when string }{
+		{"check", "$SHIP check", notUIOnly + " && " + notPR + " && " + onDefault},
+		{"release", `$SHIP release "$BUMP"`, notUIOnly + " && " + onDefault},
+	} {
+		steps := jobSteps(t, tc.name)
+		at := func(what string, is func(cacheStep) bool) int {
+			t.Helper()
+			return stepAt(t, steps, tc.name+": "+what, is)
+		}
+		id := func(id string) int {
+			t.Helper()
+			return at("id "+id, func(s cacheStep) bool { return s.ID == id })
+		}
+		setup, paths, restore, key := id("setup"), id("gopaths"), id("gocache"), id("cachekey")
+		save := at("save", func(s cacheStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
+		gate := at(tc.main, func(s cacheStep) bool { return s.ID != "cachekey" && strings.Contains(s.Run, tc.main) })
+		order := []int{setup, paths, restore, gate, key, save}
+		if tc.name == "release" {
+			warm := at("warm lint", func(s cacheStep) bool { return strings.Contains(s.Run, "$SHIP lint") })
+			order = []int{setup, paths, restore, id("shape"), gate, key, warm, save}
+			if s := steps[warm]; s.If != tc.when+" && "+changed || !s.ContinueOnError || s.Dir != "${{ inputs.go-dir }}" {
+				t.Errorf("release: warm lint %+v, want if %q, continue-on-error and go-dir", s, tc.when+" && "+changed)
+			}
+		}
+		if !slices.IsSorted(order) {
+			t.Errorf("%s: steps at %v, want setup, paths, restore, ship's own, cachekey, (lint,) save", tc.name, order)
+		}
+		for _, i := range []int{paths, restore} {
+			if steps[i].If != notUIOnly {
+				t.Errorf("%s: step %s if %q, want %q", tc.name, steps[i].ID, steps[i].If, notUIOnly)
+			}
+		}
+		// Equal, not contains: no always() or || slips in.
+		if s := steps[key]; s.If != tc.when || !s.ContinueOnError || s.Dir != "${{ inputs.go-dir }}" {
+			t.Errorf("%s: cachekey %+v, want if %q, continue-on-error and go-dir", tc.name, s, tc.when)
+		}
+		if s := steps[save]; s.If != tc.when+" && "+changed || !s.ContinueOnError {
+			t.Errorf("%s: save %+v, want if %q and continue-on-error", tc.name, s, tc.when+" && "+changed)
+		}
+		restores, saves, keys = append(restores, steps[restore]), append(saves, steps[save]), append(keys, steps[key])
+	}
+	for what, two := range map[string][]cacheStep{"restore": restores, "save": saves} {
+		if two[0].Uses != two[1].Uses || !maps.Equal(two[0].With, two[1].With) {
+			t.Errorf("%s differs:\ncheck: %+v\nrelease: %+v", what, two[0], two[1])
+		}
+	}
+	if keys[0].Run != keys[1].Run || !maps.Equal(keys[0].Env, keys[1].Env) {
+		t.Errorf("cachekey differs:\ncheck: %+v\nrelease: %+v", keys[0], keys[1])
+	}
+	// The cache action's version hash covers path: a save under other paths is never found.
+	if restores[0].With["path"] != saves[0].With["path"] {
+		t.Errorf("restore path %q, save path %q", restores[0].With["path"], saves[0].With["path"])
+	}
+	if got := restores[0].With["key"]; got != prefix+sums+"-" {
+		t.Errorf("restore key %q, want %q", got, prefix+sums+"-")
+	}
+	if got, want := strings.Fields(strings.ReplaceAll(restores[0].With["restore-keys"], " ", "")),
+		[]string{strings.ReplaceAll(prefix+sums+"-", " ", ""), strings.ReplaceAll(prefix, " ", "")}; !slices.Equal(got, want) {
+		t.Errorf("restore-keys %q, want %q", got, want)
+	}
+	if got := saves[0].With["key"]; got != "${{ steps.cachekey.outputs.key }}" {
+		t.Errorf("save key %q, want cachekey's", got)
+	}
+	if got := keys[0].Env["PREFIX"]; got != prefix+sums {
+		t.Errorf("cachekey PREFIX %q, want %q: the restore would never find it", got, prefix+sums)
+	}
+}
+
+// The step runs as the runner does (bash -e) against a stand-in ship: one that knows no -cache-key, or prints anything
+// but a token, still gives a key.
+func TestGoCacheKey_whenRun_thenTokenOrNone(t *testing.T) {
+	for _, name := range []string{"check", "release"} {
+		steps := jobSteps(t, name)
+		s := steps[stepAt(t, steps, name+": cachekey", func(s cacheStep) bool { return s.ID == "cachekey" })]
+		for _, tc := range []struct{ ship, want string }{
+			{"[ \"$*\" = 'check -cache-key' ] && echo 0123456789abcdef", "0123456789abcdef"},
+			{"echo 'unexpected arguments' >&2; exit 1", "none"},
+			{"echo 0123456789abcdef; exit 1", "none"},
+			{"echo garbage", "none"},
+			{"echo 0123456789abcdef; echo more", "none"},
+		} {
+			dir := t.TempDir()
+			ship, out := filepath.Join(dir, "ship"), filepath.Join(dir, "out")
+			if err := os.WriteFile(ship, []byte("#!/bin/sh\n"+tc.ship+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-e", "-c", s.Run)
+			cmd.Dir = dir
+			// Two words, as `go run …`: split by the shell.
+			cmd.Env = append(os.Environ(), "SHIP=sh "+ship, "PREFIX=p-s", "GITHUB_OUTPUT="+out)
+			msg, err := cmd.CombinedOutput()
+			got, _ := os.ReadFile(out)
+			if err != nil || string(got) != "key=p-s-"+tc.want+"\n" {
+				t.Errorf("%s: %q: got %q (%v %s), want key=p-s-%s", name, tc.ship, got, err, msg, tc.want)
+			}
+			if notice := strings.HasPrefix(string(msg), "::notice::"); notice != (tc.want == "none") {
+				t.Errorf("%s: %q: output %q, want a notice only without a token", name, tc.ship, msg)
+			}
 		}
 	}
 }
