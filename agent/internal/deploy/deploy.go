@@ -99,13 +99,14 @@ type Options struct {
 }
 
 const (
-	ringSize      = 50
-	logTail       = 8 << 10
-	configTimeout = 2 * time.Minute
-	retagTimeout  = 10 * time.Second
-	listTimeout   = 30 * time.Second
-	removeTimeout = 30 * time.Second
-	versionLabel  = "org.opencontainers.image.version"
+	ringSize       = 50
+	logTail        = 8 << 10
+	configTimeout  = 2 * time.Minute
+	retagTimeout   = 10 * time.Second
+	listTimeout    = 30 * time.Second
+	inspectTimeout = 30 * time.Second
+	removeTimeout  = 30 * time.Second
+	versionLabel   = "org.opencontainers.image.version"
 )
 
 // Labels of every helper container. A helper outlives the agent that started it: they are how the next one finds it.
@@ -149,9 +150,14 @@ func New(ctx context.Context, o Options) *Runner {
 func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	r.mu.Lock()
 	prev, ok, err := r.replay(req)
+	busy := r.busy(req.Project)
 	r.mu.Unlock()
 	if ok || err != nil {
 		return prev, err
+	}
+	// Before Find: compose recreating the container leaves the service not running, or gone, for a moment.
+	if busy {
+		return Deploy{}, ErrBusy
 	}
 	t, ok, err := r.o.Inventory.Find(ctx, req.Project, req.Service)
 	if err != nil {
@@ -173,10 +179,8 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	if prev, ok, err := r.replay(req); ok || err != nil {
 		return prev, err
 	}
-	for _, d := range r.ring {
-		if d.Project == t.Project && !d.State.terminal() {
-			return Deploy{}, ErrBusy
-		}
+	if r.busy(t.Project) {
+		return Deploy{}, ErrBusy
 	}
 	d := &Deploy{
 		ID:            id,
@@ -192,6 +196,11 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	r.wg.Add(1)
 	go r.run(d, t, req)
 	return copyOf(d), nil
+}
+
+// busy tells whether project has a run in progress. r.mu is held.
+func (r *Runner) busy(project string) bool {
+	return slices.ContainsFunc(r.ring, func(d *Deploy) bool { return d.Project == project && !d.State.terminal() })
 }
 
 // replay finds the run req.RequestID started, if the ring still holds it. r.mu is held.
@@ -295,7 +304,11 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	if err != nil {
 		return "", Snapshot{}, fmt.Errorf("config: %w", err)
 	}
-	prev := r.imageID(ref)
+	prev, err := r.imageID(ref)
+	// Taken for absent, a rejected pull would keep the tag: retag has nothing to go back to.
+	if err != nil && req.ExpectVersion != "" {
+		return ref, Snapshot{}, fmt.Errorf("image before pull: %w", err)
+	}
 	pullCtx, pullCancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
 	err = r.helper(pullCtx, t, out, helperName(d, "pull"), "pull", t.Service)
 	pullCancel()
@@ -309,7 +322,9 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 		}
 		return ref, Snapshot{}, err
 	}
-	got, err := r.imageVersion(r.ctx, ref)
+	inspectCtx, inspectCancel := context.WithTimeout(r.ctx, inspectTimeout)
+	got, err := r.imageVersion(inspectCtx, ref)
+	inspectCancel()
 	if err != nil {
 		err = fmt.Errorf("inspect: %w", err)
 		if req.ExpectVersion != "" {
@@ -436,7 +451,11 @@ func (r *Runner) remove(name string) error {
 // `--pull missing`, the pull of the whole agent image would run inside configTimeout. Only a repo@digest is pulled:
 // a tag could name another image by now, an id cannot be pulled.
 func (r *Runner) helperPresent(out *tail) error {
-	if !strings.Contains(r.o.HelperImage, "@") || r.imageID(r.o.HelperImage) != "" {
+	if !strings.Contains(r.o.HelperImage, "@") {
+		return nil
+	}
+	// Unread counts as gone: a pull by digest too many does no harm.
+	if id, _ := r.imageID(r.o.HelperImage); id != "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.o.PullTimeout)
@@ -497,12 +516,17 @@ func (r *Runner) builtImage(ctx context.Context, d *Deploy, t inventory.Target, 
 }
 
 // imageID is the image ref points at now, empty when the ref is not present locally.
-func (r *Runner) imageID(ref string) string {
-	o, err := r.o.Docker.Run(r.ctx, docker.Env(), "image", "inspect", "--format", "{{.Id}}", ref)
-	if err != nil {
-		return ""
+func (r *Runner) imageID(ref string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, inspectTimeout)
+	defer cancel()
+	o, err := r.o.Docker.Run(ctx, docker.Env(), "image", "inspect", "--format", "{{.Id}}", ref)
+	if e, ok := errors.AsType[*docker.ExitError](err); ok && strings.Contains(strings.ToLower(e.Stderr), "no such image") {
+		return "", nil
 	}
-	return strings.TrimSpace(string(o.Stdout))
+	if err != nil {
+		return "", short(ctx, err)
+	}
+	return strings.TrimSpace(string(o.Stdout)), nil
 }
 
 // imageVersion reads the version label of the image that ref, a ref or an image id, names now; empty without one.

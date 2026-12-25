@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,15 +16,17 @@ import (
 	"time"
 
 	"github.com/trick77/ship/agent/internal/docker"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // Reasons a Target is not deployable, checked in this order.
 const (
-	ReasonSelf       = "self"                // the agent's own container
-	ReasonNotRunning = "not_running"         // a container of the service is not running
-	ReasonNoLabel    = "no_label"            // service lacks ship.deploy=true
-	ReasonOutside    = "outside_stacks"      // working dir not under the stacks dir
-	ReasonFiles      = "files_outside_stack" // a config or env file is not inside the working dir
+	ReasonSelf        = "self"                // the agent's own container
+	ReasonNotRunning  = "not_running"         // a container of the service is not running
+	ReasonNoLabel     = "no_label"            // service lacks ship.deploy=true
+	ReasonImageUnread = "image_unread"        // image inspect failed: compose's label or the image's, unknown
+	ReasonOutside     = "outside_stacks"      // working dir not under the stacks dir
+	ReasonFiles       = "files_outside_stack" // a config or env file is not inside the working dir
 )
 
 // DeployLabel opts a compose service in: ship.deploy=true.
@@ -71,6 +74,7 @@ type Reader struct {
 	StacksDir string
 	// Hostname is the agent's own (= its container's Config.Hostname); empty disables the self check.
 	Hostname string
+	Log      *slog.Logger // nil → slog.Default()
 }
 
 type container struct {
@@ -217,10 +221,15 @@ func (r Reader) images(ctx context.Context, groups map[key][]container) map[stri
 		return found
 	}
 	slices.Sort(ids)
-	out, _ := r.Docker.Run(ctx, docker.Env(), append([]string{"image", "inspect"}, ids...)...)
+	out, err := r.Docker.Run(ctx, docker.Env(), append([]string{"image", "inspect"}, ids...)...)
 	var imgs []image
-	if json.Unmarshal(out.Stdout, &imgs) != nil {
-		return found
+	if jsonErr := json.Unmarshal(out.Stdout, &imgs); err == nil {
+		err = jsonErr
+	}
+	// A caller that left kills the inspect: no fault of docker's.
+	if err != nil && ctx.Err() == nil {
+		cmp.Or(r.Log, slog.Default()).Warn("image inspect failed, services are listed without their image's data",
+			logging.Err(err))
 	}
 	for _, img := range imgs {
 		found[img.ID] = img
@@ -259,30 +268,34 @@ func (r Reader) target(g []container, images map[string]image) Target {
 		t.Version = img.Config.Labels[labelVersion]
 		t.Revision = img.Config.Labels[labelRevision]
 	}
-	t.Reason = r.reason(t, g, optedIn(l, img, inspected))
+	t.Reason = r.reason(t, g, labelReason(l, img, inspected))
 	t.Deployable = t.Reason == ""
 	return t
 }
 
-// optedIn reports whether the compose file set ship.deploy=true. Docker merges the image's labels into the
-// container's, so a label the image carries with the same value came from the image, not from compose: an image
+// labelReason is empty when the compose file set ship.deploy=true. Docker merges the image's labels into the
+// container's, so a label the image carries with the same value counts as the image's, not compose's: an image
 // must not opt a service in. An image that could not be inspected leaves the origin unknown: not opted in.
-func optedIn(labels map[string]string, img image, inspected bool) bool {
-	if labels[DeployLabel] != "true" || !inspected {
-		return false
+func labelReason(labels map[string]string, img image, inspected bool) string {
+	switch {
+	case labels[DeployLabel] != "true":
+		return ReasonNoLabel
+	case !inspected:
+		return ReasonImageUnread
+	case img.Config.Labels[DeployLabel] == "true":
+		return ReasonNoLabel
 	}
-	v, fromImage := img.Config.Labels[DeployLabel]
-	return !fromImage || v != labels[DeployLabel]
+	return ""
 }
 
-func (r Reader) reason(t Target, g []container, optedIn bool) string {
+func (r Reader) reason(t Target, g []container, label string) string {
 	switch {
 	case r.Hostname != "" && slices.ContainsFunc(g, func(c container) bool { return c.Config.Hostname == r.Hostname }):
 		return ReasonSelf
 	case t.State != "running":
 		return ReasonNotRunning
-	case !optedIn:
-		return ReasonNoLabel
+	case label != "":
+		return label
 	case r.StacksDir == "" || !below(t.WorkingDir, filepath.Clean(r.StacksDir)):
 		return ReasonOutside
 	case len(t.ConfigFiles) == 0 || !allBelow(t.ConfigFiles, t.WorkingDir) || !allBelow(t.EnvFiles, t.WorkingDir):

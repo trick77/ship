@@ -1,9 +1,11 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -342,15 +344,20 @@ func TestImageInspectFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := fixtureDocker(t)
 			d.replies["image"] = img
-			ts, err := Reader{Docker: d, StacksDir: "/srv/stacks"}.List(context.Background())
+			var logBuf bytes.Buffer
+			ts, err := Reader{Docker: d, StacksDir: "/srv/stacks", Log: slog.New(slog.NewTextHandler(&logBuf, nil))}.
+				List(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, tg := range ts {
 				// Without the image's labels the deploy label's origin is unknown: fail closed.
-				if tg.Digest != "" || tg.Version != "" || tg.Revision != "" || tg.ImageID == "" || tg.Reason != ReasonNoLabel {
+				if tg.Digest != "" || tg.Version != "" || tg.Revision != "" || tg.ImageID == "" || tg.Reason != ReasonImageUnread {
 					t.Errorf("target = %+v", tg)
 				}
+			}
+			if l := logBuf.String(); !strings.Contains(l, "level=WARN") || !strings.Contains(l, "err=") {
+				t.Errorf("log %q, want a warning with the cause", l)
 			}
 		})
 	}
@@ -360,20 +367,23 @@ func TestDeployLabelOrigin(t *testing.T) {
 	img := func(labels string) reply {
 		return reply{out: `[{"Id":"sha256:img","RepoDigests":[],"Config":{"Labels":` + labels + `}}]`}
 	}
+	unread := reply{err: &docker.ExitError{Code: 1, Stderr: "No such image"}}
 	cases := []struct {
 		name string
 		img  reply
+		c    ctr
 		want string
 	}{
-		{"only on the container", img(`{"org.opencontainers.image.version":"1"}`), ""},
-		{"image labels null", img(`null`), ""},
-		{"inherited from the image", img(`{"ship.deploy":"true"}`), ReasonNoLabel},
-		{"image says otherwise", img(`{"ship.deploy":"false"}`), ""},
-		{"image not inspected", reply{err: &docker.ExitError{Code: 1, Stderr: "No such image"}}, ReasonNoLabel},
+		{"only on the container", img(`{"org.opencontainers.image.version":"1"}`), ctr{}, ""},
+		{"image labels null", img(`null`), ctr{}, ""},
+		{"inherited from the image", img(`{"ship.deploy":"true"}`), ctr{}, ReasonNoLabel},
+		{"image says otherwise", img(`{"ship.deploy":"false"}`), ctr{}, ""},
+		{"image not inspected", unread, ctr{}, ReasonImageUnread},
+		{"image not inspected, no label", unread, ctr{deploy: "-"}, ReasonNoLabel},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ts, _ := listWith(t, Reader{StacksDir: "/srv/stacks"}, tc.img, ctr{})
+			ts, _ := listWith(t, Reader{StacksDir: "/srv/stacks", Log: slog.New(slog.DiscardHandler)}, tc.img, tc.c)
 			if len(ts) != 1 || ts[0].Reason != tc.want || ts[0].Deployable != (tc.want == "") {
 				t.Fatalf("targets = %+v, want reason %q", ts, tc.want)
 			}

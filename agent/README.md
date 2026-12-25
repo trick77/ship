@@ -32,7 +32,8 @@ that ref. `expect_version` set: after the pull, the ref's version label must mat
 the run fails and the ref is pointed back at the image it named before the pull (none when it was absent or is a
 digest), so no later `up` picks up the rejected pull; the same when the pulled image cannot be inspected, or when the
 pull itself fails or is cancelled after the ref moved, unless the ref then names an image of the expected version
-(another project's deploy may have pulled it).
+(another project's deploy may have pulled it). When docker cannot tell the image before the pull, the run fails
+without pulling (`image before pull: …`).
 After `up` the running image's label must match too (`pull_policy: always` pulls again), else, or when that image cannot
 be inspected (`after: inspect: …`), the run fails and the service stays on what `up` started.
 Stopping the agent fails a run that has not reached `up`; an `up` already running is left to finish. So is one that
@@ -50,7 +51,8 @@ A service is deployable when, checked in this order (`reason` otherwise):
 
 1. it is not the agent itself (`self`);
 2. it runs (`not_running`);
-3. it carries compose's labels and `ship.deploy=true` (`no_label`);
+3. it carries compose's labels and `ship.deploy=true` (`no_label`); `image_unread` when it does, but docker could not
+   inspect its image, so the label may be the image's: usually passing, the agent's log has the cause;
 4. its working dir is below `BACKEND_STACKS_DIR` (`outside_stacks`);
 5. its compose and env files are inside the working dir (`files_outside_stack`).
 
@@ -64,7 +66,8 @@ services:
       ship.deploy: "true"
 ```
 
-The label must be set in the compose file; a `ship.deploy` label baked into an image is ignored.
+The label must be set in the compose file. Never bake `ship.deploy=true` into an image: the agent cannot tell the two
+apart and reports `no_label`, even when the compose file sets it too.
 
 ## Environment
 

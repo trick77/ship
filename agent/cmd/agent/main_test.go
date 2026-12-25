@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trick77/ship/agent/internal/config"
 	"github.com/trick77/ship/agent/internal/docker"
 )
 
@@ -77,6 +78,18 @@ func TestServePortTakenLogsNoStart(t *testing.T) {
 	}
 }
 
+// The probe asks where the server listens: config.Load trims the value and takes a blank one as unset.
+func TestProbeAddr(t *testing.T) {
+	for in, want := range map[string]string{
+		"": config.DefaultAddr, " ": config.DefaultAddr, ":9090 ": ":9090", "127.0.0.1:9090": "127.0.0.1:9090",
+	} {
+		getenv := func(name string) string { return map[string]string{"BACKEND_ADDR": in}[name] }
+		if got := probeAddr(getenv); got != want {
+			t.Errorf("probeAddr with BACKEND_ADDR=%q = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestOwnImage(t *testing.T) {
 	out := func(s string) docker.Output { return docker.Output{Stdout: []byte(s)} }
 	const id = "sha256:6a586b8d"
@@ -105,6 +118,14 @@ func TestOwnImage(t *testing.T) {
 		{"started from the id: any digest", scripted{
 			"inspect --format": out(id + " " + id + "\n"),
 			"image inspect":    out(`["ghcr.io/trick77/ship-agent@sha256:bb"]`),
+		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
+		{"started from a short id: any digest", scripted{
+			"inspect --format": out(id + " 6a586b8d\n"),
+			"image inspect":    out(`["bogus-entry","ghcr.io/trick77/ship-agent@sha256:bb"]`),
+		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
+		{"re-tagged on the host: any digest", scripted{
+			"inspect --format": out(id + " agent:prod\n"),
+			"image inspect":    out(`["ghcr.io/trick77/ship-agent@sha256:bb","mirror.local/ship-agent@sha256:aa"]`),
 		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
 		{"digests unread: its id", scripted{"inspect --format": out(id + " ghcr.io/x/agent:1\n")}, id},
 	}
