@@ -94,8 +94,8 @@ exported when it was first started.
 ## Allowed callers
 
 `BACKEND_ALLOW_FROM=203.0.113.9,2001:db8::/64` lets in only these addresses, in addition to the token; anyone else
-gets 403. List the caller's IPv4 and IPv6 address: it may use either. Set it in the agent's `environment`; in `.env`
-alone it never reaches the container. The `started` log line names the active list as `allow_from`.
+gets 403. List the caller's IPv4 and IPv6 address: it may use either. With a compose file of your own, hand it on
+in the agent's `environment`: in `.env` alone it never reaches the container. The `started` log line names the active list as `allow_from`.
 
 The address is the one the proxy in front reports (the last `X-Forwarded-For` entry). Before setting it, read in the
 proxy's access log what it sees: docker's port forwarding can hide IPv6 callers behind the bridge's gateway address,
@@ -113,60 +113,20 @@ The login must stand in the file itself (`auths`): the helper has no credential 
 `credHelpers`). For ghcr.io use a token with `read:packages` and nothing else. A missing file fails every pull,
 public images too.
 
-## Example compose
+## Compose file
 
-```yaml
-# The agent's own stack: outside BACKEND_STACKS_DIR, or simply without the ship.deploy label.
-services:
-  agent:
-    image: ghcr.io/trick77/ship-agent:latest
-    restart: unless-stopped
-    user: "65532:65532"
-    # The docker socket's group: stat -c %g /var/run/docker.sock
-    group_add: ["${DOCKER_GID:?set DOCKER_GID in .env}"]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    environment:
-      # The host's zone, from TIMEZONE in .env.
-      TZ: ${TIMEZONE:-UTC}
-      BACKEND_STACKS_DIR: ${BACKEND_STACKS_DIR:?set BACKEND_STACKS_DIR in .env}
-      BACKEND_DEPLOY_TOKEN_FILE: /run/secrets/token
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./token:/run/secrets/token:ro
-    healthcheck:
-      test: ["CMD", "/agent", "-healthcheck"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
-    networks: [proxy]
-    labels:
-      traefik.enable: "true"
-      traefik.http.routers.ship-agent.rule: Host(`${PUBLIC_FQDN:?set PUBLIC_FQDN in .env}`) && PathPrefix(`/ship-agent/`)
-      traefik.http.routers.ship-agent.priority: "1000"
-      traefik.http.routers.ship-agent.entrypoints: websecure
-      traefik.http.routers.ship-agent.tls: "true"
-      # A host name no certificate of Traefik's covers (no wildcard for it): name the ACME resolver that
-      # issues one, e.g. a TLS-challenge resolver. Leave it out on a covered name.
-      # traefik.http.routers.ship-agent.tls.certresolver: tlschallenge
-      traefik.http.routers.ship-agent.middlewares: ship-agent-strip,ship-agent-ratelimit
-      # The agent serves /v1/…; Traefik strips the prefix.
-      traefik.http.middlewares.ship-agent-strip.stripprefix.prefixes: /ship-agent
-      # The agent has no rate limiter of its own.
-      traefik.http.middlewares.ship-agent-ratelimit.ratelimit.average: "10"
-      traefik.http.middlewares.ship-agent-ratelimit.ratelimit.burst: "20"
-      traefik.http.services.ship-agent.loadbalancer.server.port: "8080"
+[`compose.yaml`](compose.yaml) runs the agent behind Traefik, the same file on every host:
 
-networks:
-  proxy:
-    name: ${PROXY_NETWORK:-traefik}
-    external: true
+```sh
+curl -fsSLO https://raw.githubusercontent.com/trick77/ship/master/agent/compose.yaml
 ```
 
-`.env` next to it:
+This overwrites a `compose.yaml` already there: first move values written into it (`BACKEND_ALLOW_FROM`,
+`BACKEND_DOCKER_CONFIG_FILE`, the entrypoint, the certresolver) to `.env`, else they are silently off. Then
+`docker compose pull && docker compose up -d --wait`: without the pull an older cached image ignores new variables.
+Check `allow_from` in the `started` log line.
+
+`.env` next to it holds what differs:
 
 ```dotenv
 PUBLIC_FQDN=box.example.com
@@ -174,6 +134,11 @@ DOCKER_GID=988
 PROXY_NETWORK=traefik
 TIMEZONE=Europe/Zurich
 BACKEND_STACKS_DIR=/srv/stacks
+# optional
+BACKEND_ALLOW_FROM=203.0.113.9,2001:db8::1
+BACKEND_DOCKER_CONFIG_FILE=/root/.docker/config.json
+TRAEFIK_ENTRYPOINT=websecure
+TRAEFIK_CERTRESOLVER=letsencrypt
 ```
 
 `PUBLIC_FQDN`: the host's public name; the agent answers below `/ship-agent` on it.
@@ -182,8 +147,12 @@ BACKEND_STACKS_DIR=/srv/stacks
 `TIMEZONE`: a TZ database name, the zone of the API's timestamps, default UTC; log lines are always UTC.
 `BACKEND_STACKS_DIR`: the host directory your stacks live under, e.g. where their repos are checked out; no default,
 a service outside it is listed `outside_stacks`.
-Compose reads all five; the agent gets only `TIMEZONE` (as `TZ`) and `BACKEND_STACKS_DIR`, through `environment`. The token stays in the
-`token` file, not in `.env`, so it does not show in `docker inspect`.
+`BACKEND_ALLOW_FROM`, `BACKEND_DOCKER_CONFIG_FILE`: see "Allowed callers" and "Private images"; empty → off.
+`TRAEFIK_ENTRYPOINT`: Traefik's name for its TLS entrypoint, default `websecure`.
+`TRAEFIK_CERTRESOLVER`: the ACME resolver that issues the host name's certificate, e.g. a TLS-challenge resolver.
+Leave it out when a certificate of Traefik's already covers the name (a wildcard).
+
+The token stays in the `token` file, not in `.env`, so it does not show in `docker inspect`.
 
 `./token` readable by uid 65532.
 First start and the check below, as root:
