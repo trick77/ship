@@ -1116,6 +1116,80 @@ func TestNoRequestIDStaysBusy(t *testing.T) {
 	r.Wait()
 }
 
+// Compose recreating the container leaves the service briefly not running, or gone: a second request still gets busy.
+func TestBusyWhileRecreating(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	d := &fakeDocker{steps: happySteps()}
+	d.steps["up"] = do(func(context.Context, []string) error {
+		close(started)
+		<-release
+		return nil
+	})
+	f := newFinder()
+	f.after = func(p string) inventory.Target {
+		tg := targetAfter(p)
+		tg.Deployable, tg.Reason = false, inventory.ReasonNotRunning
+		return tg
+	}
+	r := newRunner(t, d, f, nil)
+	if _, err := r.Start(context.Background(), Request{Project: "p", Service: "app"}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Done(t, "up", started)
+	for _, service := range []string{"app", "gone"} {
+		_, err := r.Start(context.Background(), Request{Project: "p", Service: service, RequestID: "req-" + service})
+		if !errors.Is(err, ErrBusy) {
+			t.Errorf("%s during the recreate: %v, want busy", service, err)
+		}
+	}
+	if _, err := r.Start(context.Background(), Request{Project: "q", Service: "gone"}); !errors.Is(err, ErrUnknown) {
+		t.Errorf("another project: %v, want unknown", err)
+	}
+	close(release)
+	r.Wait()
+}
+
+// Without the image before the pull there is no way back from a rejected one: the pull does not start.
+func TestImageBeforePullUnread(t *testing.T) {
+	for _, tc := range []struct {
+		expect, want string
+		state        State
+		pulls        int
+	}{
+		{"1.4.0", "image before pull: exit status 1: daemon hiccup", Failed, 0},
+		{"", "", Done, 1},
+	} {
+		t.Run("expect "+tc.expect, func(t *testing.T) {
+			d := &fakeDocker{steps: happySteps()}
+			d.steps["id"] = reply("", &docker.ExitError{Code: 1, Stderr: "daemon hiccup"})
+			got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app", ExpectVersion: tc.expect})
+			if got.State != tc.state || got.Error != tc.want || len(d.called("pull")) != tc.pulls {
+				t.Fatalf("got %+v, pulls %v", got, d.called("pull"))
+			}
+		})
+	}
+}
+
+// A hung docker call without a timeout would lock its project until the agent restarts.
+func TestImageInspectsHaveDeadline(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	for _, k := range []string{"id", "inspect"} {
+		s := d.steps[k]
+		d.steps[k] = func(ctx context.Context, args []string) (docker.Output, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				t.Errorf("%v runs without a timeout", args)
+			}
+			return s(ctx, args)
+		}
+	}
+	r := New(t.Context(), Options{Docker: d, Inventory: newFinder(), HelperImage: "ghcr.io/x/agent@sha256:aa",
+		Log: slog.New(slog.DiscardHandler)})
+	got := run(t, r, Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"})
+	if got.State != Done || len(d.called("id")) != 2 || len(d.called("inspect")) != 1 {
+		t.Fatalf("got %+v, calls %v", got, d.calls)
+	}
+}
+
 // gateFinder holds every Find until release closes, after announcing itself on arrived.
 type gateFinder struct {
 	arrived chan struct{}

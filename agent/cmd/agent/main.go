@@ -18,6 +18,7 @@ import (
 	"github.com/trick77/ship/agent/internal/deploy"
 	"github.com/trick77/ship/agent/internal/docker"
 	"github.com/trick77/ship/agent/internal/inventory"
+	"github.com/trick77/ship/kit/env"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
@@ -27,16 +28,18 @@ func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe the running agent's /healthz and exit")
 	flag.Parse()
 	if *healthcheck {
-		addr := os.Getenv("BACKEND_ADDR")
-		if addr == "" {
-			addr = config.DefaultAddr
-		}
-		os.Exit(httpx.Healthcheck(httpx.LocalURL(addr, "/healthz")))
+		os.Exit(httpx.Healthcheck(httpx.LocalURL(probeAddr(os.Getenv), "/healthz")))
 	}
 	if err := serve(); err != nil {
 		slog.Error("agent failed", logging.Err(err))
 		os.Exit(1)
 	}
+}
+
+// probeAddr is the address the server listens on, read as config.Load does. That alone: another setting's fault must
+// not fail the probe.
+func probeAddr(getenv func(string) string) string {
+	return env.New(getenv).String("BACKEND_ADDR", config.DefaultAddr)
 }
 
 func setupLog(level string) (*slog.Logger, error) {
@@ -72,7 +75,7 @@ func serve() error {
 		}
 	}
 
-	inv := inventory.Reader{Docker: cli, StacksDir: cfg.StacksDir, Hostname: host}
+	inv := inventory.Reader{Docker: cli, StacksDir: cfg.StacksDir, Hostname: host, Log: log}
 	runner := deploy.New(ctx, deploy.Options{
 		Docker: cli, Inventory: inv, HelperImage: helper, Socket: cfg.Socket,
 		DockerLogin: cfg.DockerLogin, WaitTimeout: cfg.WaitTimeout, Log: log,
@@ -117,7 +120,6 @@ func ownImage(ctx context.Context, cli docker.Runner, env []string, container st
 		return "", errors.New("docker printed none")
 	}
 	id, repo := f[0], ""
-	// Started from an id: Config.Image names no repo, any digest of the image will do.
 	if len(f) > 1 && f[1] != id && !strings.HasPrefix(f[1], "sha256:") {
 		repo = docker.Repo(f[1])
 	}
@@ -131,12 +133,19 @@ func ownImage(ctx context.Context, cli docker.Runner, env []string, container st
 			logging.Err(err))
 		return id, nil
 	}
+	// Started from an id (a short one too) or a local re-tag, Config.Image names no repo of the image: any digest of
+	// it will do, all name the same image.
+	ref := id
 	for _, d := range digests {
-		if r, _, ok := strings.Cut(d, "@"); ok && (repo == "" || docker.Repo(r) == repo) {
+		r, _, ok := strings.Cut(d, "@")
+		if ok && docker.Repo(r) == repo {
 			return d, nil
 		}
+		if ok && ref == id {
+			ref = d
+		}
 	}
-	return id, nil
+	return ref, nil
 }
 
 // daemonName is the docker host's name for the inventory: inside a container os.Hostname() is the container id.
