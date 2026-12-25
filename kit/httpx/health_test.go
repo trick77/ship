@@ -308,6 +308,9 @@ func TestHealthOnlyLocal(t *testing.T) {
 		{"127.0.0.1:40000", "X-Forwarded-For", 404},
 		{"127.0.0.1:40000", "Forwarded", 404},
 		{"127.0.0.1:40000", "X-Real-Ip", 404},
+		{"127.0.0.1:40000", "Via", 404},
+		{"127.0.0.1:40000", "X-Forwarded-Host", 404},
+		{"127.0.0.1:40000", "X-Forwarded-Proto", 404},
 	} {
 		for _, path := range []string{"/healthz", "/readyz"} {
 			r := httptest.NewRequest(http.MethodGet, path, nil)
