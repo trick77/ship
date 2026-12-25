@@ -299,6 +299,9 @@ func TestSplitStatements(t *testing.T) {
 			[]string{"SELECT 1", "CREATE TRIGGER t BEGIN a; END;", "SELECT 2"}},
 		{"-- +goose StatementBegin\nBEGIN a; b;", []string{"BEGIN a; b;"}},
 		{"-- +goose StatementBegin\n-- none\n-- +goose StatementEnd\n", nil},
+		{"SELECT 1;\n  -- +goose StatementBegin\n  CREATE TRIGGER t BEGIN a; END;\n\t-- +goose StatementEnd\nSELECT 2;",
+			[]string{"SELECT 1", "CREATE TRIGGER t BEGIN a; END;", "SELECT 2"}},
+		{" -- +goose StatementBegin\nBEGIN a; b;", []string{"BEGIN a; b;"}},
 		{"SELECT 1; -- see -- +goose StatementBegin\nSELECT 2;", []string{"SELECT 1", "-- see -- +goose StatementBegin\nSELECT 2"}},
 	} {
 		if got := splitStatements(tt.in); !reflect.DeepEqual(got, tt.want) {
