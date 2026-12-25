@@ -154,6 +154,36 @@ func TestEnsureHook(t *testing.T) {
 	ensureHook(dir)
 }
 
+// init -diff writes nothing, the hook included, nor does a call refused for its arguments; init itself installs it.
+func TestRun_whenInitDiff_thenNoHook(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("CI", "")
+	if out, err := gitInit(dir); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := os.WriteFile("ship.yaml", []byte("visibility: private\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("go.mod", []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"init", "-diff"}, false},
+		{[]string{"init", "x"}, false},
+		{[]string{"init"}, true},
+	} {
+		_ = run(tc.args) // what init says about this bare repo is not the point
+		_, err := os.Stat(filepath.Join(".git", "hooks", "pre-push"))
+		if got := err == nil; got != tc.want {
+			t.Errorf("%v: hook %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
 func TestReleaseOptions(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

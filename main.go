@@ -82,11 +82,8 @@ func run(args []string) error {
 		return err
 	}
 	switch args[0] {
-	case "check", "conform", "init":
-		ensureHook(root)
-	}
-	switch args[0] {
 	case "check":
+		ensureHook(root)
 		c, err := config.Load(root)
 		if err != nil {
 			return err
@@ -201,6 +198,9 @@ func conformCmd(root, name string, args []string) error {
 	}
 	if fs.NArg() > 0 || name == "conform" && *diff || name == "init" && *fix {
 		return fmt.Errorf("%s: unexpected arguments %v", name, args)
+	}
+	if !*diff { // -diff writes nothing
+		ensureHook(root)
 	}
 	c, err := config.Load(root)
 	if err != nil {
