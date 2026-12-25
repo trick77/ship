@@ -1,14 +1,13 @@
 package check
 
 import (
-	"errors"
 	"fmt"
-	"os/exec"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/trick77/ship/internal/gitx"
+	"github.com/trick77/ship/internal/release"
 )
 
 // images are docs only outside ui.dir: anything inside is build input.
@@ -39,23 +38,17 @@ func (r runner) docsOnly() (bool, error) {
 	return true, nil
 }
 
-// isDoc reports whether p (repo-relative, as git spells it) is a doc by its path: LICENSE, Markdown or an image,
-// outside ui.dir and ui.embed (a UI imports its .md and images, the embed is the Go side's build input) and outside
-// testdata/ (tests read it: kit/schemadoc's fixture.md).
+// isDoc reports whether p (repo-relative, as git spells it) is a doc by its path: LICENSE, Markdown or an image, no
+// input of the UI (release.UIInput) and outside testdata/ (tests read it: kit/schemadoc's fixture.md).
 func (r runner) isDoc(p string) bool {
 	if strings.HasPrefix(p, "testdata/") || strings.Contains(p, "/testdata/") {
 		return false
 	}
-	if u := r.c.UI; u != nil && (under(u.Dir, p) || u.Embed != "" && under(u.Embed, p)) {
+	if release.UIInput(r.c, p) {
 		return false
 	}
 	ext := strings.ToLower(path.Ext(p))
 	return path.Base(p) == "LICENSE" || ext == ".md" || images[ext]
-}
-
-// under reports whether p lies in dir, both repo-relative and clean; "." holds everything.
-func under(dir, p string) bool {
-	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
 }
 
 // readByCode names a file that reads one of docs, "" for none: a file other than Markdown or LICENSE naming a doc
@@ -63,12 +56,12 @@ func under(dir, p string) bool {
 // pattern matching one (a dir or glob). Tracked and untracked, non-ignored files; a name may match too much, which
 // only costs a whole gate.
 func (r runner) readByCode(docs []string) (string, error) {
-	args := []string{"grep", "-l", "-z", "-I", "-F", "--untracked"}
+	args := []string{"grep", "--no-color", "-l", "-z", "-I", "-F", "--untracked"}
 	for _, d := range docs {
 		args = append(args, "-e", path.Base(d))
 	}
-	named, err := grep(r.root, append(args, "--", ".", ":(exclude,icase)*.md", ":(exclude)LICENSE")...)
-	switch {
+	named, err := gitx.GitZ(r.root, append(args, "--", ".", ":(exclude,icase)*.md", ":(exclude)LICENSE")...)
+	switch err = gitx.NilIfNoMatch(err); {
 	case err != nil:
 		return "", err
 	case len(named) == 1:
@@ -76,54 +69,9 @@ func (r runner) readByCode(docs []string) (string, error) {
 	case len(named) > 1:
 		return fmt.Sprintf("%s (and %d more)", named[0], len(named)-1), nil
 	}
-	// -z: "file NUL line", one match per line.
-	out, err := gitx.Git(r.root, "grep", "-z", "-I", "--untracked", "-E", `^[[:space:]]*//go:embed[[:space:]]`,
-		"--", "*.go")
-	if err != nil {
-		return "", nilIfNoMatch(err)
+	by, err := gitx.EmbeddedBy(r.root, docs)
+	if err != nil || len(by) == 0 {
+		return "", err
 	}
-	for _, m := range strings.Split(out, "\n") {
-		file, line, _ := strings.Cut(m, "\x00")
-		for _, d := range docs {
-			if embeds(path.Dir(file), line, d) {
-				return file + " (//go:embed)", nil
-			}
-		}
-	}
-	return "", nil
-}
-
-// grep runs git grep -z -l, whose exit 1 is no match, not a failure.
-func grep(root string, args ...string) ([]string, error) {
-	out, err := gitx.GitZ(root, args...)
-	return out, nilIfNoMatch(err)
-}
-
-// noMatch reports whether err is git grep's exit 1: nothing matched.
-func noMatch(err error) bool {
-	var ee *exec.ExitError
-	return errors.As(err, &ee) && ee.ExitCode() == 1
-}
-
-func nilIfNoMatch(err error) error {
-	if noMatch(err) {
-		return nil
-	}
-	return err
-}
-
-// embeds reports whether the //go:embed line of a Go file in dir takes doc: a pattern (quoted or not, all: or not)
-// matching doc or a dir above it, which go:embed takes whole.
-func embeds(dir, line, doc string) bool {
-	_, pats, _ := strings.Cut(strings.TrimSpace(line), "//go:embed")
-	for _, p := range strings.Fields(pats) {
-		p = strings.TrimPrefix(strings.Trim(p, "\"`"), "all:")
-		pat := path.Join(dir, p)
-		for d := doc; d != "." && d != "/"; d = path.Dir(d) {
-			if ok, _ := path.Match(pat, d); ok {
-				return true
-			}
-		}
-	}
-	return false
+	return by[0] + " (//go:embed)", nil
 }

@@ -113,6 +113,14 @@ func TestDocsOnly(t *testing.T) {
 			docGit(t, dir, "update-ref", "refs/remotes/origin/master", "HEAD")
 			writeFile(t, dir, "lib/static/img/logo.png", "png")
 		}, false},
+		{"image a go:embed dir takes, color.ui=always", func(t *testing.T, dir string) {
+			docGit(t, dir, "config", "color.ui", "always")
+			writeFile(t, dir, "lib/embed.go", "package lib\n\nimport \"embed\"\n\n//go:embed static\nvar static embed.FS\n")
+			docGit(t, dir, "add", "-A")
+			docGit(t, dir, "commit", "-qm", "lib: static")
+			docGit(t, dir, "update-ref", "refs/remotes/origin/master", "HEAD")
+			writeFile(t, dir, "lib/static/img/logo.png", "png")
+		}, false},
 		{"image beside a go:embed it is not in", func(t *testing.T, dir string) {
 			writeFile(t, dir, "lib/embed.go", "package lib\n\nimport \"embed\"\n\n//go:embed static/*.html\nvar static embed.FS\n")
 			docGit(t, dir, "add", "-A")

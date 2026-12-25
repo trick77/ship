@@ -61,6 +61,57 @@ func TestRunAuto_whenDocsOnly_thenSkipped(t *testing.T) {
 	}
 }
 
+// A doc the build takes in changes what consumers get; one that code or a test merely names does not.
+func TestRunAuto_whenDocIsBuildInput_thenReleased(t *testing.T) {
+	const embed = "package main\n\nimport _ \"embed\"\n\n//go:embed help/a.md\nvar help string\n"
+	for _, tc := range []struct {
+		name, yaml, doc, reader, body string
+		released                      bool
+	}{
+		{"embedded", "", "help/a.md", "help.go", embed, true},
+		{"embedded by its dir", "", "help/a.md", "help.go", strings.Replace(embed, "help/a.md", "all:help", 1), true},
+		{"embedded by a test", "", "help/a.md", "help_test.go", embed, false},
+		{"beside the embed", "", "help/b.md", "help.go", embed, false},
+		{"named in a comment", "", "README.md", "doc.go", "// See README.md.\npackage main\n", false},
+		{"in ui.dir", "ui: {}\n", "ui/src/help.md", "doc.go", "package main\n", true},
+		{"outside ui.dir", "ui: {}\n", "docs/help.md", "doc.go", "package main\n", false},
+		// Everything lies in a UI at the root, its README too.
+		{"ui.dir is the root", "ui:\n  dir: .\n", "README.md", "doc.go", "package main\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, git := shipTagged(t, "lib: add")
+			commit := func(p, body, msg string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(work, p)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(work, p), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git("add", p)
+				git("commit", "-q", "-m", msg)
+			}
+			commit("help/a.md", "one\n", "help: add")
+			commit(tc.reader, tc.body, "help: read")
+			git("tag", "v1.2.0")
+			commit(tc.doc, "two\n", "help: reword")
+			git("push", "-q", "--no-verify", "origin", "master", "v1.2.0")
+			c, err := config.Parse([]byte("tag_prefix: v\n" + tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := capture(t, func() error { return Run(work, c, Options{Bump: Auto, DryRun: true}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(out, "1.2.0 -> 1.2.1 (auto: patch)"); got != tc.released ||
+				got == strings.Contains(out, "SKIPPED: only docs") {
+				t.Errorf("released %v, want %v\n%s", got, tc.released, out)
+			}
+		})
+	}
+}
+
 func TestRunAuto_whenCode_thenPatch(t *testing.T) {
 	out, err := runAuto(t, autoClone(t, "lib.go", "lib: add"))
 	if err != nil || !strings.Contains(out, "1.0.0 -> 1.0.1 (auto: patch)") || !strings.Contains(out, "--notes **lib**\n- add") {

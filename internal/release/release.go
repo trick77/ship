@@ -197,7 +197,7 @@ func Run(root string, c *config.Config, o Options) error {
 		bump = "minor"
 	}
 	if o.Bump == Auto && prevCommit != "" {
-		if shipped, err := shippedSince(root, prevCommit, paths); err != nil {
+		if shipped, err := shippedSince(root, c, prevCommit, paths); err != nil {
 			return err
 		} else if !shipped {
 			return skipped("only docs, tests or fixtures changed since %s", shortSHA(prevCommit))

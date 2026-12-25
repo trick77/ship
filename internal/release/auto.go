@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
 )
 
@@ -13,26 +14,53 @@ import (
 // `Release: minor` or `Release: major` line (subject.Release). Nothing shipped since: no release.
 const Auto = "auto"
 
-// Shipped reports whether a change to path p reaches consumers: docs, tests and fixtures do not. A deny-list, so an
-// unknown file releases rather than ships untagged.
+// Shipped reports whether a change to path p reaches consumers, by the path alone: docs, tests and fixtures do not. A
+// deny-list, so an unknown file releases rather than ships untagged. A doc may still be build input (shippedSince).
 func Shipped(p string) bool {
-	switch {
-	case strings.HasSuffix(p, ".md"), path.Base(p) == "LICENSE", strings.HasSuffix(p, "_test.go"),
-		strings.HasPrefix(p, "testdata/"), strings.Contains(p, "/testdata/"):
-		return false
-	}
-	return true
+	return !testOnly(p) && !strings.HasSuffix(p, ".md") && path.Base(p) != "LICENSE"
 }
 
-// shippedSince reports whether a file consumers get changed between prev and HEAD, within paths (scope; none: the
-// whole repo). --no-renames: a shipped file
-// moved into testdata/ is a deletion of a shipped path, which a rename would hide behind its new name.
-func shippedSince(root, prev string, paths []string) (bool, error) {
+func testOnly(p string) bool {
+	return strings.HasSuffix(p, "_test.go") || strings.HasPrefix(p, "testdata/") || strings.Contains(p, "/testdata/")
+}
+
+// UIInput reports whether p (repo-relative, as git spells it) lies in ui.dir or ui.embed: build input whatever its
+// name, a UI imports its .md and images, the embed is the Go side's.
+func UIInput(c *config.Config, p string) bool {
+	u := c.UI
+	return u != nil && (under(u.Dir, p) || u.Embed != "" && under(u.Embed, p))
+}
+
+// under reports whether p lies in dir, both repo-relative and clean; "." holds everything.
+func under(dir, p string) bool {
+	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// shippedSince reports whether a file consumers get changed between prev and HEAD, within paths (Scope; none: the
+// whole repo). --no-renames: a shipped file moved into testdata/ is a deletion of a shipped path, which a rename
+// would hide behind its new name. A doc ships as build input: in the UI (not one at the root, whose dir holds every
+// README), or embedded by a Go file that ships. A mere mention, which makes check run whole, is none: some comment
+// names README.md in every repo, and docs alone must not release.
+func shippedSince(root string, c *config.Config, prev string, paths []string) (bool, error) {
 	files, err := gitx.GitZ(root, append([]string{"diff", "--name-only", "--no-renames", "-z", prev, "HEAD", "--"}, paths...)...)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(files, Shipped), nil
+	var docs []string
+	for _, f := range files {
+		switch {
+		case testOnly(f):
+		case Shipped(f), c.UI != nil && c.UI.Dir != "." && UIInput(c, f):
+			return true, nil
+		default:
+			docs = append(docs, f)
+		}
+	}
+	if len(docs) == 0 {
+		return false, nil
+	}
+	by, err := gitx.EmbeddedBy(root, docs)
+	return slices.ContainsFunc(by, Shipped), err
 }
 
 // shortSHA is a sha cut for messages.
