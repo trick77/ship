@@ -31,21 +31,23 @@ func nested(c *config.Config, dir string) (*config.Config, string, error) {
 	return &n, d, nil
 }
 
-// scope is the pathspecs a release covers, nil for the whole repo: its module dir minus the go.modules below it, each
-// released on its own (kit's release ignores kit/auth/, the root's every one, wherever go.dir is). The root's own
-// scope stays the whole repo (ui/, Containerfile, workflows ship too), only the modules' dirs cut out; with images
+// Scope is the pathspecs the release of dir ("" the repo's own, else one of go.modules) covers, nil for the whole
+// repo; check reads the branch's `Release:` lines by it too, so both judge the same commits. A module's: its dir
+// minus the go.modules below it, each released on its own (kit's release ignores kit/auth/, the root's every one,
+// wherever go.dir is). The root's own scope stays the whole repo (ui/, Containerfile, workflows ship too), only the modules' dirs cut out; with images
 // of its own nothing is cut out, a build context may copy any dir. A module's images see its dir and their
 // Containerfiles only: what else their context copies rebuilds them with the module's next change. go.modules, not
 // the go.mod files in the tree: check fails a nested module not listed, and a testdata fixture's go.mod is no module
 // of its own.
-func scope(c *config.Config, dir string) []string {
-	if dir == "" && len(c.Images) > 0 {
+func Scope(c *config.Config, dir string) []string {
+	images := c.ImagesOf(dir)
+	if dir == "" && len(images) > 0 {
 		return nil
 	}
 	paths := []string{"."}
 	if dir != "" {
 		paths = []string{dir}
-		for _, im := range c.Images {
+		for _, im := range images {
 			if f := path.Clean(im.Containerfile); !strings.HasPrefix(f, dir+"/") && !slices.Contains(paths, f) {
 				paths = append(paths, f)
 			}

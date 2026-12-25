@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/ship/internal/cover"
 	"github.com/trick77/ship/internal/gitx"
 	"github.com/trick77/ship/internal/pins"
+	"github.com/trick77/ship/internal/release"
 	"github.com/trick77/ship/internal/subject"
 )
 
@@ -255,12 +256,19 @@ func (r runner) subjects() error {
 	if err != nil {
 		return err
 	}
-	messages, err := gitx.Messages(r.root, rng)
-	if err != nil {
-		return err
-	}
-	if _, _, err := subject.Release(messages); err != nil {
-		return fmt.Errorf("release lines (reword: %s): %w", r.reword(), err)
+	// Per release, as release auto reads them: a note in the root's commits is not in a nested module's release.
+	for _, dir := range append([]string{""}, r.c.Go.Modules...) {
+		messages, err := gitx.Messages(r.root, rng, release.Scope(r.c, dir)...)
+		if err != nil {
+			return err
+		}
+		if _, _, err := subject.Release(messages); err != nil {
+			of := ""
+			if dir != "" {
+				of = " of " + dir
+			}
+			return fmt.Errorf("release lines%s (reword: %s): %w", of, r.reword(), err)
+		}
 	}
 	what := "commits"
 	if r.noBase {
@@ -606,9 +614,6 @@ func (r runner) vuln() error {
 //go:embed golangci.yaml
 var golangciConfig string
 
-// golangciNames are the config files golangci-lint looks up itself, in its working dir and each parent.
-var golangciNames = []string{".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"}
-
 // lint runs golangci-lint in every module with the repo's own config when one sits between the module and the repo
 // root (golangci's own lookup; conform decides whether a repo may keep one), else with the embedded family config.
 // --allow-serial-runners: concurrent checks on one machine wait for golangci's lock rather than fail.
@@ -633,7 +638,7 @@ func (r runner) lint() error {
 func (r runner) ownGolangci(dir string) string {
 	root := filepath.Clean(r.root)
 	for d := filepath.Join(root, dir); ; d = filepath.Dir(d) {
-		for _, n := range golangciNames {
+		for _, n := range config.GolangciNames {
 			if p := filepath.Join(d, n); fileExists(p) {
 				return p
 			}
