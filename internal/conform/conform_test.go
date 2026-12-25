@@ -493,6 +493,11 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 			[]string{"FAIL ui: ui/package.json: unexpected end of JSON input"}},
 		{"golangci", appShip, func(r *repo) { r.write("backend/.golangci.yml", "") },
 			[]string{"FAIL golangci: own golangci-lint config: ship's is the family's (backend/.golangci.yml)"}},
+		{"golangci toml and json", appShip, func(r *repo) {
+			r.write("backend/.golangci.toml", "")
+			r.write(".golangci.json", "{}\n")
+		}, []string{"FAIL golangci: own golangci-lint config: ship's is the family's (.golangci.json)",
+			"FAIL golangci: own golangci-lint config: ship's is the family's (backend/.golangci.toml)"}},
 		{"gomod", appShip, func(r *repo) { r.edit("backend/go.mod", "go 1.27.1", "go 1.27") },
 			[]string{"FAIL gomod: go 1.27: want x.y.z (backend/go.mod)"}},
 		{"kit missing", appShip, func(r *repo) { r.edit("backend/go.mod", "github.com/trick77/ship/kit", "example.com/other") },
@@ -1279,6 +1284,10 @@ func TestModel_whenRowTypes_thenFindingsByDeclaringFile(t *testing.T) {
 		"ME is a row type (scanned at plain/more.go:50), declare it in model.go (plain/more.go)",
 		"TB is a row type (scanned at plain/more.go:12), declare it in model.go (plain/more.go)",
 		"P is a row type (scanned at plain/plain.go:9), declare it in model.go (plain/plain.go)",
+		"CA is a row type (scanned at plain/shared.go:25), declare it in model.go (plain/shared.go)",
+		"CB is a row type (scanned at plain/shared.go:28), declare it in model.go (plain/shared.go)",
+		"SA is a row type (scanned at plain/shared.go:32), declare it in model.go (plain/shared.go)",
+		"SB is a row type (scanned at plain/shared.go:34), declare it in model.go (plain/shared.go)",
 		"CF is a row type (scanned at plain/third.go:51), declare it in model.go (plain/third.go)",
 		"FW is a row type (scanned at plain/third.go:72), declare it in model.go (plain/third.go)",
 		"IB is a row type (scanned at plain/third.go:6), declare it in model.go (plain/third.go)",
@@ -1319,7 +1328,8 @@ func TestModel_whenLoadFails_thenOneFinding(t *testing.T) {
 func TestModel_whenSchemaDocAliasedInModule_thenOK(t *testing.T) {
 	r := fixture(t, "model/rows")
 	for _, f := range []string{"store/legacy.go", "store/nested.go", "store/rec.go", "api/api.go", "bad/model.go",
-		"plain/plain.go", "plain/wrap.go", "plain/flow.go", "plain/builder.go", "plain/more.go", "plain/third.go", "store/named.go"} {
+		"plain/plain.go", "plain/wrap.go", "plain/flow.go", "plain/builder.go", "plain/more.go", "plain/shared.go", "plain/third.go",
+		"store/named.go"} {
 		r.remove(f)
 	}
 	r.edit("store/model.go", "Table: Tags", "Table: tags")
@@ -1376,6 +1386,26 @@ func TestDockerignore_whenRootUI_thenRenderedLinesPass(t *testing.T) {
 	r.write(scaffold.Ignore, "*\n")
 	if fs := newEnv(r.dir, r.config(ship), r.opts).dockerignore().findings; len(fs) != 2 {
 		t.Errorf("findings %v, want node_modules and dist", fs)
+	}
+}
+
+// The findings follow the job names: the same FAIL lines in the same order on every run.
+func TestForeignCleanup_whenManyJobs_thenOrderedByJobName(t *testing.T) {
+	var wf strings.Builder
+	var want []string
+	wf.WriteString("on: push\njobs:\n")
+	for i := range 30 {
+		a := cleanupActions[i%len(cleanupActions)]
+		fmt.Fprintf(&wf, "  job%02d:\n    steps:\n      - uses: %s@v1\n", i, a)
+		want = append(want, "image cleanup by "+a+": use the cleanup-images caller")
+	}
+	r := newRepo(t, map[string]string{".github/workflows/prune.yaml": wf.String()})
+	var got []string
+	for _, f := range newEnv(r.dir, r.config(""), r.opts).foreignCleanup() {
+		got = append(got, f.what)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
