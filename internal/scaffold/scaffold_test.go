@@ -615,6 +615,39 @@ func TestFiles_whenOwnTargetsOutsideBlock_thenManual(t *testing.T) {
 	}
 }
 
+// A block with a marker missing is fixed by hand: a second one added beside it would, on the next run, end the first
+// and take the repo's lines in between with it.
+func TestFiles_whenBlockMarkersUnpaired_thenManual(t *testing.T) {
+	c := parse(t, "images:\n  - {}\nui: {}\n")
+	for name, tc := range map[string]struct {
+		body   string
+		manual bool
+	}{
+		"no end":           {Begin + "\nx\nown\n", true},
+		"no begin":         {"x\n" + End + "\nown\n", true},
+		"end before begin": {End + "\nown\n" + Begin + "\n", true},
+		"begin twice":      {Begin + "\nx\nown\n" + Begin + "\ny\n" + End + "\n", true},
+		"paired":           {"own\n" + Begin + "\nx\n" + End + "\nown\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, p := range []string{Makefile, Ignore, GitIgnore} {
+				write(t, dir, p, tc.body)
+			}
+			files, err := Files(dir, c, Facts{Repo: "r", Visibility: "public"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{Makefile, Ignore, GitIgnore} {
+				f := byPath(t, files, p)
+				if got := strings.Contains(f.Manual, "marker"); got != tc.manual || got != (f.Want == nil) {
+					t.Errorf("%s: manual %q, want:\n%s", p, f.Manual, f.Want)
+				}
+			}
+		})
+	}
+}
+
 // kit and toolkit are v0.x: one group, before the catch-alls, in go.dir's entry and every nested module's.
 const gomodGroups = `    groups:
       # kit and toolkit are ours and v0.x: a minor may break. One PR for both,

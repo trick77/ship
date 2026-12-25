@@ -354,19 +354,27 @@ func lineStart(s, prefix string) int {
 	return -1
 }
 
-func replaceBlock(have []byte, block string) ([]byte, bool) {
+// replaceBlock is have with its owned block replaced, or why ship cannot (Manual); neither when have has no block. A
+// marker without its other half, or a second begin before the end, leaves open where the block stops: replaced or
+// added to, the repo's own lines would sooner or later count as the block's and go.
+func replaceBlock(have []byte, block string) (want []byte, manual string) {
+	s := string(have)
 	i, j, ok := blockRange(have)
-	if !ok {
-		return nil, false
+	if !ok && lineStart(s, Begin) < 0 && lineStart(s, End) < 0 {
+		return nil, ""
 	}
-	return slices.Concat(have[:i], []byte(block), have[j:]), true
+	if !ok || lineStart(s[i+len(Begin):j], Begin) >= 0 {
+		return nil, fmt.Sprintf("unpaired %s/%s marker: where the block ends is unknown; delete the marker and what is "+
+			"left of the block, then ship init", Begin, End)
+	}
+	return slices.Concat(have[:i], []byte(block), have[j:]), ""
 }
 
 // prepend puts the block first: a .dockerignore allowlist (`*`) must come before the repo's own lines, later
 // lines win.
 func prepend(have []byte, block string) ([]byte, string) {
-	if b, ok := replaceBlock(have, block); ok {
-		return b, ""
+	if b, manual := replaceBlock(have, block); b != nil || manual != "" {
+		return b, manual
 	}
 	if len(have) == 0 {
 		return []byte(block), ""
@@ -377,8 +385,8 @@ func prepend(have []byte, block string) ([]byte, string) {
 // appendBlock adds the block last, so the Makefile's default goal stays the repo's. Targets of the same name
 // outside the block would override each other: those are moved by hand.
 func appendBlock(have []byte, block string) ([]byte, string) {
-	if b, ok := replaceBlock(have, block); ok {
-		return b, ""
+	if b, manual := replaceBlock(have, block); b != nil || manual != "" {
+		return b, manual
 	}
 	for _, l := range strings.Split(string(have), "\n") {
 		for _, t := range []string{"SHIP_CMD", "check:", "hooks:", "lint:"} {
@@ -395,8 +403,8 @@ func appendBlock(have []byte, block string) ([]byte, string) {
 // patterns stand over an earlier line naming the same paths. A line excluding a whole directory is the one thing
 // no later line undoes (Files refuses it for the embed dir).
 func appendPlain(have []byte, block string) ([]byte, string) {
-	if b, ok := replaceBlock(have, block); ok {
-		return b, ""
+	if b, manual := replaceBlock(have, block); b != nil || manual != "" {
+		return b, manual
 	}
 	if len(have) == 0 {
 		return []byte(block), ""
