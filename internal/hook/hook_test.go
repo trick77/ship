@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -130,7 +131,8 @@ func TestEnsure(t *testing.T) {
 		t.Fatalf("second: %v %v", ok, err)
 	}
 	// A stale copy of ship's is left for Refresh, a hand-merged one that runs ship pre-push is the user's.
-	for _, s := range []string{"#!/bin/sh\n# " + marker + " (old)\n", "#!/bin/sh\nnpx lint-staged\nship pre-push \"$@\"\n"} {
+	for _, s := range []string{"#!/bin/sh\n# " + marker + " (old)\n", "#!/bin/sh\nnpx lint-staged\nship pre-push \"$@\"\n",
+		"#!/bin/sh\nnpx lint-staged\ngo run \"github.com/trick77/ship@$sha\" pre-push \"$@\"\n"} { // the script's own run line
 		if err := os.WriteFile(p, []byte(s), 0o700); err != nil { //nolint:gosec // test temp dir
 			t.Fatal(err)
 		}
@@ -141,11 +143,39 @@ func TestEnsure(t *testing.T) {
 			t.Fatalf("%q overwritten: %s", s, b)
 		}
 	}
-	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // test temp dir
+	for _, s := range []string{"exit 0", "go run github.com/trick77/ship@$sha conform # my pre-push",
+		"# go run github.com/trick77/ship@$sha pre-push"} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+s+"\n"), 0o700); err != nil { //nolint:gosec // test temp dir
+			t.Fatal(err)
+		}
+		if _, ok, err := Ensure(dir); err == nil || ok || !strings.Contains(err.Error(), "skip the gate") {
+			t.Fatalf("foreign hook %q: %v %v", s, ok, err)
+		}
+	}
+}
+
+// Renaming over a file needs no right to read it: an unreadable hook is somebody's, not none.
+func TestInstall_whenHookUnreadable_thenLeft(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any mode")
+	}
+	dir := repo(t)
+	p := filepath.Join(dir, ".git", "hooks", "pre-push")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := Ensure(dir); err == nil || ok || !strings.Contains(err.Error(), "skip the gate") {
-		t.Fatalf("foreign hook: %v %v", ok, err)
+	const mine = "#!/bin/sh\necho mine\n"
+	if err := os.WriteFile(p, []byte(mine), 0o111); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(dir); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("err = %v, want permission denied", err)
+	}
+	if err := os.Chmod(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != mine {
+		t.Fatalf("hook replaced: %q %v", b, err)
 	}
 }
 
