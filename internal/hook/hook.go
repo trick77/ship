@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/trick77/ship/internal/gitx"
@@ -97,9 +98,13 @@ func Install(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if b, err := os.ReadFile(p); err == nil && !ours(string(b)) { //nolint:gosec // the hook path git reports
+	b, err := os.ReadFile(p) //nolint:gosec // the hook path git reports
+	switch {
+	case err == nil && !ours(string(b)):
 		return "", fmt.Errorf("%s exists and ship did not install it: merge it by hand, ship's part below your own, "+
 			"with the refs still on stdin (README)", p)
+	case err != nil && !errors.Is(err, os.ErrNotExist): // unreadable is not absent: the rename below would take it
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		return "", err
@@ -124,6 +129,9 @@ func Install(root string) (string, error) {
 	return p, os.Rename(tmp.Name(), p)
 }
 
+// runLine is the script's own run line, merged into a hook by hand without the rest: go run ".../ship@$sha" pre-push.
+var runLine = regexp.MustCompile(`(?m)^[^#\n]*trick77/ship@\S+[ \t]+pre-push\b`)
+
 // Ensure installs the hook in a clone that has none, and reports whether it did: `ship hooks` once per clone is easy
 // to miss, and a clone without it pushes ungated. A hook already there is left as it is (ship's, stale ones included:
 // Refresh brings those up on the next push); one ship did not install is an error, unless it runs ship pre-push.
@@ -134,7 +142,7 @@ func Ensure(root string) (string, bool, error) {
 	}
 	b, err := os.ReadFile(p) //nolint:gosec // the hook path git reports
 	switch {
-	case err == nil && (ours(string(b)) || strings.Contains(string(b), "ship pre-push")):
+	case err == nil && (ours(string(b)) || strings.Contains(string(b), "ship pre-push") || runLine.Match(b)):
 		return p, false, nil
 	case err == nil:
 		return p, false, fmt.Errorf("%s is not ship's and never runs ship pre-push: pushes skip the gate; merge "+

@@ -221,6 +221,9 @@ EOF
 # ship's script from here on
 ```
 
+At least its stable-sha lookup and the `go run "github.com/trick77/ship@$sha" pre-push "$@"` line, fed the refs. By that
+line (or `ship pre-push`) check, conform and init know the hook runs the gate, and do not warn.
+
 ## Workflows
 
 Reusable, for running the same commands on GitHub:
