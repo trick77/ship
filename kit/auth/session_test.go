@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,44 @@ func TestTrimGroupsKeepsAuthorizingGroup(t *testing.T) {
 	req, _ := roundTrip(t, s, Claims{Subject: "u", Groups: groups})
 	if got, ok := s.Read(req); !ok || !got.HasGroup("ADMINS") {
 		t.Errorf("trimmed session lost the group: %v", got.Groups)
+	}
+}
+
+// A browser drops a cookie over 4096 bytes without a word: long group names go until it fits, the authorizing one last.
+func TestIssueFitsCookieLimit(t *testing.T) {
+	dn := func(name string) string { return "CN=" + name + "," + strings.Repeat("OU=unit,", 22) + "DC=example" }
+	var groups []string
+	for i := range 15 {
+		groups = append(groups, dn(fmt.Sprintf("g%02d", i)))
+	}
+	groups = append(groups, dn("Admins"))
+	given := slices.Clone(groups)
+	for _, keep := range []string{dn("admins"), ""} {
+		s := newSessions(t, SessionConfig{KeepGroup: keep})
+		req, ck := roundTrip(t, s, Claims{Subject: "u", Groups: groups})
+		if n := len(ck.Name) + len(ck.Value); n > 4096 {
+			t.Errorf("keep %q: cookie of %d bytes", keep, n)
+		}
+		got, ok := s.Read(req)
+		if !ok || !got.HasGroup(keep) || !got.HasGroup(groups[0]) || len(got.Groups) < 12 {
+			t.Errorf("keep %q: read %v, %d groups %v", keep, ok, len(got.Groups), got.Groups)
+		}
+		if !slices.Equal(groups, given) {
+			t.Fatal("the caller's groups were changed")
+		}
+	}
+
+	// Nothing left to drop: an error, not a cookie the browser throws away.
+	long := strings.Repeat("x", 4096)
+	s := newSessions(t, SessionConfig{KeepGroup: long})
+	for name, c := range map[string]Claims{
+		"name":       {Subject: "u", Name: long, Groups: []string{"a"}},
+		"keep group": {Subject: "u", Groups: []string{"a", long}},
+	} {
+		rec := httptest.NewRecorder()
+		if err := s.Issue(rec, c); err == nil || len(rec.Result().Cookies()) != 0 {
+			t.Errorf("%s: Issue = %v, cookies %v", name, err, rec.Result().Cookies())
+		}
 	}
 }
 
