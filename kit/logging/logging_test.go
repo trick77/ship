@@ -232,6 +232,19 @@ func TestSplunkUnmarshalableValue(t *testing.T) {
 	}
 }
 
+// A typed nil error is null like an untyped nil, not a panic out of the log call.
+func TestSplunkNilErrorPointer(t *testing.T) {
+	log, buf := newSplunk(slog.LevelInfo)
+	var none *nilErr
+	log.Info("x", "err", none, "cause", nil, "real", &nilErr{"boom"})
+	m := decode(t, buf.String())
+	for k, want := range map[string]any{"err": nil, "cause": nil, "real": "boom"} {
+		if got, ok := m[k]; !ok || got != want {
+			t.Errorf("%s = %v (present %v), want %v", k, got, ok, want)
+		}
+	}
+}
+
 func TestSplunkClockForZeroTime(t *testing.T) {
 	var buf bytes.Buffer
 	h := NewSplunkHandler(&buf, slog.LevelInfo, "s", "e",

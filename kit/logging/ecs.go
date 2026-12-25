@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net/netip"
 	"os"
 	"path"
 	"reflect"
@@ -26,6 +27,9 @@ const maxLine = 16 << 10
 
 // maxKey is the longest label key, a number against duplicates not counted.
 const maxKey = 128
+
+// badKey names a label without a key, slog's own name for a value logged without one.
+const badKey = "!BADKEY"
 
 // ecsNames are the attrs with an ECS field of their own, read at the top level only (a grouped "db.err" is a label).
 // Names sharing a field: the first one on the line takes it, a later one stays a label.
@@ -182,11 +186,17 @@ func (h *ECSHandler) line(ctx context.Context, r slog.Record) *ecsLine {
 			val = h.redact(s)
 		}
 		if mapped {
-			if _, text := val.(string); !text {
-				val = v.String()
+			text, ok := val.(string)
+			if !ok {
+				text = v.String()
 			}
-			l.ecs[name] = val
-			return
+			if name != "client.ip" || isIP(text) {
+				l.ecs[name] = text
+				return
+			}
+			if text == "" {
+				return
+			}
 		}
 		if v.Kind() == slog.KindDuration && !strings.HasSuffix(key, "_ms") {
 			key += "_ms"
@@ -194,6 +204,9 @@ func (h *ECSHandler) line(ctx context.Context, r slog.Record) *ecsLine {
 		key = labelKey.Replace(h.redact(key))
 		if len(key) > maxKey {
 			key = strings.ToValidUTF8(key[:maxKey], "")
+		}
+		if key == "" {
+			key = badKey
 		}
 		// db.err and db_err are two attrs: the later one gets a number rather than lost.
 		name = key
@@ -259,6 +272,13 @@ func (l *ecsLine) render(val, stack int, truncated bool) []byte {
 	return buf.Bytes()
 }
 
+// isIP reports whether s fits client.ip: Elasticsearch rejects the whole document over anything but an address, one
+// with a zone (fe80::1%eth0) included. An ip that does not fit stays a label.
+func isIP(s string) bool {
+	a, err := netip.ParseAddr(s)
+	return err == nil && a.Zone() == ""
+}
+
 // ecsValue is an attr's value: a number, a bool or text, for ECS takes no objects or lists in a label. nil, a nil error
 // among them, leaves the attr out.
 func ecsValue(v slog.Value) any {
@@ -273,7 +293,7 @@ func ecsValue(v slog.Value) any {
 		}
 	case slog.KindAny:
 		a := v.Any()
-		if rv := reflect.ValueOf(a); !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil() {
+		if isNil(a) {
 			return nil
 		}
 		return anyText(a)
