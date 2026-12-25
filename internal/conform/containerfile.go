@@ -273,7 +273,10 @@ func (e *env) containerfile() result {
 					add(fmt.Sprintf("builder %s names no %s version", s.base, t[1]))
 				}
 			}
-			arg := false
+			// A stage inherits the ARGs of the stages it is FROM.
+			arg := slices.ContainsFunc(chain(x.stages, i)[1:], func(j int) bool {
+				return slices.ContainsFunc(x.stages[j].instrs, isVersionArg)
+			})
 			for _, in := range s.instrs {
 				arg = arg || isVersionArg(in)
 				if in.cmd == "RUN" && strings.Contains(in.args, "go build") {
