@@ -18,5 +18,5 @@ export default defineConfig(
       "@typescript-eslint/no-explicit-any": "warn",
     },
   },
-  { ignores: ["dist/"] },
+  { ignores: ["dist/"[[ if eq .UIDir "." ]], ".claude/"[[ end ]]] },
 );

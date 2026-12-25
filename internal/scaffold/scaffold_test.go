@@ -920,6 +920,15 @@ func TestFiles_whenRootUIAndGoDir_thenNoDockerignoreAllowlist(t *testing.T) {
 	}
 }
 
+// eslint reads no .gitignore: at the root it would lint other checkouts' trees under .claude/worktrees.
+func TestFiles_whenRootUI_thenESLintSkipsWorktrees(t *testing.T) {
+	files := mustFiles(t, t.TempDir(), parse(t, "ui:\n  dir: .\n"), Facts{Repo: "r", Visibility: "public"})
+	want := strings.Replace(eslintConfig, `{ ignores: ["dist/"] }`, `{ ignores: ["dist/", ".claude/"] }`, 1)
+	if got := string(byPath(t, files, ESLint).Want); got != want || got == eslintConfig {
+		t.Errorf("eslint.config.js:\n%s", got)
+	}
+}
+
 // The cleanup caller names the packages ship release pushes: lower case, one per suffix.
 func TestPackages_whenRepoMixedCase_thenLowered(t *testing.T) {
 	got := packages("Core", []config.Image{{}, {Suffix: "-ui"}, {}})
