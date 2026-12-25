@@ -182,7 +182,7 @@ func Run(root string, c *config.Config, o Options) error {
 			}
 		}
 		return fmt.Errorf("HEAD is already tagged %s on origin: nothing new to release. If that release is "+
-			"incomplete: %s", t, recovery(t, dir))
+			"incomplete: %s", t, recovery(t, dir, len(c.Images) > 0))
 	}
 	prev := Latest(tags, c.TagPrefix)
 	prevCommit := tagCommit[c.TagPrefix+prev.String()]
@@ -214,14 +214,9 @@ func Run(root string, c *config.Config, o Options) error {
 		case err != nil:
 			fmt.Printf("ship: warning: cannot tell whether %s was released: %v\n", t, err)
 		case !ok && o.Bump == Auto:
-			// HEAD is past the tag: without images it may be a Go module's version the proxy already holds, which the
-			// same number at another commit would break for good. Only an image build is worth giving it back.
-			how := "publish it (gh release create " + createArgs(t, dir) + ")"
-			if len(c.Images) > 0 {
-				how = recovery(t, dir)
-			}
 			return fmt.Errorf("release auto (nothing tagged): the last tag %s has no published GitHub release, its "+
-				"run died or it is a draft: %s. Or count on from it with a bump by hand (patch, minor, major)", t, how)
+				"run died or it is a draft: %s. Or count on from it with a bump by hand (patch, minor, major)", t,
+				recovery(t, dir, len(c.Images) > 0))
 		case !ok:
 			fmt.Printf("ship: warning: the last tag %s has no published GitHub release, its commits are in no notes\n", t)
 		}
@@ -411,8 +406,11 @@ func Run(root string, c *config.Config, o Options) error {
 		relArgs = append(relArgs, "--latest=false")
 	}
 	if err := run(root, o.DryRun, "gh", relArgs...); err != nil {
-		return fmt.Errorf("github release (tag %s exists; finish by hand: gh %s, then the moving tags): %w",
-			tag, strings.Join(relArgs, " "), err)
+		then := ""
+		if len(names) > 0 {
+			then = ", then the moving tags"
+		}
+		return fmt.Errorf("github release (tag %s exists; finish by hand: gh %s%s): %w", tag, shellLine(relArgs), then, err)
 	}
 	// Retag the pushed manifest (all platforms) in the registry, no rebuild.
 	for _, name := range names {
@@ -429,8 +427,29 @@ func Run(root string, c *config.Config, o Options) error {
 	return nil
 }
 
-// recovery says how to finish the release of tag, or give its number back. dir is the nested module's, "" the repo's.
-func recovery(tag, dir string) string {
+// plainArg is an argument no shell reads anything into.
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+:,./=-]*$`)
+
+// shellLine is args as a shell takes them back, for a command the operator pastes: the notes hold newlines, * and
+// backticks.
+func shellLine(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		if !plainArg.MatchString(a) {
+			a = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+		quoted[i] = a
+	}
+	return strings.Join(quoted, " ")
+}
+
+// recovery says how to finish the release of tag, or, with images alone, give its number back: without them it may be
+// a Go module's version the proxy already holds, which the same number at another commit would break for good. dir is
+// the nested module's, "" the repo's.
+func recovery(tag, dir string, images bool) string {
+	if !images {
+		return "publish it (gh release create " + createArgs(tag, dir) + ")"
+	}
 	return fmt.Sprintf("with its images pushed, finish it (gh release create %s, then docker buildx imagetools "+
 		"create the moving tags); without them (a killed build), give the number back and rerun: "+
 		"gh api -X DELETE repos/<owner>/<repo>/git/refs/tags/%s", createArgs(tag, dir), tag)
@@ -560,11 +579,12 @@ func repoSlug(root string) (string, error) {
 	if s := os.Getenv("GITHUB_REPOSITORY"); s != "" {
 		return s, nil
 	}
+	var stderr strings.Builder
 	cmd := exec.Command("gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
-	cmd.Dir = root
+	cmd.Dir, cmd.Stderr = root, &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("gh repo view: %w", err)
+		return "", fmt.Errorf("gh repo view: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(string(out)), nil
 }
