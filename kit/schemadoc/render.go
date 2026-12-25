@@ -85,12 +85,12 @@ func writeTable(b *bytes.Buffer, t Table, es []Entity) {
 	for _, c := range t.Columns {
 		def, pk := "", ""
 		if c.HasDefault {
-			def = code(c.Default)
+			def = cell(code(c.Default))
 		}
 		if c.PK > 0 {
 			pk = strconv.Itoa(c.PK)
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", code(c.Name), cell(c.Type), yesNo(!c.NotNull), def, pk)
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", cell(code(c.Name)), cell(c.Type), yesNo(!c.NotNull), def, pk)
 	}
 	if len(t.ForeignKeys) > 0 {
 		b.WriteString("\nForeign keys:\n\n")
@@ -121,7 +121,7 @@ func writeTable(b *bytes.Buffer, t Table, es []Entity) {
 
 func writeEntityLine(b *bytes.Buffer, e Entity) {
 	fmt.Fprintf(b, "- %s (%s)", code(e.QualifiedName()), e.Dir)
-	if s := e.Summary(); s != "" {
+	if s := summaryText(e); s != "" {
 		b.WriteString(": " + s)
 	}
 	b.WriteString("\n")
@@ -130,7 +130,7 @@ func writeEntityLine(b *bytes.Buffer, e Entity) {
 func writeFreeEntity(b *bytes.Buffer, e Entity) {
 	fmt.Fprintf(b, "\n### %s\n\n", e.QualifiedName())
 	fmt.Fprintf(b, "In %s.", code(e.Dir))
-	if s := e.Summary(); s != "" {
+	if s := summaryText(e); s != "" {
 		b.WriteString(" " + s)
 	}
 	b.WriteString("\n")
@@ -139,11 +139,11 @@ func writeFreeEntity(b *bytes.Buffer, e Entity) {
 	}
 	b.WriteString("\n| Field | Type | Doc |\n| --- | --- | --- |\n")
 	for _, f := range e.Fields {
-		name := code(f.Name)
+		name := cell(code(f.Name))
 		if f.Embedded {
 			name += " (embedded)"
 		}
-		fmt.Fprintf(b, "| %s | %s | %s |\n", name, code(f.Type), fieldDoc(f))
+		fmt.Fprintf(b, "| %s | %s | %s |\n", name, cell(code(f.Type)), fieldDoc(f))
 	}
 }
 
@@ -151,7 +151,7 @@ func writeFreeEntity(b *bytes.Buffer, e Entity) {
 // may lean on the break); a field under another's doc comment, with none of its own, points to that field.
 func fieldDoc(f Field) string {
 	if f.Doc == "" && f.SharedDoc != "" {
-		return "see " + code(f.SharedDoc)
+		return "see " + cell(code(f.SharedDoc))
 	}
 	// Entities wrote each paragraph on one line. The <br> makes the cell HTML: a < or & of the doc's own is escaped,
 	// outside a code span (which shows its text as is).
@@ -162,28 +162,25 @@ func fieldDoc(f Field) string {
 	return strings.Join(paras, "<br>")
 }
 
+var (
+	htmlEscaper = strings.NewReplacer("<", "&lt;", ">", "&gt;", "&", "&amp;")
+	tagEscaper  = strings.NewReplacer("<", "&lt;")
+)
+
 // htmlText is s with <, > and & escaped outside `code spans`, for a cell holding HTML.
-func htmlText(s string) string {
-	var b strings.Builder
-	code := false
-	for _, r := range s {
-		switch {
-		case r == '`':
-			code = !code
-			b.WriteRune(r)
-		case code:
-			b.WriteRune(r)
-		case r == '<':
-			b.WriteString("&lt;")
-		case r == '>':
-			b.WriteString("&gt;")
-		case r == '&':
-			b.WriteString("&amp;")
-		default:
-			b.WriteRune(r)
-		}
+func htmlText(s string) string { return replaceOutsideCode(s, htmlEscaper) }
+
+// summaryText is e's summary as Markdown text, where GitHub drops an unknown <tag>. Only the < is escaped: a > or &
+// shows as it is, and escaping those too would change the committed doc of repos that have nothing wrong.
+func summaryText(e Entity) string { return replaceOutsideCode(e.Summary(), tagEscaper) }
+
+// replaceOutsideCode is s with r applied outside `code spans`, which show their text as it is.
+func replaceOutsideCode(s string, r *strings.Replacer) string {
+	parts := strings.Split(s, "`")
+	for i := 0; i < len(parts); i += 2 {
+		parts[i] = r.Replace(parts[i])
 	}
-	return b.String()
+	return strings.Join(parts, "`")
 }
 
 // actions is an FK's non-default referential actions.
@@ -289,10 +286,10 @@ func cell(s string) string {
 	return strings.ReplaceAll(oneLine(s), "|", `\|`)
 }
 
-// code is s as inline code in a table cell. A backtick inside would end the span early, so the span is fenced with
-// two then.
+// code is s as inline code, in a table through cell: only there Markdown takes the backslash of a \| away. A backtick
+// inside would end the span early, so the span is fenced with two then.
 func code(s string) string {
-	s = cell(s)
+	s = oneLine(s)
 	if strings.Contains(s, "`") {
 		return "`` " + s + " ``"
 	}

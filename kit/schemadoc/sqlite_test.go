@@ -427,6 +427,20 @@ func TestSQLiteForeignKeys(t *testing.T) {
 	}
 }
 
+// SQLite finds a parent written in another case, and its catalog reports the name as written.
+func TestResolveRefsIgnoresCase(t *testing.T) {
+	fk := func(table, column string) ForeignKey {
+		return ForeignKey{Columns: []string{"c"}, RefTable: table, RefColumns: []string{column}}
+	}
+	tables := []Table{{Name: "Users", Columns: []Column{{Name: "id", PK: 1}}},
+		{Name: "posts", ForeignKeys: []ForeignKey{fk("users", ""), fk("USERS", "id"), fk("Users", ""), fk("gone", "")}}}
+	resolveImplicitRefs(tables)
+	want := []ForeignKey{fk("Users", "id"), fk("Users", "id"), fk("Users", "id"), fk("gone", "")}
+	if got := tables[1].ForeignKeys; !reflect.DeepEqual(got, want) {
+		t.Errorf("FKs = %+v\nwant %+v", got, want)
+	}
+}
+
 func TestSQLiteIndexes(t *testing.T) {
 	s := describeFixture(t)
 	want := []Index{

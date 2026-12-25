@@ -217,16 +217,18 @@ func sqliteForeignKeys(ctx context.Context, db *sql.DB, table string) ([]Foreign
 	return fks, err
 }
 
-// resolveImplicitRefs fills the parent columns an FK left unnamed with the parent's primary key.
+// resolveImplicitRefs names each FK's parent as its CREATE does (SQLite ignores case) and fills the parent columns an
+// FK left unnamed with the parent's primary key.
 func resolveImplicitRefs(tables []Table) {
-	s := Schema{Tables: tables}
 	for i := range tables {
 		for j := range tables[i].ForeignKeys {
 			fk := &tables[i].ForeignKeys[j]
-			parent := s.table(fk.RefTable)
-			if parent == nil {
+			p := slices.IndexFunc(tables, func(t Table) bool { return strings.EqualFold(t.Name, fk.RefTable) })
+			if p < 0 {
 				continue
 			}
+			parent := &tables[p]
+			fk.RefTable = parent.Name
 			pk := parent.pkColumns()
 			for k, c := range fk.RefColumns {
 				if c == "" && k < len(pk) {
