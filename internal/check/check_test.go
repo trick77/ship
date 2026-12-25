@@ -190,6 +190,27 @@ func TestLint_whenVersionDoesNotExist_thenFails(t *testing.T) {
 	}
 }
 
+// The same linter lint runs, else a green -version says nothing about lint's; one that does not build is an error.
+func TestLintVersion_whenRun_thenLintsLinterAndItsResult(t *testing.T) {
+	dir, c := fixture(t, "", "mode: set\n", "")
+	log := fakeBin(t, "go", "exit 0")
+	if err := LintVersion(dir, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := Lint(dir, c); err != nil {
+		t.Fatal(err)
+	}
+	version, lint, _ := strings.Cut(readLog(t, log), "\n")
+	linter, ok := strings.CutSuffix(version, " version")
+	if !ok || !strings.HasSuffix(linter, "golangci-lint@"+c.Lint) || !strings.HasPrefix(lint, linter+" run ") {
+		t.Fatalf("lint -version ran %q, lint %q", version, lint)
+	}
+	fakeBin(t, "go", "exit 1")
+	if err := LintVersion(dir, c); err == nil {
+		t.Fatal("a linter that does not build passed")
+	}
+}
+
 func TestModVerify(t *testing.T) {
 	dir, c := fixture(t, "", "mode: set\n", "")
 	r := runner{root: dir, c: c}

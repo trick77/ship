@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -341,12 +343,13 @@ type cacheStep struct {
 	Run             string            `yaml:"run"`
 	Dir             string            `yaml:"working-directory"`
 	ContinueOnError bool              `yaml:"continue-on-error"`
+	Timeout         int               `yaml:"timeout-minutes"`
 	Env             map[string]string `yaml:"env"`
 	With            map[string]string `yaml:"with"`
 }
 
-// jobSteps are the steps of a workflow's one job.
-func jobSteps(t *testing.T, name string) []cacheStep {
+// jobSteps are the steps of a workflow's one job and the job's timeout in minutes.
+func jobSteps(t *testing.T, name string) ([]cacheStep, int) {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(".github/workflows", name+".yaml"))
 	if err != nil {
@@ -354,13 +357,14 @@ func jobSteps(t *testing.T, name string) []cacheStep {
 	}
 	var w struct {
 		Jobs map[string]struct {
-			Steps []cacheStep `yaml:"steps"`
+			Timeout int         `yaml:"timeout-minutes"`
+			Steps   []cacheStep `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
-	return w.Jobs[name].Steps
+	return w.Jobs[name].Steps, w.Jobs[name].Timeout
 }
 
 // stepAt is the index of the one step is matches.
@@ -384,7 +388,8 @@ func stepAt(t *testing.T, steps []cacheStep, what string, is func(cacheStep) boo
 
 // The release saves the cache Dependabot's check runs restore: keys or paths apart, every bump builds golangci-lint
 // again, and nothing fails. A lost condition fills the quota with caches no other run sees, or a cache step turns a
-// released run red.
+// released run red: by its result, or by the job's timeout, which continue-on-error does not cover. A save after a
+// failed warm-up keeps a cache without the linter for good; a restored cache Go may trim loses it.
 func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing.T) {
 	const (
 		notUIOnly = "steps.go.outputs.version != 'stable'"
@@ -394,13 +399,15 @@ func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing
 			"steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key"
 		prefix = "ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-"
 		sums   = "${{ hashFiles('**/go.mod', '**/go.sum') }}"
+		noSave = notUIOnly +
+			" && (github.event_name == 'pull_request' || github.ref_name != github.event.repository.default_branch)"
 	)
-	var restores, saves, keys []cacheStep
+	var restores, keeps, saves, keys []cacheStep
 	for _, tc := range []struct{ name, main, when string }{
 		{"check", "$SHIP check", notUIOnly + " && " + notPR + " && " + onDefault},
 		{"release", `$SHIP release "$BUMP"`, notUIOnly + " && " + onDefault},
 	} {
-		steps := jobSteps(t, tc.name)
+		steps, jobTimeout := jobSteps(t, tc.name)
 		at := func(what string, is func(cacheStep) bool) int {
 			t.Helper()
 			return stepAt(t, steps, tc.name+": "+what, is)
@@ -413,13 +420,36 @@ func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing
 		save := at("save", func(s cacheStep) bool { return strings.HasPrefix(s.Uses, "actions/cache/save@") })
 		gate := at(tc.main, func(s cacheStep) bool { return s.ID != "cachekey" && strings.Contains(s.Run, tc.main) })
 		order := []int{setup, paths, restore, gate, key, save}
+		saveIf, after := tc.when+" && "+changed, []int{key, save}
 		if tc.name == "release" {
-			warm := at("warm lint", func(s cacheStep) bool { return strings.Contains(s.Run, "$SHIP lint") })
+			warm := id("warm")
 			order = []int{setup, paths, restore, id("shape"), gate, key, warm, save}
-			if s := steps[warm]; s.If != tc.when+" && "+changed || !s.ContinueOnError || s.Dir != "${{ inputs.go-dir }}" {
-				t.Errorf("release: warm lint %+v, want if %q, continue-on-error and go-dir", s, tc.when+" && "+changed)
+			after = append(after, warm)
+			if s := steps[warm]; s.If != saveIf || !s.ContinueOnError || s.Dir != "${{ inputs.go-dir }}" ||
+				s.Run != "$SHIP lint || $SHIP lint -version" {
+				t.Errorf("release: warm lint %+v, want lint || lint -version, if %q, continue-on-error and go-dir", s, saveIf)
+			}
+			saveIf += " && steps.warm.outcome == 'success'"
+			sum := steps[gate].Timeout
+			for _, i := range after {
+				sum += steps[i].Timeout
+			}
+			if steps[gate].Timeout == 0 || sum >= jobTimeout {
+				t.Errorf("release: step timeouts: release %d, with the cache steps %d, want below the job's %d",
+					steps[gate].Timeout, sum, jobTimeout)
 			}
 		}
+		for _, i := range after {
+			if steps[i].Timeout == 0 {
+				t.Errorf("%s: cache step without a timeout: %+v", tc.name, steps[i])
+			}
+		}
+		// Right after the restore: the first go command trims.
+		keep := id("keepcache")
+		if s := steps[keep]; keep != restore+1 || s.If != noSave {
+			t.Errorf("%s: keepcache at %d, restore at %d, if %q, want next to it, if %q", tc.name, keep, restore, s.If, noSave)
+		}
+		keeps = append(keeps, steps[keep])
 		if !slices.IsSorted(order) {
 			t.Errorf("%s: steps at %v, want setup, paths, restore, ship's own, cachekey, (lint,) save", tc.name, order)
 		}
@@ -432,8 +462,8 @@ func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing
 		if s := steps[key]; s.If != tc.when || !s.ContinueOnError || s.Dir != "${{ inputs.go-dir }}" {
 			t.Errorf("%s: cachekey %+v, want if %q, continue-on-error and go-dir", tc.name, s, tc.when)
 		}
-		if s := steps[save]; s.If != tc.when+" && "+changed || !s.ContinueOnError {
-			t.Errorf("%s: save %+v, want if %q and continue-on-error", tc.name, s, tc.when+" && "+changed)
+		if s := steps[save]; s.If != saveIf || !s.ContinueOnError {
+			t.Errorf("%s: save %+v, want if %q and continue-on-error", tc.name, s, saveIf)
 		}
 		restores, saves, keys = append(restores, steps[restore]), append(saves, steps[save]), append(keys, steps[key])
 	}
@@ -442,8 +472,13 @@ func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing
 			t.Errorf("%s differs:\ncheck: %+v\nrelease: %+v", what, two[0], two[1])
 		}
 	}
-	if keys[0].Run != keys[1].Run || !maps.Equal(keys[0].Env, keys[1].Env) {
-		t.Errorf("cachekey differs:\ncheck: %+v\nrelease: %+v", keys[0], keys[1])
+	for what, two := range map[string][]cacheStep{"cachekey": keys, "keepcache": keeps} {
+		if two[0].Run != two[1].Run || !maps.Equal(two[0].Env, two[1].Env) {
+			t.Errorf("%s differs:\ncheck: %+v\nrelease: %+v", what, two[0], two[1])
+		}
+	}
+	if got := keeps[0].Env["GOCACHE_DIR"]; got != "${{ steps.gopaths.outputs.build }}" {
+		t.Errorf("keepcache GOCACHE_DIR %q, want gopaths' GOCACHE", got)
 	}
 	// The cache action's version hash covers path: a save under other paths is never found.
 	if restores[0].With["path"] != saves[0].With["path"] {
@@ -459,16 +494,63 @@ func TestGoCache_whenCheckAndRelease_thenOneCacheSavedOnDefaultBranch(t *testing
 	if got := saves[0].With["key"]; got != "${{ steps.cachekey.outputs.key }}" {
 		t.Errorf("save key %q, want cachekey's", got)
 	}
-	if got := keys[0].Env["PREFIX"]; got != prefix+sums {
-		t.Errorf("cachekey PREFIX %q, want %q: the restore would never find it", got, prefix+sums)
+	// Not hashed again: the gate can bring in a go.mod.
+	if got := keys[0].Env["PREFIX"]; got != "${{ steps.gocache.outputs.cache-primary-key }}" {
+		t.Errorf("cachekey PREFIX %q, want the restore's key", got)
+	}
+}
+
+// A restored build cache: entries and trim.txt of the day it was saved. After the step go keeps an entry unused for
+// longer than its 5 days; without it the entry goes, or this test would prove nothing.
+func TestGoCacheKeep_whenOldEntries_thenGoTrimsNone(t *testing.T) {
+	steps, _ := jobSteps(t, "check")
+	s := steps[stepAt(t, steps, "keepcache", func(s cacheStep) bool { return s.ID == "keepcache" })]
+	mod := t.TempDir()
+	for name, text := range map[string]string{"go.mod": "module example.com/x\n", "x.go": "package x\n"} {
+		if err := os.WriteFile(filepath.Join(mod, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, keep := range []bool{false, true} {
+		cache := filepath.Join(t.TempDir(), "go-build")
+		entry := filepath.Join(cache, "00", strings.Repeat("0", 64)+"-d")
+		if err := os.MkdirAll(filepath.Dir(entry), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().AddDate(0, 0, -30)
+		for p, text := range map[string]string{
+			entry: "x", filepath.Join(cache, "trim.txt"): strconv.FormatInt(old.Unix(), 10),
+		} {
+			if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(p, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if keep {
+			cmd := exec.Command("bash", "-e", "-c", s.Run)
+			cmd.Env = append(os.Environ(), "GOCACHE_DIR="+cache)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+		}
+		cmd := exec.Command("go", "build", "./...")
+		cmd.Dir, cmd.Env = mod, append(os.Environ(), "GOCACHE="+cache, "GOWORK=off", "GOFLAGS=")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		if _, err := os.Stat(entry); (err == nil) != keep {
+			t.Errorf("step run %v: old entry after go build: %v", keep, err)
+		}
 	}
 }
 
 // The step runs as the runner does (bash -e) against a stand-in ship: one that knows no -cache-key, or prints anything
-// but a token, still gives a key.
+// but a token, still gives a key. Without the restore's key there is none: a bare token would be saved as one.
 func TestGoCacheKey_whenRun_thenTokenOrNone(t *testing.T) {
 	for _, name := range []string{"check", "release"} {
-		steps := jobSteps(t, name)
+		steps, _ := jobSteps(t, name)
 		s := steps[stepAt(t, steps, name+": cachekey", func(s cacheStep) bool { return s.ID == "cachekey" })]
 		for _, tc := range []struct{ ship, want string }{
 			{"[ \"$*\" = 'check -cache-key' ] && echo 0123456789abcdef", "0123456789abcdef"},
@@ -485,7 +567,7 @@ func TestGoCacheKey_whenRun_thenTokenOrNone(t *testing.T) {
 			cmd := exec.Command("bash", "-e", "-c", s.Run)
 			cmd.Dir = dir
 			// Two words, as `go run …`: split by the shell.
-			cmd.Env = append(os.Environ(), "SHIP=sh "+ship, "PREFIX=p-s", "GITHUB_OUTPUT="+out)
+			cmd.Env = append(os.Environ(), "SHIP=sh "+ship, "PREFIX=p-s-", "GITHUB_OUTPUT="+out)
 			msg, err := cmd.CombinedOutput()
 			got, _ := os.ReadFile(out)
 			if err != nil || string(got) != "key=p-s-"+tc.want+"\n" {
@@ -494,6 +576,15 @@ func TestGoCacheKey_whenRun_thenTokenOrNone(t *testing.T) {
 			if notice := strings.HasPrefix(string(msg), "::notice::"); notice != (tc.want == "none") {
 				t.Errorf("%s: %q: output %q, want a notice only without a token", name, tc.ship, msg)
 			}
+		}
+		out := filepath.Join(t.TempDir(), "out")
+		cmd := exec.Command("bash", "-e", "-c", s.Run)
+		cmd.Env = append(os.Environ(), "SHIP=echo", "PREFIX=", "GITHUB_OUTPUT="+out)
+		if msg, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: no restore key: %v %s", name, err, msg)
+		}
+		if got, err := os.ReadFile(out); err == nil {
+			t.Errorf("%s: no restore key, yet output %q", name, got)
 		}
 	}
 }

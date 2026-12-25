@@ -126,6 +126,18 @@ jobs:
           restore-keys: |
             ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
             ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-
+      # The restore keeps the entries' old mtimes and the old trim.txt: the job's first go command would delete every
+      # build entry unused for 5 days, golangci-lint's build among them, before lint runs. trim.txt (Unix seconds of the
+      # last trim) of now: Go skips the trim for a day. Only in runs that cannot save: on the default branch Go trims on
+      # purpose, or a cache restored by prefix and saved again grows with every bump; the gate, or the release's warm
+      # lint, rebuilds what went. Copied in release.yaml, a test keeps them one.
+      - id: keepcache
+        if: >-
+          steps.go.outputs.version != 'stable' &&
+          (github.event_name == 'pull_request' || github.ref_name != github.event.repository.default_branch)
+        env:
+          GOCACHE_DIR: ${{ steps.gopaths.outputs.build }}
+        run: mkdir -p "$GOCACHE_DIR" && date +%s > "$GOCACHE_DIR/trim.txt"
       - if: inputs.node-version != ''
         uses: actions/setup-node@v7
         with:
@@ -182,29 +194,36 @@ jobs:
         run: $SHIP check
       # The cache is saved by the default branch's runs alone: a PR's is scoped to that PR, no other can restore it, and
       # takes ~400 MB of the repo's 10 GB. Only after a green gate (never a status function in these ifs): a
-      # half-built cache under the key would match from then on and never be replaced. Nothing here turns a run red.
+      # half-built cache under the key would match from then on and never be replaced. A step here that fails
+      # or hangs turns no run red: continue-on-error, and step timeouts, as it does not cover the job's (the gate has all
+      # but 5 of its minutes).
       # A ship without -cache-key (stable in the minutes after a merge) fails on the argument before anything runs.
+      # PREFIX is the restore's key (it ends in -), never hashed again: a go.mod the gate brought in (node_modules)
+      # would change it. None (no cache service): no key, no save.
       - id: cachekey
         if: >-
           steps.go.outputs.version != 'stable' && github.event_name != 'pull_request' &&
           github.ref_name == github.event.repository.default_branch
         continue-on-error: true
+        timeout-minutes: 2
         working-directory: ${{ inputs.go-dir }}
         env:
           SHIP: ${{ steps.ship.outputs.run }}
-          PREFIX: ship-go-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup.outputs.go-version }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          PREFIX: ${{ steps.gocache.outputs.cache-primary-key }}
         run: |
+          [ -n "$PREFIX" ] || exit 0
           t="$($SHIP check -cache-key 2>/dev/null)" || t=""
           if [[ ! "$t" =~ ^[0-9a-f]{16}$ ]]; then
             echo "::notice::ship check -cache-key gave no token: cache key ends in none"
             t=none
           fi
-          echo "key=$PREFIX-$t" >> "$GITHUB_OUTPUT"
+          echo "key=$PREFIX$t" >> "$GITHUB_OUTPUT"
       - if: >-
           steps.go.outputs.version != 'stable' && github.event_name != 'pull_request' &&
           github.ref_name == github.event.repository.default_branch &&
           steps.cachekey.outputs.key != '' && steps.cachekey.outputs.key != steps.gocache.outputs.cache-matched-key
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/save@v6
         with:
           path: |

@@ -42,7 +42,15 @@ setup-go's.
 - The tool token (`ship check -cache-key`, the golangci-lint version) is in the key: a cache is never overwritten, after a
   golangci bump the old key would hit exactly and never be saved again. Restore goes by prefix, so the old one still helps.
   `none`: a ship without the flag, the workflows' YAML is live before stable moves.
-- A red check does not save: a half-built cache under the key would never be replaced.
+- A red check does not save: a half-built cache under the key would never be replaced. Nor does a failed warm-up (a proxy
+  5xx during golangci-lint's download): `lint || lint -version`, red only when the linter does not build. A red lint alone
+  saves: a release has no node, a go:embed of the UI build fails typecheck there.
+- Go deletes build entries unused for 5 days, at most once a day (`trim.txt`). A restore brings back old mtimes and the old
+  trim.txt, so the job's first go command deleted golangci-lint's build before lint ran (go1.27.5). Runs that cannot save
+  write trim.txt anew; runs on the default branch let Go trim, else what they restore by prefix and save grows with
+  every bump.
+- Step timeouts on key, warm-up and save, the release job's above their sum with the release step's: continue-on-error does
+  not cover the job's timeout, a multi-arch release (~28 min) would be cancelled by its warm-up after it is out.
 - Stays cold: govulncheck's build and the test builds (-race, coverage), `ship lint` does not build them. Hence no
   govulncheck version in the token.
 

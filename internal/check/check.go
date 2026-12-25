@@ -143,6 +143,15 @@ func Lint(root string, c *config.Config) error {
 	return r.goOnly(r.lint)()
 }
 
+// LintVersion runs golangci-lint's version command as Lint runs its run, so it fails only when the linter does not
+// build: the Release workflow tells a red lint, whose cache is worth saving, from a linter it could not fetch.
+func LintVersion(root string, c *config.Config) error {
+	r := runner{root: root, c: c}
+	return r.goOnly(func() error {
+		return r.eachModule(func(dir string) error { return r.goIn(dir, "run", r.golangci(), "version") })
+	})()
+}
+
 // Vuln runs govulncheck alone, at the version check runs, on every module: the Vuln workflow's weekly scan, a
 // vulnerability published after the last push failing without a push.
 func Vuln(root string, c *config.Config) error {
@@ -623,12 +632,17 @@ func (r runner) vuln() error {
 //go:embed golangci.yaml
 var golangciConfig string
 
+// golangci is the linter as go run takes it.
+func (r runner) golangci() string {
+	return "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" + r.c.Lint
+}
+
 // lint runs golangci-lint in every module with the repo's own config when one sits between the module and the repo
 // root (golangci's own lookup; conform decides whether a repo may keep one), else with the embedded family config.
 // --allow-serial-runners: concurrent checks on one machine wait for golangci's lock rather than fail.
 func (r runner) lint() error {
 	return r.eachModule(func(dir string) error {
-		args := []string{"run", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@" + r.c.Lint, "run", "--allow-serial-runners"}
+		args := []string{"run", r.golangci(), "run", "--allow-serial-runners"}
 		if own := r.ownGolangci(dir); own != "" {
 			fmt.Println("ship: golangci-lint config of the repo:", own)
 		} else {

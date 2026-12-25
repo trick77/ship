@@ -5,6 +5,7 @@
 //	ship check                     everything CI checks, locally
 //	ship check -cache-key          print the token the workflows' Go cache key ends in, check nothing
 //	ship lint                      golangci-lint alone, at the version check runs
+//	ship lint -version             golangci-lint's version, built as lint builds it, lint nothing
 //	ship vuln                      govulncheck alone, at the version check runs
 //	ship conform [-fix]            the repo against ship's canon
 //	ship init [-diff]              write the files ship owns
@@ -34,7 +35,8 @@ const usage = `usage: ship <command>
 
   check [-cache-key]                          run the gate: everything CI checks, locally; -cache-key: print the token
                                               the workflows' Go cache key ends in, check nothing
-  lint                                        golangci-lint alone, at the version check runs
+  lint [-version]                             golangci-lint alone, at the version check runs; -version: build it and
+                                              print its version, lint nothing
   vuln                                        govulncheck alone, at the version check runs
   conform [-fix]                              the repo against ship's canon (check's first step); -fix: init first
   init [-diff]                                write the files ship owns; -diff: print, write nothing, exit 1 if any
@@ -62,10 +64,11 @@ func run(args []string) error {
 		return nil
 	}
 	cacheKey := slices.Equal(args, []string{"check", "-cache-key"})
+	lintVersion := slices.Equal(args, []string{"lint", "-version"})
 	// Before any repo lookup: a typo outside a repo reads as one, never as git's error.
 	switch args[0] {
 	case "check", "lint", "vuln", "hooks":
-		if len(args) > 1 && !cacheKey {
+		if len(args) > 1 && !cacheKey && !lintVersion {
 			fmt.Fprint(os.Stderr, usage)
 			return fmt.Errorf("%s: unexpected arguments %v", args[0], args[1:])
 		}
@@ -107,6 +110,9 @@ func run(args []string) error {
 		c, err := config.Load(root)
 		if err != nil {
 			return err
+		}
+		if lintVersion {
+			return check.LintVersion(root, c)
 		}
 		return check.Lint(root, c)
 	case "vuln":
