@@ -79,14 +79,20 @@ func serve() error {
 	})
 	h := api.Handler(api.Options{
 		Token: cfg.Token, Host: daemonName(ctx, cli, env, host, log), Inventory: inv, Deploys: runner, Log: log,
+		AllowFrom: cfg.AllowFrom,
 		Ready: func(ctx context.Context) error {
 			_, err := cli.Run(ctx, env, "version", "--format", "{{.Server.Version}}")
 			return err
 		},
 	})
+	// Logged: a list that never reached the container (.env alone) would otherwise go unnoticed.
+	allow := "everyone"
+	if len(cfg.AllowFrom) > 0 {
+		allow = fmt.Sprint(cfg.AllowFrom)
+	}
 	srv := httpx.NewServer(cfg.Addr, h)
 	err = httpx.ServeReady(ctx, srv, 30*time.Second, func(net.Addr) {
-		log.Info("started", "addr", cfg.Addr, "stacks_dir", cfg.StacksDir, "helper_image", helper)
+		log.Info("started", "addr", cfg.Addr, "stacks_dir", cfg.StacksDir, "helper_image", helper, "allow_from", allow)
 	})
 	runner.Wait()
 	if err == nil {

@@ -15,9 +15,9 @@ Every route wants `Authorization: Bearer <token>`.
 | `POST /v1/deploys` | `{"project", "service", "expect_version", "request_id"}` | 202 with the deploy (`id`, `state`, `before`, `after`, …); 200 for a replayed `request_id` |
 | `GET /v1/deploys/{id}` | | the deploy, `log` holds the tail of compose's output (stderr and stdout, failed or not) |
 
-Status codes: 400 malformed body or invalid `request_id`; 401 no or wrong token; 404 unknown route, service or
-deploy id; 409 a deploy of the same project is in progress, or the `request_id` names a run of another
-project/service; 422 the service is not deployable, `{"error": "not deployable", "reason": "<reason>"}`.
+Status codes: 400 malformed body or invalid `request_id`; 401 no or wrong token; 403 the caller's address is not in
+`BACKEND_ALLOW_FROM`; 404 unknown route, service or deploy id; 409 a deploy of the same project is in progress, or
+the `request_id` names a run of another project/service; 422 the service is not deployable, `{"error": "not deployable", "reason": "<reason>"}`.
 
 `request_id` (optional, at most 128 bytes of printable ASCII without spaces) makes a start safe to re-send after a
 lost reply or a caller restart: while the agent still holds the run that id started (running or ended), the repeat
@@ -66,6 +66,7 @@ The label must be set in the compose file; a `ship.deploy` label baked into an i
 | `BACKEND_DEPLOY_TOKEN_FILE` | | a file holding it (one of the two, never both) |
 | `BACKEND_STACKS_DIR` | required | absolute host path below which deployable stacks live |
 | `BACKEND_ADDR` | `:8080` | listen address |
+| `BACKEND_ALLOW_FROM` | everyone | addresses and CIDR networks let in, comma-separated (see "Allowed callers") |
 | `BACKEND_DOCKER_SOCKET` | `/var/run/docker.sock` | host path of the docker socket, mounted into the helper |
 | `BACKEND_DOCKER_CONFIG_FILE` | | host path of a docker `config.json` with registry logins, for private images (see "Private images") |
 | `BACKEND_WAIT_TIMEOUT` | `2m` | `compose up --wait` timeout |
@@ -89,6 +90,18 @@ by then, and the helper runs as root with the socket.
 The helper gets none of the agent's environment. Compose interpolates `${VAR}` from its own process env before
 `.env`, so a stack must take its variables from its files (`.env`, `env_file:`), not from a shell environment
 exported when it was first started.
+
+## Allowed callers
+
+`BACKEND_ALLOW_FROM=203.0.113.9,2001:db8::/64` lets in only these addresses, in addition to the token; anyone else
+gets 403. List the caller's IPv4 and IPv6 address: it may use either. Set it in the agent's `environment`; in `.env`
+alone it never reaches the container. The `started` log line names the active list as `allow_from`.
+
+The address is the one the proxy in front reports (the last `X-Forwarded-For` entry). Before setting it, read in the
+proxy's access log what it sees: docker's port forwarding can hide IPv6 callers behind the bridge's gateway address,
+and allowing that one allows them all. The list holds only behind exactly one proxy that appends to the header: never
+publish the agent's port. Whoever reaches the agent directly, a container on the proxy's network too, can forge the
+header; then only the token stands in the way.
 
 ## Private images
 
