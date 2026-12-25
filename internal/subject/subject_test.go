@@ -87,6 +87,51 @@ func TestRelease(t *testing.T) {
 	}
 }
 
+func TestMisspelled(t *testing.T) {
+	const bump, note = "want `Release: minor` or `Release: major`", "want `Release-note: …`"
+	for _, tc := range []struct {
+		name string
+		m    string
+		want []string // parts of the error, none = valid
+	}{
+		{"lower case", "a: x\n\nrelease: minor\n", []string{"`release: minor`: " + bump}},
+		{"upper case", "a: x\n\nRELEASE: major\n", []string{"`RELEASE: major`: " + bump}},
+		{"space before the colon, CRLF", "a: x\r\n\r\n\tRelease : minor\r\n", []string{"`Release : minor`: " + bump}},
+		{"note's case", "a: x\n\nRelease-Note: x\n", []string{"`Release-Note: x`: " + note}},
+		{"note with a space", "a: x\n\nrelease note: x\n", []string{"`release note: x`: " + note}},
+		{"notes", "a: x\n\nRelease-notes: x\n", []string{"`Release-notes: x`: " + note}},
+		{"note in one word", "a: x\n\nReleaseNote: x\n", []string{"`ReleaseNote: x`: " + note}},
+		{"every line named", "a: x\n\nrelease: minor\nrelease_note: x\n", []string{"`release: minor`", "`release_note: x`"}},
+		{"below a release subject", "release: x\n\nrelease: minor\n", []string{"`release: minor`"}},
+		{"below an amend's subject", "amend! release: x\n\nrelease: x\n\nrelease: minor\n", []string{"`release: minor`"}},
+		{"right spelling", "a: x\n\nRelease: minor\nRelease-note: y\n", nil},
+		{"wrong value is Release's to report", "a: x\n\nRelease: minr\n", nil},
+		{"subject", "release: cut the tag\n", nil},
+		{"subject after log's newline", "\nrelease: cut the tag\n", nil},
+		{"amend repeats the subject", "amend! release: cut the tag\n\nrelease: cut the tag\n\nbody\n", nil},
+		{"GitHub merge holds the PR title", "Merge pull request #1 from o/b\n\nrelease: cut the tag\n", nil},
+		{"prose", "a: x\n\nThis release: fixes y\nreleases: two\n* release: z\n", nil},
+	} {
+		err := Misspelled([]string{"b: y\n", tc.m})
+		if len(tc.want) == 0 && err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		for _, w := range tc.want {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: got %v, want error with %q", tc.name, err, w)
+			}
+		}
+	}
+}
+
+// A misspelled line on master cannot be reworded: the release goes on as patch.
+func TestRelease_whenMisspelled_thenPatchWithoutError(t *testing.T) {
+	bump, notes, err := Release([]string{"a: x\n\nrelease: minor\nRelease-Note: y\n"})
+	if bump != "patch" || len(notes) != 0 || err != nil {
+		t.Errorf("got %s %q %v", bump, notes, err)
+	}
+}
+
 func TestParse(t *testing.T) {
 	areas, text, ok := Parse("net/http, net/url: fix parsing (#7)")
 	if !ok || !slices.Equal(areas, []string{"net/http", "net/url"}) || text != "fix parsing (#7)" {

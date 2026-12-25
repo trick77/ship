@@ -152,7 +152,8 @@ master. Release notes group by the first area.
 
 `release auto`: patch, unless a commit message since the last tag has a line `Release: minor` or `Release: major`
 (highest wins; a minor or major also needs a `Release-note: …` line, which goes above the notes, a bump by hand
-too). The gate checks these lines on the branch: a typo fails the push, never a release after the merge. Nothing but
+too). The gate checks these lines on the branch: a typo, `release: minor` or `Release-Note: …` in a body included,
+fails the push, never a release after the merge (which reads the exact spelling only). Nothing but
 `*.md`, `LICENSE`, `*_test.go` and `testdata/` changed: no release, exit 0. HEAD behind origin/<base>: skipped, the
 newer push's run releases both. No previous tag: refused, the first one is cut by hand. The last tag without a published
 GitHub release (a run killed after its tag, a draft) or a failed lookup of it: refused, the error says how to finish it

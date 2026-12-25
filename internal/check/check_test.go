@@ -341,6 +341,10 @@ func TestSubjects(t *testing.T) {
 	if err := r.subjects(); err == nil || !strings.Contains(err.Error(), "release lines") {
 		t.Fatalf("Release typo passed the gate: %v", err)
 	}
+	git("commit", "-q", "--amend", "--allow-empty", "-m", "release: drop A\n\nrelease: minor")
+	if err := r.subjects(); err == nil || !strings.Contains(err.Error(), "`release: minor`: want `Release: minor`") {
+		t.Fatalf("misspelled Release line passed the gate: %v", err)
+	}
 	git("commit", "-q", "--amend", "--allow-empty", "-m", "lib: drop A\n\nRelease: minor\nRelease-note: A is gone.")
 	if err := r.subjects(); err != nil {
 		t.Fatal(err)
