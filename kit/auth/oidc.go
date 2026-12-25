@@ -28,6 +28,9 @@ var (
 // transientTTL bounds a half-finished login: long enough for a password prompt and a second factor.
 const transientTTL = 10 * time.Minute
 
+// maxProviderError bounds the provider's error code in ErrProviderDenied's text; the registered ones are far shorter.
+const maxProviderError = 128
+
 // OIDCConfig configures the flow.
 type OIDCConfig struct {
 	Issuer, ClientID, ClientSecret, RedirectURL string
@@ -106,24 +109,29 @@ func (o *OIDC) Start(w http.ResponseWriter, r *http.Request) {
 		http.StatusFound)
 }
 
-// Callback checks the provider's answer, state, code exchange, token, nonce and group, and returns the identity. The
-// transient cookies are cleared whatever the outcome: single-use, or a captured callback URL replays while they live.
+// Callback checks state, the provider's answer, code exchange, token, nonce and group, and returns the identity. The
+// transient cookies are cleared once the state matches, whatever the outcome: single-use, or a captured callback URL
+// replays while they live. Without the state they stay: a forged callback must not end the login under way.
 //
 // On ErrNotInGroup the claims come back too: verified, every check but the group passed, for the log and the
 // "no access" page, never for a session. Every other error returns zero Claims.
 func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) (Claims, error) {
-	for _, n := range []string{"state", "nonce", "pkce"} {
-		http.SetCookie(w, o.transient(n, "", time.Unix(0, 0)))
-	}
 	q := r.URL.Query()
-	// A provider that refuses is not a bug to debug: the user was denied, or cancelled.
-	if e := q.Get("error"); e != "" {
-		return Claims{}, fmt.Errorf("%w: %s", ErrProviderDenied, e)
-	}
 	sc, err := r.Cookie(o.cookieName("state"))
+	// First, for an error too (RFC 6749 4.1.2.1 sends the state with it): any site can navigate the browser here.
 	// Constant time: the state is a secret for the length of one login.
 	if err != nil || sc.Value == "" || subtle.ConstantTimeCompare([]byte(sc.Value), []byte(q.Get("state"))) != 1 {
 		return Claims{}, ErrInvalidState
+	}
+	for _, n := range []string{"state", "nonce", "pkce"} {
+		http.SetCookie(w, o.transient(n, "", time.Unix(0, 0)))
+	}
+	// A provider that refuses is not a bug to debug: the user was denied, or cancelled.
+	if e := q.Get("error"); e != "" {
+		if len(e) > maxProviderError {
+			e = strings.ToValidUTF8(e[:maxProviderError], "")
+		}
+		return Claims{}, fmt.Errorf("%w: %s", ErrProviderDenied, e)
 	}
 	nc, err := r.Cookie(o.cookieName("nonce"))
 	if err != nil || nc.Value == "" {
