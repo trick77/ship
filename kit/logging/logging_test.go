@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -219,6 +220,59 @@ func TestSplunkViaSetup(t *testing.T) {
 		t.Errorf("line = %v", m)
 	}
 }
+
+func TestSplunkMasksSecretsEverywhere(t *testing.T) {
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+	var buf bytes.Buffer
+	own := func(s string) string { return strings.ReplaceAll(s, "own-token", Redacted) }
+	l, err := Setup(Options{Format: Splunk, Writer: &buf, Service: "s", Env: "prod", Redact: own})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dsn, masked = "postgres://u:hunter2@h:5432/d", "postgres://" + Redacted + "@h:5432/d"
+	type conn struct {
+		URL string
+		N   int
+	}
+	ctx := With(context.Background(), "bound", dsn)
+	l.With("with", dsn).WithGroup("g").With("with", dsn).InfoContext(ctx, "sent Authorization: Bearer hunter2",
+		"dsn", dsn, "err", errors.New("dial "+dsn), slog.Group("db", "dsn", dsn), "own", "own-token",
+		"list", []string{"a", dsn}, "ptr", &conn{`"<` + dsn, 7}, "bad", leakyJSON{}, "ghp_hunter2", 1)
+	if out := buf.String(); strings.Contains(out, "hunter2") || strings.Contains(out, "own-token") {
+		t.Errorf("secret in line: %s", out)
+	}
+	m := decode(t, buf.String())
+	for k, want := range map[string]any{"msg": "sent Authorization: " + Redacted, "bound": masked, "with": masked,
+		"g.with": masked, "g.dsn": masked, "g.err": "dial " + masked, "g.db.dsn": masked, "g.own": Redacted,
+		"g.list": []any{"a", masked}, "g.ptr": map[string]any{"URL": `"<` + masked, "N": 7.0}, "g." + Redacted: 1.0} {
+		if !reflect.DeepEqual(m[k], want) {
+			t.Errorf("%s = %#v, want %#v", k, m[k], want)
+		}
+	}
+}
+
+// Without a masker of its own a service still gets Redact, and a value of any length stays whole.
+func TestSplunkMasksByDefaultWithoutCutting(t *testing.T) {
+	log, buf := newSplunk(slog.LevelInfo)
+	long := strings.Repeat("word ", maxLine)
+	log.Info(long+"Bearer hunter2", "k", long+"ghp_hunter2", "n", json.RawMessage(`{"b":12345678901234567890,"a":"x"}`))
+	if m := decode(t, buf.String()); m["msg"] != long+Redacted || m["k"] != long+Redacted {
+		t.Errorf("msg ends %q, k ends %q", tail(m["msg"]), tail(m["k"]))
+	}
+	if !strings.Contains(buf.String(), `"n":{"b":12345678901234567890,"a":"x"}`) {
+		t.Error("a value without a secret was rewritten")
+	}
+}
+
+func tail(v any) string {
+	s, _ := v.(string)
+	return s[max(0, len(s)-40):]
+}
+
+type leakyJSON struct{}
+
+func (leakyJSON) MarshalJSON() ([]byte, error) { return nil, errors.New("Bearer hunter2") }
 
 type badJSON struct{}
 
