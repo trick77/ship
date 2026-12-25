@@ -86,6 +86,10 @@ func TestErrNil(t *testing.T) {
 	if a := Err(nil); !a.Equal(slog.Attr{}) {
 		t.Errorf("Err(nil) = %v, want empty attr", a)
 	}
+	var none *nilErr // its Error would panic
+	if a := Err(none); !a.Equal(slog.Attr{}) {
+		t.Errorf("Err(typed nil) = %v, want empty attr", a)
+	}
 	if a := Err(errors.New("x")); a.Key != "err" || a.Value.String() != "x" {
 		t.Errorf("Err = %v", a)
 	}
