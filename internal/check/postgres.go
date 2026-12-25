@@ -24,8 +24,8 @@ var pgWait = 60 * time.Second
 
 // postgres starts ship.yaml postgres's image (config.PostgresImage; compose:<service>: that service's image in the
 // root compose files) for go test unless SHIP_TEST_DSN is set, and returns the env go test gets and a stop func
-// (never nil, safe to call twice). The container is removed by stop, on SIGINT or SIGTERM, and by docker itself
-// (--rm) should ship die harder.
+// (never nil, safe to call twice). The container is removed by stop, on SIGINT, SIGTERM or SIGHUP (a closed
+// terminal), and by docker itself (--rm) should ship die harder.
 func (r runner) postgres() (env []string, stop func(), err error) {
 	stop = func() {}
 	v := r.c.Postgres
@@ -65,6 +65,10 @@ func (r runner) postgres() (env []string, stop func(), err error) {
 		})
 	}
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	// Under nohup SIGHUP is ignored and stays so: Notify would turn it back on.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(sig, syscall.SIGHUP)
+	}
 	go func() {
 		if _, ok := <-sig; ok {
 			stop()

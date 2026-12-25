@@ -1,8 +1,14 @@
 package check
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
@@ -53,6 +59,37 @@ func TestPostgres_whenStarted_thenDSNAndRemovedOnce(t *testing.T) {
 		!strings.Contains(calls, "exec cid1 pg_isready -q -h 127.0.0.1 -U postgres\n") ||
 		strings.Count(calls, "rm -f cid1\n") != 1 {
 		t.Fatalf("calls:\n%s", calls)
+	}
+}
+
+// hupChild makes the test binary the process TestPostgres_whenTerminalCloses_thenRemoved hangs up on.
+const hupChild = "SHIP_TEST_HUP_CHILD"
+
+// A closed terminal sends SIGHUP. In a process of its own: the handler exits.
+func TestPostgres_whenTerminalCloses_thenRemoved(t *testing.T) {
+	if os.Getenv(hupChild) != "" {
+		if _, _, err := pgRunner("17").postgres(); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(30 * time.Second) // a hang guard, the signal ends the process
+		t.Fatal("SIGHUP ignored")
+	}
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("SIGHUP ignored here (nohup), so in the child too")
+	}
+	t.Setenv(TestDSN, "")
+	t.Setenv(hupChild, "1")
+	log := fakeBin(t, "docker", fakeDocker)
+	out, err := exec.Command(os.Args[0], "-test.run=^TestPostgres_whenTerminalCloses_thenRemoved$").CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 130 {
+		t.Errorf("%v, want exit 130\n%s", err, out)
+	}
+	if calls := readLog(t, log); !strings.Contains(calls, "rm -f cid1\n") {
+		t.Errorf("container left running:\n%s", calls)
 	}
 }
 
