@@ -281,6 +281,14 @@ func TestExtra_whenHookSetsGitDir_thenStepsDoNotSeeIt(t *testing.T) {
 	}
 }
 
+// A multi-line command stops at its first failing line, as in a workflow's run:.
+func TestExtra_whenEarlierLineFails_thenStepFails(t *testing.T) {
+	dir, c := fixture(t, "steps:\n  - name: two lines\n    run: |\n      false\n      true\n", "mode: set\n", "")
+	if err := (runner{root: dir, c: c}).extra(); err == nil || !strings.Contains(err.Error(), "two lines") {
+		t.Fatalf("a failing line before the last passed: %v", err)
+	}
+}
+
 func TestSubjects(t *testing.T) {
 	dir, c := fixture(t, "", "mode: set\n", "")
 	r := runner{root: dir, c: c}
