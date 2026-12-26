@@ -9,15 +9,96 @@ import (
 // Redacted stands where Redact took a secret out.
 const Redacted = "[redacted]"
 
-var (
-	schemeRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://`)
+// shape is one kind of secret redactTokens masks.
+type shape struct {
+	triggers []string // every match of pattern contains one of them
+	fold     bool     // triggers match in any case; they are lower case, without k and s (those fold beyond ASCII)
+	in       shapeRE
+	pattern  string
+}
 
-	secretRE = regexp.MustCompile(`(?i:\bbearer\s+)[A-Za-z0-9._~+/\-]+=*` + // Authorization header
-		`|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+` + // GitHub
-		`|\bsk-[A-Za-z0-9_\-]{20,}`) // LLM providers
-	// jwtRE is apart from secretRE: looking for its dots, each match of another pattern would scan the whole word again.
-	jwtRE = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*`)
+// shapeRE names the regexp a shape is part of.
+type shapeRE int
+
+const (
+	inSecretRE shapeRE = iota
+	inJWTRE
 )
+
+// schemeEnd is the trigger of URL passwords: without it schemeRE finds nothing and redactUserinfo changes nothing.
+const schemeEnd = "://"
+
+// shapes is what secretRE and jwtRE are built from and MayRedact looks for: a new shape goes here, so it is in both.
+var shapes = []shape{
+	// Authorization header
+	{triggers: []string{"bearer"}, fold: true, in: inSecretRE, pattern: `(?i:\bbearer\s+)[A-Za-z0-9._~+/\-]+=*`},
+	// GitHub
+	{triggers: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}, in: inSecretRE,
+		pattern: `\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+`},
+	// LLM providers
+	{triggers: []string{"sk-"}, in: inSecretRE, pattern: `\bsk-[A-Za-z0-9_\-]{20,}`},
+	// JWT
+	{triggers: []string{"eyJ"}, in: inJWTRE, pattern: `\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*`},
+}
+
+var (
+	schemeRE = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*` + schemeEnd)
+
+	secretRE = compileShapes(inSecretRE)
+	// jwtRE is apart from secretRE: looking for its dots, each match of another pattern would scan the whole word again.
+	jwtRE = compileShapes(inJWTRE)
+)
+
+// compileShapes is the regexp of the shapes in re, as alternatives in the table's order.
+func compileShapes(re shapeRE) *regexp.Regexp {
+	var patterns []string
+	for _, sh := range shapes {
+		if sh.in == re {
+			patterns = append(patterns, sh.pattern)
+		}
+	}
+	return regexp.MustCompile(strings.Join(patterns, "|"))
+}
+
+// MayRedact reports whether Redact could change s or any substring of s. False: Redact(t) == t for s and every
+// substring t of s. True promises nothing: it only looks for the literals a secret must contain. Cheap, linear in s and
+// without allocation, to spare most texts Redact.
+//
+// It holds for the bytes of s only, not for a text s encodes: in a JSON line an escape (\/, \u002f) can hide a literal
+// that the decoded string has. Who masks decoded strings asks about those, or sends a line with such an escape to Redact.
+func MayRedact(s string) bool {
+	if strings.Contains(s, schemeEnd) {
+		return true
+	}
+	for i := range shapes {
+		for _, trigger := range shapes[i].triggers {
+			if strings.Contains(s, trigger) || shapes[i].fold && containsFold(s, trigger) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// containsFold reports whether s contains lower, a lower-case ASCII word, in any case.
+func containsFold(s, lower string) bool {
+	for _, first := range [2]byte{lower[0], lower[0] - 'a' + 'A'} {
+		for from := 0; ; from++ {
+			i := strings.IndexByte(s[from:], first)
+			if i < 0 {
+				break
+			}
+			from += i
+			if len(s)-from < len(lower) {
+				break
+			}
+			if strings.EqualFold(s[from:from+len(lower)], lower) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // Redact masks what looks like a secret: a password in a URL, a bearer token, GitHub and LLM keys, a JWT. A shape it
 // does not know passes, so it is a net under careful call sites, not a licence to log a token. Its cost is linear in s:
