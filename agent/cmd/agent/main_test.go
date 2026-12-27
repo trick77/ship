@@ -99,40 +99,40 @@ func TestOwnImage(t *testing.T) {
 		want string
 	}{
 		{"its repo's digest", scripted{
-			"inspect --format": out(id + " ghcr.io/trick77/ship-agent:latest\n"),
+			"inspect --format": out("/agent\n" + id + " ghcr.io/trick77/ship-agent:latest\n"),
 			"image inspect":    out(`["mirror.local/ship-agent@sha256:aa","ghcr.io/trick77/ship-agent@sha256:bb"]`),
 		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
 		{"registry with a port", scripted{
-			"inspect --format": out(id + " reg.local:5000/agent\n"),
+			"inspect --format": out("/agent\n" + id + " reg.local:5000/agent\n"),
 			"image inspect":    out(`["reg.local:5000/agent@sha256:cc"]`),
 		}, "reg.local:5000/agent@sha256:cc"},
 		{"docker.io written out", scripted{
-			"inspect --format": out(id + " docker.io/library/agent:latest\n"),
+			"inspect --format": out("/agent\n" + id + " docker.io/library/agent:latest\n"),
 			"image inspect":    out(`["agent@sha256:dd"]`),
 		}, "agent@sha256:dd"},
 		// A tag may name another image by now: never the tag.
 		{"built on the host: its id", scripted{
-			"inspect --format": out(id + " agent:dev\n"),
+			"inspect --format": out("/agent\n" + id + " agent:dev\n"),
 			"image inspect":    out(`[]`),
 		}, id},
 		{"started from the id: any digest", scripted{
-			"inspect --format": out(id + " " + id + "\n"),
+			"inspect --format": out("/agent\n" + id + " " + id + "\n"),
 			"image inspect":    out(`["ghcr.io/trick77/ship-agent@sha256:bb"]`),
 		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
 		{"started from a short id: any digest", scripted{
-			"inspect --format": out(id + " 6a586b8d\n"),
+			"inspect --format": out("/agent\n" + id + " 6a586b8d\n"),
 			"image inspect":    out(`["bogus-entry","ghcr.io/trick77/ship-agent@sha256:bb"]`),
 		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
 		{"re-tagged on the host: any digest", scripted{
-			"inspect --format": out(id + " agent:prod\n"),
+			"inspect --format": out("/agent\n" + id + " agent:prod\n"),
 			"image inspect":    out(`["ghcr.io/trick77/ship-agent@sha256:bb","mirror.local/ship-agent@sha256:aa"]`),
 		}, "ghcr.io/trick77/ship-agent@sha256:bb"},
-		{"digests unread: its id", scripted{"inspect --format": out(id + " ghcr.io/x/agent:1\n")}, id},
+		{"digests unread: its id", scripted{"inspect --format": out("/agent\n" + id + " ghcr.io/x/agent:1\n")}, id},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			got, err := ownImage(context.Background(), tc.d, nil, "host", slog.New(slog.NewTextHandler(&buf, nil)))
+			got, err := ownImage(context.Background(), tc.d, nil, "host", "/agent", slog.New(slog.NewTextHandler(&buf, nil)))
 			if err != nil || got != tc.want {
 				t.Fatalf("ownImage = %q, %v; want %q", got, err, tc.want)
 			}
@@ -141,8 +141,12 @@ func TestOwnImage(t *testing.T) {
 			}
 		})
 	}
-	if _, err := ownImage(context.Background(), scripted{}, nil, "host", slog.Default()); err == nil {
+	if _, err := ownImage(context.Background(), scripted{}, nil, "host", "/agent", slog.Default()); err == nil {
 		t.Fatal("no container: no error")
+	}
+	sidecar := scripted{"inspect --format": out("/vpn\n" + id + " vpn:1\n"), "image inspect": out(`["vpn@sha256:ee"]`)}
+	if got, err := ownImage(context.Background(), sidecar, nil, "host", "/agent", slog.Default()); err == nil {
+		t.Fatalf("another container's image %q taken for the agent's", got)
 	}
 }
 

@@ -70,7 +70,13 @@ func serve() error {
 	}
 	helper := cfg.HelperImage
 	if helper == "" {
-		if helper, err = ownImage(ctx, cli, env, host, log); err != nil {
+		self := host
+		// Unreadable or without an id: the hostname, docker's default for it is the container id.
+		mountinfo, _ := os.ReadFile("/proc/self/mountinfo")
+		if id := docker.SelfID(string(mountinfo)); id != "" {
+			self = id
+		}
+		if helper, err = ownImage(ctx, cli, env, self, os.Args[0], log); err != nil {
 			return fmt.Errorf("read the agent's own image (or set BACKEND_HELPER_IMAGE): %w", err)
 		}
 	}
@@ -109,15 +115,20 @@ func serve() error {
 // between deploys, a prune or a newer pull of the agent's tag drops it, and an image id cannot be pulled back (every
 // deploy then failed at config with "No such image"). An image no registry knows (built on the host) has no digest:
 // its id, never its tag: a tag may name another image by now, or pull a stranger's from Docker Hub, and the helper
-// runs as root with the docker socket.
-func ownImage(ctx context.Context, cli docker.Runner, env []string, container string, log *slog.Logger) (string, error) {
-	out, err := cli.Run(ctx, env, "inspect", "--format", "{{.Image}} {{.Config.Image}}", container)
+// runs as root with the docker socket. For the same reason container must run exe, the agent's own command: in another
+// container's network (network_mode: service:x) the id and the hostname found are that container's.
+func ownImage(ctx context.Context, cli docker.Runner, env []string, container, exe string, log *slog.Logger) (string, error) {
+	out, err := cli.Run(ctx, env, "inspect", "--format", "{{.Path}}\n{{.Image}} {{.Config.Image}}", container)
 	if err != nil {
 		return "", err
 	}
-	f := strings.Fields(string(out.Stdout))
+	cmd, images, _ := strings.Cut(string(out.Stdout), "\n")
+	f := strings.Fields(images)
 	if len(f) == 0 {
 		return "", errors.New("docker printed none")
+	}
+	if cmd != exe {
+		return "", fmt.Errorf("container %s runs %q, not the agent (%q)", container, cmd, exe)
 	}
 	id, repo := f[0], ""
 	if len(f) > 1 && f[1] != id && !strings.HasPrefix(f[1], "sha256:") {
