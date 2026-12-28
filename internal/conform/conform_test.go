@@ -442,8 +442,19 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 			`FAIL ui: no emptyOutDir: false: want build.emptyOutDir: false (explicit: vite's default empties an outDir inside the UI dir, .gitkeep with it; check empties ui.embed) (ui/vite.config.ts)`}},
 		{"ui oxlint config missing allowed", appShip + allowScaffold("ui/"+scaffold.Oxlint), func(r *repo) { r.remove("ui/" + scaffold.Oxlint) },
 			[]string{"FAIL ui: missing (ship init) (ui/.oxlintrc.json)"}},
-		{"ui eslint config left over", appShip, func(r *repo) { r.write("ui/eslint.config.js", "export default [];\n") },
-			[]string{"FAIL ui: left over, the lint is Oxlint: delete it (ui/eslint.config.js)"}},
+		{"ui eslint configs", appShip, func(r *repo) {
+			r.write("ui/eslint.config.js", "export default [];\n")
+			r.write("ui/eslint.config.mts", "export default [];\n")
+			r.write("ui/.eslintrc.json", "{}\n")
+		}, []string{"FAIL ui: the lint is Oxlint: delete it (ui/eslint.config.js)",
+			"FAIL ui: the lint is Oxlint: delete it (ui/eslint.config.mts)",
+			"FAIL ui: the lint is Oxlint: delete it (ui/.eslintrc.json)"}},
+		{"ui eslint packages", appShip, func(r *repo) {
+			r.edit("ui/package.json", `"oxlint": "1.99.0"`, `"oxlint": "1.99.0", "@eslint/js": "10.0.1", "typescript-eslint": "8.71.1"`)
+			r.edit("ui/package.json", `"scripts": {`, `"dependencies": {"eslint-plugin-react-hooks": "7.1.1"}, "scripts": {`)
+		}, []string{"FAIL ui: package @eslint/js: the lint is Oxlint, remove it (ui/package.json)",
+			"FAIL ui: package typescript-eslint: the lint is Oxlint, remove it (ui/package.json)",
+			"FAIL ui: package eslint-plugin-react-hooks: the lint is Oxlint, remove it (ui/package.json)"}},
 		// Dependabot moves a version per repo: any exact one passes, a range does not.
 		{"ui devDependency versions", appShip, func(r *repo) {
 			r.edit("ui/package.json", `"oxlint": "1.99.0"`, `"oxlint": "~1.99.0"`)
@@ -635,6 +646,14 @@ func TestRun_whenOldHooksLine_thenAgentsOK(t *testing.T) {
 	out, _ := r.run(appShip)
 	if strings.Contains(out, "no hooks line") {
 		t.Fatalf("old hooks line:\n%s", out)
+	}
+}
+
+func TestRun_whenOxlintsESLintPlugin_thenOK(t *testing.T) {
+	r := app(t)
+	r.edit("ui/package.json", `"oxlint": "1.99.0"`, `"oxlint": "1.99.0", "oxlint-plugin-eslint": "1.99.0"`)
+	if out, err := r.run(appShip); err != nil {
+		t.Errorf("err = %v\n%s", err, out)
 	}
 }
 
