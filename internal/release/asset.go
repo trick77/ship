@@ -1,6 +1,8 @@
 package release
 
 import (
+	"bytes"
+	"debug/elf"
 	"fmt"
 	"os"
 	"os/exec"
@@ -46,6 +48,7 @@ func buildAssets(root string, c *config.Config, repo, head string, v Version) (d
 		}
 		fmt.Printf("+ %s\n", c.UI.Build)
 		cmd := uibuild.Command(root, c.UI)
+		cmd.Env = uibuild.WithoutCredentials(cmd.Env)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return "", nil, fmt.Errorf("ui build: %w", err)
@@ -100,7 +103,7 @@ func buildAsset(root string, c *config.Config, a config.Asset, repo, dir string,
 	args, env := a.GoBuild(v.String(), bin)
 	fmt.Printf("+ %s go %s\n", strings.Join(env, " "), strings.Join(args, " "))
 	cmd := exec.Command("go", args...) //nolint:gosec // go with ship's own arguments
-	cmd.Dir, cmd.Env = filepath.Join(root, c.Go.Dir), gitx.CleanEnv(env...)
+	cmd.Dir, cmd.Env = filepath.Join(root, c.Go.Dir), uibuild.WithoutCredentials(gitx.CleanEnv(env...))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return none, fmt.Errorf("go build %s: %w", a.Main, err)
@@ -112,6 +115,10 @@ func buildAsset(root string, c *config.Config, a config.Asset, repo, dir string,
 	content, err := os.ReadFile(bin) //nolint:gosec // ship's own temp file
 	if err != nil {
 		return none, err
+	}
+	// check refuses a library as main; a release by hand may have skipped check.
+	if !bytes.HasPrefix(content, []byte(elf.ELFMAG)) {
+		return none, fmt.Errorf("go build %s wrote no executable (no ELF file): is it a main package?", a.Main)
 	}
 	owner, _, _ := strings.Cut(repo, "/")
 	p := freebsdpkg.Package{
@@ -179,8 +186,9 @@ func assetNotes(assets []builtAsset) string {
 }
 
 // publishAssets creates tag's GitHub release with the assets attached: a draft first, so nobody sees a release
-// without its files (releases/latest/download would answer 404). relArgs is the gh release create without them.
-func publishAssets(root string, dry bool, tag, repo string, relArgs []string, assets []builtAsset, images bool) error {
+// without its files (releases/latest/download would answer 404). relArgs is the gh release create without them, prefix
+// the tag's (assetRecovery).
+func publishAssets(root string, dry bool, tag, prefix, repo string, relArgs []string, assets []builtAsset, images bool) error {
 	relArgs = append(relArgs, "--draft")
 	for _, a := range assets {
 		relArgs = append(relArgs, a.path)
@@ -191,7 +199,7 @@ func publishAssets(root string, dry bool, tag, repo string, relArgs []string, as
 	}
 	if err != nil {
 		return fmt.Errorf("github release (tag %s exists, nothing published): %s: %w", tag,
-			assetRecovery(tag, repo, images), err)
+			assetRecovery(tag, prefix, repo, images), err)
 	}
 	return nil
 }
@@ -201,15 +209,22 @@ func publishArgs(tag, repo string) []string {
 }
 
 // assetRecovery says how to finish the release of tag, one with assets. Never by a new gh release create: the files
-// were in a temp dir of the run that died, only its draft may still hold them.
-func assetRecovery(tag, repo string, images bool) string {
+// were in a temp dir of the run that died, only its draft may still hold them. The number is given back only without a
+// tag prefix: vX.Y.Z may be a Go module's version the proxy already holds (recovery), a plain 1.2.3 never is one.
+func assetRecovery(tag, prefix, repo string, images bool) string {
 	then := ""
 	if images {
 		then = ", then the moving tags"
 	}
+	// After the next commit: Run refuses a HEAD that is tagged.
+	otherwise := fmt.Sprintf("and, once a commit follows it, count on with a bump by hand (ship release "+
+		"patch|minor|major, or the Release workflow): %s stays a tag without a release", tag)
+	if prefix == "" {
+		otherwise = fmt.Sprintf("give the number back (gh api -X DELETE repos/%s/git/refs/tags/%s) and rerun", repo, tag)
+	}
 	return fmt.Sprintf("if its draft holds the assets, publish it: gh %s%s; otherwise delete the draft "+
-		"(gh release delete %s --repo %s --yes), give the number back (gh api -X DELETE repos/%s/git/refs/tags/%s) and rerun",
-		strings.Join(publishArgs(tag, repo), " "), then, tag, repo, repo, tag)
+		"(gh release delete %s --repo %s --yes), %s",
+		strings.Join(publishArgs(tag, repo), " "), then, tag, repo, otherwise)
 }
 
 // commitTime is head's commit time: what is built from the same commit gets the same dates, never the clock's.

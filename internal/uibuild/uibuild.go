@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
@@ -71,4 +72,20 @@ func Command(root string, u *config.UI) *exec.Cmd {
 	cmd.Stdin = nil
 	cmd.Env = gitx.CleanEnv()
 	return cmd
+}
+
+// ghTokens are the variables gh takes a token from.
+var ghTokens = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+
+// WithoutCredentials is env without the release job's credentials: gh's tokens and every ACTIONS_ variable (the OIDC
+// request token cosign signs with, the runtime and cache tokens). For the builds a release runs: npm ci runs every
+// dependency's lifecycle scripts, and none of them may tag, release or sign.
+func WithoutCredentials(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(ghTokens, k) && !strings.HasPrefix(k, "ACTIONS_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

@@ -104,6 +104,13 @@ func TestAssets_whenVersionPackageNotImported_thenFail(t *testing.T) {
 	wantAssetsErr(t, r, "assets[0]: main ./cmd/x does not import github.com/trick77/ship/kit/version: release stamps")
 }
 
+func TestAssets_whenMainIsLibrary_thenFail(t *testing.T) {
+	r := assetsFixture(t, assetsYAML)
+	writeFile(t, r.root, "backend/cmd/x/main.go", "package lib\n\nimport \"github.com/trick77/ship/kit/version\"\n\n"+
+		"func V() string { return version.Version }\n")
+	wantAssetsErr(t, r, "assets[0]: main ./cmd/x is package lib, not a main package: go build would write a library")
+}
+
 func TestAssets_whenMainMissing_thenGoListsReason(t *testing.T) {
 	r := assetsFixture(t, strings.Replace(assetsYAML, "main: ./cmd/x", "main: ./cmd/gone", 1))
 	wantAssetsErr(t, r, "assets[0]: go list -deps ./cmd/gone: exit status 1: ")
