@@ -114,8 +114,33 @@ var uiScripts = []struct{ name, want string }{
 // (Dependabot moves them per repo), only exact: .npmrc's save-exact, one version per clone.
 var uiDevDependencies = []string{"typescript", "prettier", "oxlint"}
 
-// eslintConfig is what ship owned before Oxlint: left behind, it reads as the lint config and nothing runs it.
-const eslintConfig = "eslint.config.js"
+// eslintConfig is an ESLint config under any name it reads: it looks like the lint config and nothing runs it.
+var eslintConfig = regexp.MustCompile(`^(?:eslint\.config\.[cm]?[jt]s|\.eslintrc(?:\..+)?)$`)
+
+// noESLint: a template or a habit brings ESLint back. Its packages are refused by name, plugins and shared configs too
+// (@eslint/js, eslint-plugin-…, typescript-eslint): the last one's peer range holds TypeScript below 7.
+func (e *env) noESLint(p *packageJSON) []finding {
+	var fs []finding
+	pj := e.uiPath("package.json")
+	for _, deps := range []map[string]string{p.Dependencies, p.DevDependencies} {
+		for _, d := range slices.Sorted(maps.Keys(deps)) {
+			// oxlint-plugin-eslint is Oxlint's own.
+			if strings.Contains(d, "eslint") && !strings.HasPrefix(d, "oxlint-") {
+				fs = append(fs, finding{what: "package " + d + ": the lint is Oxlint, remove it", file: pj})
+			}
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(e.root, filepath.FromSlash(e.c.UI.Dir)))
+	if err != nil {
+		return append(fs, finding{what: err.Error(), file: e.c.UI.Dir})
+	}
+	for _, en := range entries {
+		if eslintConfig.MatchString(en.Name()) {
+			fs = append(fs, finding{what: "the lint is Oxlint: delete it", file: e.uiPath(en.Name())})
+		}
+	}
+	return fs
+}
 
 // exactVersion is an npm version with no range: x.y.z, a pre-release allowed.
 var exactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
@@ -194,9 +219,7 @@ func (e *env) ui() result {
 	if ox := e.uiPath(scaffold.Oxlint); !e.exists(ox) {
 		fs = append(fs, finding{what: "missing (ship init)", file: ox})
 	}
-	if es := e.uiPath(eslintConfig); e.exists(es) {
-		fs = append(fs, finding{what: "left over, the lint is Oxlint: delete it", file: es})
-	}
+	fs = append(fs, e.noESLint(p)...)
 	fs = append(fs, e.tsconfigRef()...)
 	fs = append(fs, e.viteConfig()...)
 	fs = append(fs, e.testSetup()...)

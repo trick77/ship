@@ -382,6 +382,7 @@ func (e *env) uiPath(p string) string { return path.Join(e.c.UI.Dir, p) }
 // packageJSON is the UI's package.json, the parts conform reads.
 type packageJSON struct {
 	Scripts         map[string]string `json:"scripts"`
+	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
 }
 
