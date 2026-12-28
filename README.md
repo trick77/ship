@@ -50,7 +50,7 @@ ui:                   # omit for no UI
   dir: ui
   floor: 75
   build: npm ci && npm run build      # tsc -b && vite build: the typecheck; the only value conform passes
-  lint: npm run lint                  # eslint / prettier --check, the only value conform passes; "" = none, needs a ui allow
+  lint: npm run lint                  # oxlint / prettier --check, the only value conform passes; "" = none, needs a ui allow
   test: npm run test -- --coverage --coverage.reporter=lcov --coverage.reporter=text-summary --bail=10  # must write lcov
   lcov: coverage/ui/lcov.info         # repo-relative, vite reportsDirectory "../coverage/ui" ("coverage/ui" for ui.dir .); SF: paths relative to ui.dir
   embed: backend/web/dist             # go:embed dir, emptied but for .gitkeep before ui.build (no make target for it); omit for none
@@ -76,7 +76,7 @@ assets:               # release builds these and attaches them to the GitHub rel
 visibility: private   # conform checks it against GitHub's; unset = GitHub's
 allow:                # conform exceptions, why required (see Conform)
   - { rule: distroless, image: -agent, why: smartctl needs root }
-  - { rule: scaffold, path: ui/eslint.config.js, why: the thin-space number rule }
+  - { rule: scaffold, path: ui/.oxlintrc.json, why: the thin-space number rule }
 dependabot:           # ignores for ship's dependabot.yaml: under every entry of the ecosystem, why as a comment;
   ignore:             # an ecosystem the file has no entry for fails init and conform
     - { ecosystem: npm, dependency: mermaid, versions: [">=12.1.0"], why: drops a diagram type }
@@ -152,7 +152,7 @@ Gates beyond the build and tests, all hard failures:
   `docker-compose*.yaml`, `.yml` too), the one pin Dependabot's docker-compose ecosystem bumps; a missing service, no `image:`,
   `${VAR}`, no tag or two files disagreeing fail. A literal image a compose service names too fails conform.
 
-TypeScript/React: `ui.build` is the typecheck (`tsc -b && vite build`), `ui.lint` runs ESLint/Prettier, `ui.test`
+TypeScript/React: `ui.build` is the typecheck (`tsc -b && vite build`), `ui.lint` runs Oxlint/Prettier, `ui.test`
 runs vitest with coverage; its lcov feeds the UI floor and the patch gate for changed `.ts`/`.tsx` lines.
 Playwright e2e goes in `steps`. ship's CI proves this on `testdata/ui`, a real React + TypeScript + vite +
 vitest project (npm ci, typecheck, build, coverage, an untested `.tsx` change failing the patch gate).
@@ -275,7 +275,7 @@ what is left is by hand.
 
 `ship init` writes the files ship owns, rendered from `ship.yaml` and the repo (origin, visibility, Containerfiles):
 `.github/workflows/ci.yaml`, `release.yaml`, `vuln.yaml`, `cleanup-images.yaml` (images), `.github/dependabot.yaml`,
-`<ui.dir>/eslint.config.js`, `tsconfig.node.json` and `.npmrc` (UI), and in `.dockerignore` (images), `.gitignore`
+`<ui.dir>/.oxlintrc.json`, `tsconfig.node.json` and `.npmrc` (UI), and in `.dockerignore` (images), `.gitignore`
 (UI) and `Makefile` (apps, or one that exists) only the block between `# ship:begin` and `# ship:end`; the rest of
 those three is the repo's. Owned means byte-equal. With `ui.embed` the `.dockerignore` block keeps the host's build
 out of the context (the image builds its own) and the `.gitignore` block ignores it but `.gitkeep`. A repo line above
@@ -313,7 +313,7 @@ it until the allow goes; `-diff` lists it by name, never counted); conform still
 | `containerfile` | per image: `ARG VERSION` into `-X github.com/trick77/ship/kit/version.Version=${VERSION}`, `-trimpath`, non-root final stage, a `RUN` fetching packages (apt-get, apk, …) in the final stage or a stage it is `FROM` with `ARG VERSION` before it and `${VERSION}` in it (`echo "packages: ${VERSION}" && apt-get …`: the release's build cache otherwise answers it with an old release's packages and the scan fails on fixes long shipped), builder `golang:X.Y` = go.mod's (its `module:`'s with one) and ≥ ship's Go floor (1.27), floating its patch (`golang:1.27-alpine`, never `golang:1.27.0-alpine`: the image gets the newest patch's stdlib, as CI does; a `@sha256:` digest on the floating tag passes, Dependabot moves it with every patch), builder `node:N` ≥ ship's Node floor (26), every base (not a stage, `scratch` or `${ARG}`) with a tag or digest (untagged = a floating `:latest` Dependabot cannot track) | per `image` |
 | `distroless` | final stage on `gcr.io/distroless/` | per `image` |
 | `dockerignore` | exists with images; excludes `<ui.dir>/node_modules` and `<ui.dir>/dist` | yes |
-| `ui` | `ui.build: npm ci && npm run build` (check empties `ui.embed` itself), `ui.lint: npm run lint`; scripts exactly `build` = `tsc -b && vite build`, `lint` = `eslint . --max-warnings 0 && npm run format:check`, `format` = `prettier --write 'src/**/*.{ts,tsx,css}' '*.ts'`, `format:check` = `prettier --check …` (same globs), `test` = `vitest run`; devDependencies `typescript`, `prettier`, `eslint`, `typescript-eslint`, `eslint-config-prettier`, `@eslint/js`, `eslint-plugin-react-hooks` present at an exact version (no range; the version is the repo's), typescript below `pins.TypescriptCap` (typescript-eslint); eslint.config.js; tsconfig.json references `./tsconfig.node.json`; vite.config.ts: `defineConfig` from `vitest/config`, `globals: true`, `setupFiles: ["./src/test/setup.ts"]`, `reportsDirectory: "../coverage/ui"` (`"coverage/ui"` for `ui.dir: .`), with `ui.embed` its path from `ui.dir` (`"../backend/web/dist"`, the `outDir`; vite's own `dist` needs no line) and `emptyOutDir: false` (explicit); `src/test/setup.ts`'s first statement `import "@testing-library/jest-dom/vitest";` | yes |
+| `ui` | `ui.build: npm ci && npm run build` (check empties `ui.embed` itself), `ui.lint: npm run lint`; scripts exactly `build` = `tsc -b && vite build`, `lint` = `oxlint . --disable-nested-config --max-warnings 0 --report-unused-disable-directives && npm run format:check`, `format` = `prettier --write 'src/**/*.{ts,tsx,css}' '*.ts'`, `format:check` = `prettier --check …` (same globs), `test` = `vitest run`; devDependencies `typescript`, `prettier`, `oxlint` present at an exact version (no range; the version is the repo's); .oxlintrc.json, no eslint.config.js beside it; tsconfig.json references `./tsconfig.node.json`; vite.config.ts: `defineConfig` from `vitest/config`, `globals: true`, `setupFiles: ["./src/test/setup.ts"]`, `reportsDirectory: "../coverage/ui"` (`"coverage/ui"` for `ui.dir: .`), with `ui.embed` its path from `ui.dir` (`"../backend/web/dist"`, the `outDir`; vite's own `dist` needs no line) and `emptyOutDir: false` (explicit); `src/test/setup.ts`'s first statement `import "@testing-library/jest-dom/vitest";` | yes |
 | `golangci` | no `.golangci.yaml`/`.yml` in the repo: ship's config is the family's | per `path` |
 | `gomod` | `go x.y.z` ≥ 1.27.0 in go.dir and every go.modules module; kit's version is Dependabot's to move | yes |
 | `kit` | a repo with images requires kit, in each image's go.mod (its `module:`'s with one) | yes |
@@ -329,7 +329,7 @@ An exception lives in `ship.yaml`'s `allow:`, its why required (an entry without
 A repo moving to ship, in one PR (its own subject already Go style: the new gate checks it):
 
 1. `ship.yaml` at the root: only the keys that differ from the defaults above.
-2. `ship init`: the workflow callers, dependabot, the `.dockerignore`, `.gitignore` and `Makefile` blocks, the UI's ESLint config,
+2. `ship init`: the workflow callers, dependabot, the `.dockerignore`, `.gitignore` and `Makefile` blocks, the UI's Oxlint config,
    tsconfig.node.json and .npmrc. Drop the repo's own gate scripts and hooks.
 3. `ship conform`: what init cannot write (Containerfile, package.json scripts and devDependencies, vite config, kit, AGENTS.md)
    by hand, or an `allow` entry with its why. AGENTS.md, verbatim with the repo's own areas:

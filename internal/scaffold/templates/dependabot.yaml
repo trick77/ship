@@ -46,7 +46,9 @@
         update-types:
           - major
 [[- end ]]
-[[- define "entries" ]]
+[[- define "ignore" ]]
+[[- if . ]]
+    ignore:
 [[- range . ]]
       # [[ .Why ]]
       - dependency-name: [[ quote .Dependency ]]
@@ -54,11 +56,6 @@
         versions: [[ quoteList .Versions ]]
 [[- end ]]
 [[- end ]]
-[[- end ]]
-[[- define "ignore" ]]
-[[- if . ]]
-    ignore:
-[[- template "entries" . ]]
 [[- end ]]
 [[- end -]]
 version: 2
@@ -101,13 +98,7 @@ updates:
       # one nothing supports yet blocks the other majors: ship.yaml
       # dependabot.ignore until then.
 [[- template "split" "npm" ]]
-    ignore:
-      # typescript-eslint's peer dependency takes typescript <[[ .TypescriptCap ]].0: any newer
-      # one, minor included, fails npm ci on ERESOLVE. Lift this (and
-      # conform's typescriptCap) once typescript-eslint supports newer TS.
-      - dependency-name: "typescript"
-        versions: [">=[[ .TypescriptCap ]].0"]
-[[- template "entries" (index .Ignore "npm") ]]
+[[- template "ignore" (index .Ignore "npm") ]]
 [[- end ]]
 [[- range .DockerDirs ]]
 

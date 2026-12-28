@@ -104,7 +104,7 @@ func (e *env) dockerignore() result {
 // uiScripts are the UI's package.json scripts, exactly: ship.yaml's ui.lint runs lint, the build is the typecheck.
 var uiScripts = []struct{ name, want string }{
 	{"build", "tsc -b && vite build"},
-	{"lint", "eslint . --max-warnings 0 && npm run format:check"},
+	{"lint", "oxlint . --disable-nested-config --max-warnings 0 --report-unused-disable-directives && npm run format:check"},
 	{"format", "prettier --write 'src/**/*.{ts,tsx,css}' '*.ts'"},
 	{"format:check", "prettier --check 'src/**/*.{ts,tsx,css}' '*.ts'"},
 	{"test", "vitest run"},
@@ -112,8 +112,10 @@ var uiScripts = []struct{ name, want string }{
 
 // uiDevDependencies are the lint, format and typecheck tools every UI declares. Their versions are the repo's
 // (Dependabot moves them per repo), only exact: .npmrc's save-exact, one version per clone.
-var uiDevDependencies = []string{"typescript", "prettier", "eslint", "typescript-eslint", "eslint-config-prettier",
-	"@eslint/js", "eslint-plugin-react-hooks"}
+var uiDevDependencies = []string{"typescript", "prettier", "oxlint"}
+
+// eslintConfig is what ship owned before Oxlint: left behind, it reads as the lint config and nothing runs it.
+const eslintConfig = "eslint.config.js"
 
 // exactVersion is an npm version with no range: x.y.z, a pre-release allowed.
 var exactVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
@@ -152,7 +154,7 @@ func (e *env) viteWants() []viteWant {
 	return ws
 }
 
-// ui: the default build (the typecheck; check empties ui.embed itself), one lint (ESLint,
+// ui: the default build (the typecheck; check empties ui.embed itself), one lint (Oxlint,
 // then Prettier, every tool at one pinned version), vitest runs the tests with one setup.
 func (e *env) ui() result {
 	if e.c.UI == nil {
@@ -187,14 +189,13 @@ func (e *env) ui() result {
 		case !exactVersion.MatchString(v):
 			fs = append(fs, finding{what: fmt.Sprintf("devDependency %s %q: want an exact version (.npmrc save-exact)",
 				d, v), file: pj})
-		// dependabot's typescript ignore holds a UI below the cap, this catches a hand bump.
-		case d == "typescript" && atLeast(v, pins.TypescriptCap):
-			fs = append(fs, finding{what: fmt.Sprintf("devDependency typescript %s: want below %s, typescript-eslint "+
-				"does not support it", v, pins.TypescriptCap), file: pj})
 		}
 	}
-	if es := e.uiPath(scaffold.ESLint); !e.exists(es) {
-		fs = append(fs, finding{what: "missing (ship init)", file: es})
+	if ox := e.uiPath(scaffold.Oxlint); !e.exists(ox) {
+		fs = append(fs, finding{what: "missing (ship init)", file: ox})
+	}
+	if es := e.uiPath(eslintConfig); e.exists(es) {
+		fs = append(fs, finding{what: "left over, the lint is Oxlint: delete it", file: es})
 	}
 	fs = append(fs, e.tsconfigRef()...)
 	fs = append(fs, e.viteConfig()...)

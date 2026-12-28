@@ -50,19 +50,15 @@ const appPackageJSON = `{
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "eslint . --max-warnings 0 && npm run format:check",
+    "lint": "oxlint . --disable-nested-config --max-warnings 0 --report-unused-disable-directives && npm run format:check",
     "format": "prettier --write 'src/**/*.{ts,tsx,css}' '*.ts'",
     "format:check": "prettier --check 'src/**/*.{ts,tsx,css}' '*.ts'",
     "test": "vitest run"
   },
   "devDependencies": {
-    "@eslint/js": "10.0.1",
-    "eslint": "10.12.0",
-    "eslint-config-prettier": "10.1.8",
-    "eslint-plugin-react-hooks": "7.1.1",
+    "oxlint": "1.99.0",
     "prettier": "3.9.9",
-    "typescript": "6.0.3",
-    "typescript-eslint": "8.71.1",
+    "typescript": "7.1.2",
     "vite": "^8.3.4"
   }
 }
@@ -281,7 +277,7 @@ func TestRun_whenAppConforms_thenEveryRuleOK(t *testing.T) {
 			t.Errorf("no ok %s:\n%s", rl.name, out)
 		}
 	}
-	for _, p := range []string{scaffold.ESLint, scaffold.TSConfigNode, scaffold.NPMRC} {
+	for _, p := range []string{scaffold.Oxlint, scaffold.TSConfigNode, scaffold.NPMRC} {
 		if _, err := os.Stat(filepath.Join(r.dir, "ui", p)); err != nil {
 			t.Errorf("init did not write ui/%s: %v", p, err)
 		}
@@ -337,8 +333,8 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 			r.edit(scaffold.Dependabot, "open-pull-requests-limit: 5", "open-pull-requests-limit: 10")
 		}, []string{"FAIL scaffold: differs from ship's template (ship init -diff) (.github/dependabot.yaml)"}},
 		{"private ungrouped allowed", appShip + allowScaffold(scaffold.Dependabot), func(r *repo) {
-			r.edit(scaffold.Dependabot, "      npm-major:", "      npm-x:")
-			r.edit(scaffold.Dependabot, "      - major\n    ignore", "      - premajor\n    ignore")
+			const major = "\n        patterns:\n          - \"*\"\n        update-types:\n          - "
+			r.edit(scaffold.Dependabot, "      npm-major:"+major+"major\n", "      npm-x:"+major+"premajor\n")
 			r.edit(scaffold.Dependabot, "open-pull-requests-limit: 5", "open-pull-requests-limit: 10")
 		}, []string{"FAIL visibility: npm /ui: not every update grouped", "FAIL visibility: gomod /backend: open-pull-requests-limit 10"}},
 		{"visibility mismatch", "visibility: public\n" + appShip, func(*repo) {},
@@ -431,30 +427,28 @@ func TestRun_whenOneThingDrifts_thenThatRuleFails(t *testing.T) {
 		{"ui", strings.Replace(appShip, "npm run lint", "npm run format:check", 1), func(r *repo) {
 			r.write("ui/package.json", `{"scripts": {"build": "tsc --noEmit && vite build", "lint": "eslint ."},
 				"devDependencies": {"prettier": "^3.9.9"}}`)
-			r.remove("ui/" + scaffold.ESLint)
+			r.remove("ui/" + scaffold.Oxlint)
 		}, []string{`FAIL ui: ui.lint "npm run format:check", want npm run lint (ship.yaml)`,
 			`FAIL ui: script lint "eslint .", want`, `FAIL ui: script format:check "", want`,
 			`FAIL ui: script build "tsc --noEmit && vite build", want "tsc -b && vite build"`,
 			`FAIL ui: script format "", want`, `FAIL ui: script test "", want "vitest run"`,
 			`FAIL ui: devDependency prettier "^3.9.9": want an exact version (.npmrc save-exact) (ui/package.json)`,
-			"FAIL ui: devDependency typescript missing", "FAIL ui: devDependency eslint missing",
-			"FAIL ui: devDependency typescript-eslint missing", "FAIL ui: devDependency eslint-config-prettier missing",
-			"FAIL ui: devDependency @eslint/js missing", "FAIL ui: devDependency eslint-plugin-react-hooks missing",
-			"FAIL scaffold: missing (ship init) (ui/eslint.config.js)"}},
+			"FAIL ui: devDependency typescript missing", "FAIL ui: devDependency oxlint missing",
+			"FAIL scaffold: missing (ship init) (ui/.oxlintrc.json)"}},
 		{"ui build", strings.Replace(appShip, "  lint: npm run lint\n", "  lint: npm run lint\n  build: cd .. && make fe-build\n", 1),
 			func(*repo) {}, []string{`FAIL ui: ui.build "cd .. && make fe-build", want npm ci && npm run build (check empties ui.embed itself; a make target stays for local builds) (ship.yaml)`}},
 		// With an embed, vite must build into it and leave .gitkeep alone; init carries it into the ignore blocks.
 		{"ui vite embed", appShipEmbed, func(r *repo) { r.init(appShipEmbed) }, []string{`FAIL ui: no "../backend/web/dist": want build.outDir "../backend/web/dist" (ship.yaml ui.embed, from ui.dir) (ui/vite.config.ts)`,
 			`FAIL ui: no emptyOutDir: false: want build.emptyOutDir: false (explicit: vite's default empties an outDir inside the UI dir, .gitkeep with it; check empties ui.embed) (ui/vite.config.ts)`}},
-		{"ui eslint config missing allowed", appShip + allowScaffold("ui/"+scaffold.ESLint), func(r *repo) { r.remove("ui/" + scaffold.ESLint) },
-			[]string{"FAIL ui: missing (ship init) (ui/eslint.config.js)"}},
-		// Dependabot moves a version per repo: any exact one passes, a range or TypeScript 6.1+ does not.
+		{"ui oxlint config missing allowed", appShip + allowScaffold("ui/"+scaffold.Oxlint), func(r *repo) { r.remove("ui/" + scaffold.Oxlint) },
+			[]string{"FAIL ui: missing (ship init) (ui/.oxlintrc.json)"}},
+		{"ui eslint config left over", appShip, func(r *repo) { r.write("ui/eslint.config.js", "export default [];\n") },
+			[]string{"FAIL ui: left over, the lint is Oxlint: delete it (ui/eslint.config.js)"}},
+		// Dependabot moves a version per repo: any exact one passes, a range does not.
 		{"ui devDependency versions", appShip, func(r *repo) {
-			r.edit("ui/package.json", `"eslint": "10.12.0"`, `"eslint": "~10.13.0"`)
-			r.edit("ui/package.json", `"typescript": "6.0.3"`, `"typescript": "6.1.0"`)
+			r.edit("ui/package.json", `"oxlint": "1.99.0"`, `"oxlint": "~1.99.0"`)
 			r.edit("ui/package.json", `"prettier": "3.9.9"`, `"prettier": "3.10.0"`)
-		}, []string{`FAIL ui: devDependency eslint "~10.13.0": want an exact version`,
-			"FAIL ui: devDependency typescript 6.1.0: want below 6.1, typescript-eslint does not support it"}},
+		}, []string{`FAIL ui: devDependency oxlint "~1.99.0": want an exact version`}},
 		{"ui script extra flag", appShip, func(r *repo) { r.edit("ui/package.json", `"vitest run"`, `"vitest run --passWithNoTests"`) },
 			[]string{`FAIL ui: script test "vitest run --passWithNoTests", want "vitest run"`}},
 		{"ui tsconfig without reference", appShip, func(r *repo) {
@@ -863,7 +857,7 @@ func TestRules_whenOwnedFileBroken_thenRuleFailsReportShowsScaffold(t *testing.T
 		{"dependabot prefix", Dependabot, func(r *repo) { r.edit(scaffold.Dependabot, "{ prefix: deps }", "{ prefix: chore }") },
 			`commit-message prefix "chore", want deps`},
 		{"dockerignore", Dockerignore, func(r *repo) { r.write(scaffold.Ignore, "*\n") }, "does not exclude ui/node_modules"},
-		{"eslint config missing", UI, func(r *repo) { r.remove("ui/" + scaffold.ESLint) }, "missing (ship init)"},
+		{"oxlint config missing", UI, func(r *repo) { r.remove("ui/" + scaffold.Oxlint) }, "missing (ship init)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := app(t)

@@ -14,8 +14,16 @@ Why the rules in `AGENTS.md` are what they are. Read the section before changing
   moves both. binfmt/buildkit images (`with:`) stay on tags: nothing would move a pin. The sha of
   snok/container-retention-policy pins its action.yaml only: that runs its image by tag.
 - npm versions never: Dependabot moves them per repo, an equality pin turns every bump PR red. conform wants the UI tools
-  present at an exact version (save-exact), typescript < `pins.TypescriptCap` (typescript-eslint; dependabot's ignore
-  renders from it). kit's version is never conform's: Dependabot moves it.
+  present at an exact version (save-exact). kit's version is never conform's: Dependabot moves it.
+- UI lint is Oxlint, not ESLint (2026-12): typescript-eslint's peer range (`<6.1.0`) held every UI on TypeScript 6.
+  Measured on loom, rongo and scener: the same findings, 0.3 s instead of 2-4 s. Biome rejected: React Compiler rules only
+  as one nursery rule, every `eslint-disable` to rewrite. Prettier stays, oxfmt was beta.
+- `.oxlintrc.json` turns `correctness` off and lists its rules: the default set grows with every Oxlint minor, a Dependabot
+  bump would bring new findings. On beyond the default, because ESLint's recommended had them: `no-useless-assignment` and
+  `no-undef` (JS files, tsc skips those; `env` names the globals, Oxlint reads no `/* global */` comment),
+  `no-irregular-whitespace` in JSX text, templates and regexes.
+- `--disable-nested-config`: Oxlint reads a `.oxlintrc.json` in any subdirectory, one there would switch the owned rules off
+  for its tree with conform green.
 - Go and Node are floors (`pins.GoMin`, `pins.NodeMin`), never equality: Dependabot moves builders up per repo; conform
   keeps go.mod = golang builder and CI node-version = node builder within a repo.
 - ship's own `go 1.26` floor is x/tools'; consumers are at `pins.GoMin` anyway.

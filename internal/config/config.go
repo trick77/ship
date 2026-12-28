@@ -21,7 +21,7 @@ import (
 	"github.com/trick77/ship/internal/pins"
 )
 
-// The UI defaults conform holds every repo to: the build is the typecheck, lint is ESLint then Prettier. uiTest asks
+// The UI defaults conform holds every repo to: the build is the typecheck, lint is Oxlint then Prettier. uiTest asks
 // vitest for lcov itself: its default reporters write none, and a repo relying on the default must not fail on a
 // missing report. It bails after 10 failed tests: async waits are 30 s hang guards, so a broken UI would otherwise
 // run into CI's timeout before any failure is listed.
@@ -116,7 +116,7 @@ type UI struct {
 	// `npm run build` is `tsc -b && vite build`: the typecheck. Default UIBuild, the only value conform passes:
 	// check empties Embed itself; a make target may still do so for local builds.
 	Build string `yaml:"build"`
-	// Lint is the UI's lint/format check (eslint, prettier --check), run after the Go lint; default UILint, the
+	// Lint is the UI's lint/format check (oxlint, prettier --check), run after the Go lint; default UILint, the
 	// only value conform passes; "" runs none, needs a ui allow.
 	Lint string `yaml:"lint"`
 	// Test runs the UI tests with coverage and must write Lcov.

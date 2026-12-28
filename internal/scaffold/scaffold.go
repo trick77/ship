@@ -1,4 +1,4 @@
-// Package scaffold renders the files ship owns in a consumer repo (workflow callers, dependabot, the UI's ESLint
+// Package scaffold renders the files ship owns in a consumer repo (workflow callers, dependabot, the UI's Oxlint
 // config, tsconfig.node.json and .npmrc, the ship blocks of .dockerignore, .gitignore and the Makefile) from ship.yaml
 // and the repo's facts. Owned means byte-equal to the rendered template: a copied file that drifts is caught on the
 // next push, never in an audit.
@@ -70,7 +70,7 @@ const (
 	GitIgnore  = ".gitignore"
 	Makefile   = "Makefile"
 	// In the UI's directory.
-	ESLint       = "eslint.config.js"
+	Oxlint       = ".oxlintrc.json"
 	TSConfigNode = "tsconfig.node.json"
 	NPMRC        = ".npmrc"
 )
@@ -113,7 +113,6 @@ type data struct {
 	Compose                                    bool
 	Branches, GoDir, GoDirAbs, UIDir, UIDirAbs string
 	DependabotOnly, NodeVersion, Packages      string
-	TypescriptCap                              string
 	// AssetsUI: the release needs Node, it builds the UI itself only for an asset (an image's Containerfile does its own).
 	AssetsUI bool
 	// Go: the repo has a Go side (config.HasGo). UIIgnore starts a .gitignore line below ui.dir: "ui/", "/" at the
@@ -143,7 +142,7 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 		Private: f.Visibility == "private", Images: len(c.Images) > 0, UI: c.UI != nil,
 		Branches: "[" + c.Base + "]", GoDir: c.Go.Dir, GoDirSet: c.Go.Dir != ".",
 		GoDirAbs: abs(c.Go.Dir), DependabotOnly: DependabotOnly, NodeVersion: f.NodeVersion, DockerDirs: f.DockerDirs,
-		Compose: f.Compose, Ignore: map[string][]config.Ignore{}, TypescriptCap: pins.TypescriptCap,
+		Compose: f.Compose, Ignore: map[string][]config.Ignore{},
 		Go: c.HasGo(root), GoMod: path.Join(c.Go.Dir, "go.mod"), GoSum: path.Join(c.Go.Dir, "go.sum"),
 		TagPrefix: c.TagPrefix, AssetsUI: len(c.Assets) > 0 && c.UI != nil,
 	}
@@ -247,7 +246,7 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 		}
 	}
 	if d.UI {
-		for _, t := range []struct{ name, tmpl string }{{ESLint, "eslint.config.js"},
+		for _, t := range []struct{ name, tmpl string }{{Oxlint, "oxlintrc.json"},
 			{TSConfigNode, "tsconfig.node.json"}, {NPMRC, "npmrc"}} {
 			if err := add(path.Join(d.UIDir, t.name), t.tmpl, "", nil); err != nil {
 				return nil, err

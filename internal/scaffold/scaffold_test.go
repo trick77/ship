@@ -2,10 +2,12 @@ package scaffold
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,7 +162,7 @@ func TestFiles_whenApp_thenEveryOwnedFile(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "Containerfile", "FROM scratch\n")
 	files := mustFiles(t, dir, parse(t, app), Facts{Repo: "core", Visibility: "private", DockerDirs: []string{"/"}})
-	want := []string{CI, Release, Vuln, Cleanup, Dependabot, Ignore, "ui/" + ESLint, "ui/" + TSConfigNode, "ui/" + NPMRC,
+	want := []string{CI, Release, Vuln, Cleanup, Dependabot, Ignore, "ui/" + Oxlint, "ui/" + TSConfigNode, "ui/" + NPMRC,
 		GitIgnore, Makefile}
 	if got := paths(files); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("files %v", got)
@@ -204,7 +206,7 @@ func TestFiles_whenApp_thenEveryOwnedFile(t *testing.T) {
 		dep[i:j+1] != npmGroups {
 		t.Errorf("dependabot npm groups:\n%s", dep)
 	}
-	for p, want := range map[string]string{ESLint: eslintConfig, TSConfigNode: tsconfigNode, NPMRC: "save-exact=true\n"} {
+	for p, want := range map[string]string{TSConfigNode: tsconfigNode, NPMRC: "save-exact=true\n"} {
 		if got := string(byPath(t, files, "ui/"+p).Want); got != want {
 			t.Errorf("ui/%s:\n%s", p, got)
 		}
@@ -472,10 +474,10 @@ func TestFiles_whenDependabotIgnore_thenUnderItsEcosystem(t *testing.T) {
 	if strings.Count(dep, gomod) != 2 {
 		t.Errorf("gomod ignore, want it under both gomod entries:\n%s", dep)
 	}
-	npm := "        versions: [\">=6.1.0\"]\n      # drops a diagram type\n" +
+	npm := "          - major\n    ignore:\n      # drops a diagram type\n" +
 		"      - dependency-name: \"mermaid\"\n        versions: [\">=12.1.0\", \"<13\"]\n"
 	if !strings.Contains(dep, npm) {
-		t.Errorf("npm ignore, want it after the typescript cap:\n%s", dep)
+		t.Errorf("npm ignore, want it under the npm entry:\n%s", dep)
 	}
 	if strings.Count(dep, "ignore:") != 3 {
 		t.Errorf("ignore blocks, want gomod twice and npm once:\n%s", dep)
@@ -512,7 +514,7 @@ func TestFiles_whenUIOnlyAtRoot_thenNoGoAndRootAnchored(t *testing.T) {
 	}
 	c := parse(t, "ui:\n  dir: .\n")
 	files := mustFiles(t, dir, c, Facts{Repo: "example", Visibility: "public", NodeVersion: "26"})
-	want := []string{CI, Release, Dependabot, ESLint, TSConfigNode, NPMRC, GitIgnore, Makefile}
+	want := []string{CI, Release, Dependabot, Oxlint, TSConfigNode, NPMRC, GitIgnore, Makefile}
 	if got := paths(files); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("files %v, want %v", got, want)
 	}
@@ -555,7 +557,7 @@ func TestFiles_whenUIElsewhere_thenInputsAndOwnedFilesThere(t *testing.T) {
 	if !strings.Contains(ci, "node-version: \"27\"\n      ui-dir: web\n") || strings.Contains(ci, "go-dir") {
 		t.Errorf("ci.yaml:\n%s", ci)
 	}
-	for _, p := range []string{ESLint, TSConfigNode, NPMRC} {
+	for _, p := range []string{Oxlint, TSConfigNode, NPMRC} {
 		byPath(t, files, "web/"+p)
 	}
 	if mk := byPath(t, files, Makefile); !strings.HasPrefix(string(mk.Want), Begin) {
@@ -872,36 +874,6 @@ const npmGroups = `    groups:
           - "*"
         update-types:
           - major
-    ignore:
-      # typescript-eslint's peer dependency takes typescript <6.1.0: any newer
-      # one, minor included, fails npm ci on ERESOLVE. Lift this (and
-      # conform's typescriptCap) once typescript-eslint supports newer TS.
-      - dependency-name: "typescript"
-        versions: [">=6.1.0"]
-`
-
-const eslintConfig = `import js from "@eslint/js";
-import { defineConfig } from "eslint/config";
-import tseslint from "typescript-eslint";
-import reactHooks from "eslint-plugin-react-hooks";
-import eslintConfigPrettier from "eslint-config-prettier";
-
-export default defineConfig(
-  js.configs.recommended,
-  tseslint.configs.recommended,
-  reactHooks.configs.flat.recommended,
-  eslintConfigPrettier,
-  {
-    rules: {
-      "@typescript-eslint/no-unused-vars": [
-        "error",
-        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
-      ],
-      "@typescript-eslint/no-explicit-any": "warn",
-    },
-  },
-  { ignores: ["dist/"] },
-);
 `
 
 const tsconfigNode = `{
@@ -963,12 +935,44 @@ func TestFiles_whenRootUIAndGoDir_thenNoDockerignoreAllowlist(t *testing.T) {
 	}
 }
 
-// eslint reads no .gitignore: at the root it would lint other checkouts' trees under .claude/worktrees.
-func TestFiles_whenRootUI_thenESLintSkipsWorktrees(t *testing.T) {
-	files := mustFiles(t, t.TempDir(), parse(t, "ui:\n  dir: .\n"), Facts{Repo: "r", Visibility: "public"})
-	want := strings.Replace(eslintConfig, `{ ignores: ["dist/"] }`, `{ ignores: ["dist/", ".claude/"] }`, 1)
-	if got := string(byPath(t, files, ESLint).Want); got != want || got == eslintConfig {
-		t.Errorf("eslint.config.js:\n%s", got)
+// The Oxlint config is JSON whatever ui.dir is, and at the root it skips other checkouts' trees under .claude/worktrees.
+// The rules asserted are the ones easily lost: the React Compiler's, the _ names, the nursery one.
+func TestFiles_whenUI_thenOxlintConfig(t *testing.T) {
+	for _, tc := range []struct {
+		dir, path string
+		ignore    []string
+	}{
+		{"ui", "ui/" + Oxlint, []string{"dist/"}},
+		{".", Oxlint, []string{"dist/", ".claude/"}},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			files := mustFiles(t, t.TempDir(), parse(t, "ui:\n  dir: "+tc.dir+"\n"), Facts{Repo: "r", Visibility: "public"})
+			var got struct {
+				IgnorePatterns []string
+				Categories     map[string]string
+				Rules          map[string]json.RawMessage
+			}
+			b := byPath(t, files, tc.path).Want
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatalf("%v\n%s", err, b)
+			}
+			if !slices.Equal(got.IgnorePatterns, tc.ignore) {
+				t.Errorf("ignorePatterns %v, want %v", got.IgnorePatterns, tc.ignore)
+			}
+			if got.Categories["correctness"] != "off" {
+				t.Errorf("categories %v: the default set grows with every Oxlint minor", got.Categories)
+			}
+			for _, r := range []string{"react/rules-of-hooks", "react/exhaustive-deps", "react/set-state-in-effect",
+				"react/refs", "typescript/no-explicit-any", "no-useless-assignment", "no-undef"} {
+				if _, ok := got.Rules[r]; !ok {
+					t.Errorf("no rule %s", r)
+				}
+			}
+			if v := string(got.Rules["no-unused-vars"]); !strings.Contains(v, `"argsIgnorePattern": "^_"`) ||
+				!strings.Contains(v, `"varsIgnorePattern": "^_"`) {
+				t.Errorf("no-unused-vars: %s", v)
+			}
+		})
 	}
 }
 
