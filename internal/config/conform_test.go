@@ -4,7 +4,7 @@ import "testing"
 
 func TestParse_whenAllowAndVisibility_thenMatched(t *testing.T) {
 	c, err := Parse([]byte("visibility: private\nallow:\n  - { rule: distroless, image: -agent, why: smartctl needs root }\n" +
-		"  - { rule: scaffold, path: ui/eslint.config.js, why: own rule }\n  - { rule: golangci, why: legacy }\n"))
+		"  - { rule: scaffold, path: ui/.oxlintrc.json, why: own rule }\n  - { rule: golangci, why: legacy }\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestParse_whenAllowAndVisibility_thenMatched(t *testing.T) {
 	if _, ok := c.Allowed("scaffold", nil, "Makefile"); ok {
 		t.Error("other path allowed")
 	}
-	if _, ok := c.Allowed("scaffold", nil, "ui/eslint.config.js"); !ok {
+	if _, ok := c.Allowed("scaffold", nil, "ui/.oxlintrc.json"); !ok {
 		t.Error("path entry")
 	}
 	if _, ok := c.Allowed("golangci", nil, "x/.golangci.yaml"); !ok {
