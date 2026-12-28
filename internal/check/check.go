@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/ship/internal/pins"
 	"github.com/trick77/ship/internal/release"
 	"github.com/trick77/ship/internal/subject"
+	"github.com/trick77/ship/internal/uibuild"
 )
 
 // PRTitle names the env var the Check workflow puts a pull request's title in: a squash merge makes the title
@@ -450,7 +451,7 @@ func (r runner) uiBuild() error {
 		fmt.Println("(no ui)")
 		return nil
 	}
-	return r.sh(filepath.Join(r.root, r.c.UI.Dir), r.c.UI.Build)
+	return r.stream(uibuild.Command(r.root, r.c.UI))
 }
 
 // npmAudit fails on a known high or critical vulnerability in what the UI ships (dev dependencies omitted: they
