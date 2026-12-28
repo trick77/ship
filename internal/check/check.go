@@ -47,17 +47,60 @@ const repoSteps = "repo steps"
 // pre-push hook's, refs/heads/<name>), none by hand.
 func Run(root string, c *config.Config, pushing ...string) error {
 	start := time.Now()
-	r := runner{root: root, c: c, pushing: pushing, fails: &failures{}}
+	r := &runner{root: root, c: c, pushing: pushing, fails: &failures{}}
+	steps, stopPG := gateSteps(r)
+	defer stopPG()
+	rec := Record{Started: start, Result: "fail"}
+	rec.Head, _ = gitx.Head(root)
+	// Before any step: the UI build and the tests write files of their own.
+	status, err := gitx.Dirty(root)
+	rec.Dirty = err != nil || status != ""
+	if c.HasGo(root) {
+		for _, m := range r.modules() {
+			if p, err := modulePath(filepath.Join(root, m, "go.mod")); err == nil {
+				r.fails.modules = append(r.fails.modules, p)
+			}
+		}
+	}
+	defer func() {
+		rec.Ended, rec.Failed = time.Now(), r.fails.all()
+		writeRecord(root, rec)
+	}()
+	for _, s := range steps {
+		if r.docs && s.name != repoSteps {
+			rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "skipped"})
+			continue
+		}
+		fmt.Printf("== %s ==\n", s.name)
+		r.fails.setStep(s.name)
+		err := s.fn()
+		rec.Steps = append(rec.Steps, r.fails.takeSubs()...)
+		if err != nil {
+			rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "fail"})
+			return fmt.Errorf("%s: %w", s.name, err)
+		}
+		rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "pass"})
+	}
+	rec.Result = "pass"
+	fmt.Printf("ship: check passed in %s\n", time.Since(start).Round(time.Second))
+	return nil
+}
+
+// gateStep is one step of the gate, by the name it is printed and recorded under.
+type gateStep struct {
+	name string
+	fn   func() error
+}
+
+// gateSteps is the gate's steps in order. stop ends what they may leave running, whichever one failed.
+func gateSteps(r *runner) (steps []gateStep, stop func()) {
+	c := r.c
 	// The postgres container lives from its step to the end of go test, and never past check, failed or not.
 	var pgEnv []string
 	stopPG := func() {}
-	defer func() { stopPG() }()
-	steps := []struct {
-		name string
-		fn   func() error
-	}{
+	steps = []gateStep{
 		// First: a drifted copy or a forgotten adoption step fails before anything slow runs.
-		{"conform", func() error { return conform.Run(root, c, conform.Options{}) }},
+		{"conform", func() error { return conform.Run(r.root, c, conform.Options{}) }},
 		// ship's own git calls keep git's repo variables (a --git-dir/--work-tree repo needs them); only the
 		// tests and steps check runs lose them.
 		{"fetch origin/" + c.Base, func() (err error) {
@@ -102,40 +145,13 @@ func Run(root string, c *config.Config, pushing ...string) error {
 		{"ui test", r.uiTest},
 		{"coverage", func() error { return r.gates() }},
 	}
-	rec := Record{Started: start, Result: "fail"}
-	rec.Head, _ = gitx.Head(root)
-	// Before any step: the UI build and the tests write files of their own.
-	status, err := gitx.Dirty(root)
-	rec.Dirty = err != nil || status != ""
-	if c.HasGo(root) {
-		for _, m := range r.modules() {
-			if p, err := modulePath(filepath.Join(root, m, "go.mod")); err == nil {
-				r.fails.modules = append(r.fails.modules, p)
-			}
-		}
+	// Only where declared: every other repo's gate, and its run records, stay as they are. After go build, so an
+	// error on every platform reads as that step's.
+	if len(c.Assets) > 0 {
+		build := slices.IndexFunc(steps, func(s gateStep) bool { return s.name == "go build" })
+		steps = slices.Insert(steps, build+1, gateStep{"assets", r.assets})
 	}
-	defer func() {
-		rec.Ended, rec.Failed = time.Now(), r.fails.all()
-		writeRecord(root, rec)
-	}()
-	for _, s := range steps {
-		if r.docs && s.name != repoSteps {
-			rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "skipped"})
-			continue
-		}
-		fmt.Printf("== %s ==\n", s.name)
-		r.fails.setStep(s.name)
-		err := s.fn()
-		rec.Steps = append(rec.Steps, r.fails.takeSubs()...)
-		if err != nil {
-			rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "fail"})
-			return fmt.Errorf("%s: %w", s.name, err)
-		}
-		rec.Steps = append(rec.Steps, Step{Name: s.name, Status: "pass"})
-	}
-	rec.Result = "pass"
-	fmt.Printf("ship: check passed in %s\n", time.Since(start).Round(time.Second))
-	return nil
+	return steps, func() { stopPG() }
 }
 
 // Lint runs golangci-lint alone, at the version check runs: a repo's quick lint while editing, with no version of
