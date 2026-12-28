@@ -28,6 +28,7 @@ func nested(c *config.Config, dir string) (*config.Config, string, error) {
 	}
 	n := *c
 	n.TagPrefix, n.Images, n.UI, n.Go.Dir = d+"/"+c.TagPrefix, c.ImagesOf(d), nil, d
+	n.Assets = nil // the repo's own release attaches them
 	return &n, d, nil
 }
 

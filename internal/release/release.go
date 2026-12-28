@@ -177,7 +177,7 @@ func Run(root string, c *config.Config, o Options) error {
 			}
 		}
 		return fmt.Errorf("HEAD is already tagged %s on origin: nothing new to release. If that release is "+
-			"incomplete: %s", t, recovery(t, dir, len(c.Images) > 0))
+			"incomplete: %s", t, recovery(t, dir, len(c.Images) > 0, len(c.Assets) > 0))
 	}
 	prev := Latest(tags, c.TagPrefix)
 	prevCommit := tagCommit[c.TagPrefix+prev.String()]
@@ -211,7 +211,7 @@ func Run(root string, c *config.Config, o Options) error {
 		case !ok && o.Bump == Auto:
 			return fmt.Errorf("release auto (nothing tagged): the last tag %s has no published GitHub release, its "+
 				"run died or it is a draft: %s. Or count on from it with a bump by hand (patch, minor, major)", t,
-				recovery(t, dir, len(c.Images) > 0))
+				recovery(t, dir, len(c.Images) > 0, len(c.Assets) > 0))
 		case !ok:
 			fmt.Printf("ship: warning: the last tag %s has no published GitHub release, its commits are in no notes\n", t)
 		}
@@ -256,12 +256,24 @@ func Run(root string, c *config.Config, o Options) error {
 	// Without images nothing below compiles the code, and a Go module tag is permanent once the proxy has it: build
 	// before the tag, in a dry run too (no side effects, -o: no binary left in the tree). With images the build is
 	// the image's. With a UI it is skipped: a go:embed of the UI's build output needs node, which the Release
-	// workflow does not set up.
+	// workflow sets up only for an asset.
 	if len(c.Images) == 0 && c.UI == nil {
 		if err := run(filepath.Join(root, c.Go.Dir), false, "go", "build", "-o", os.DevNull, "./..."); err != nil {
 			return fmt.Errorf("go build (nothing tagged): %w", err)
 		}
 	}
+
+	// Before the tag too, so a broken one costs no number; in a dry run it is what there is to look at.
+	assetDir, assets, err := buildAssets(root, c, repo, head, next)
+	if err != nil {
+		return fmt.Errorf("release assets (nothing tagged): %w", err)
+	}
+	keepAssets := false
+	defer func() {
+		if assetDir != "" && !keepAssets {
+			_ = os.RemoveAll(assetDir)
+		}
+	}()
 
 	// The tag first: creating a ref is atomic, so it claims the version. A second release racing for the same
 	// number fails here, before it could push its build over this version's image. A failed build gives the
@@ -392,6 +404,9 @@ func Run(root string, c *config.Config, o Options) error {
 	if len(images) > 0 {
 		notes += "\n\nContainer images: " + strings.Join(images, ", ")
 	}
+	if len(assets) > 0 {
+		notes += "\n\n" + assetNotes(assets)
+	}
 	if len(accepted) > 0 {
 		notes += "\n\n" + strings.Join(accepted, "\n")
 	}
@@ -400,7 +415,11 @@ func Run(root string, c *config.Config, o Options) error {
 		// The repo page's Latest badge stays on the repo's own release, not a library's inside it.
 		relArgs = append(relArgs, "--latest=false")
 	}
-	if err := run(root, o.DryRun, "gh", relArgs...); err != nil {
+	if len(assets) > 0 {
+		if err := publishAssets(root, o.DryRun, tag, repo, relArgs, assets, len(names) > 0); err != nil {
+			return err
+		}
+	} else if err := run(root, o.DryRun, "gh", relArgs...); err != nil {
 		then := ""
 		if len(names) > 0 {
 			then = ", then the moving tags"
@@ -419,6 +438,12 @@ func Run(root string, c *config.Config, o Options) error {
 		}
 	}
 	fmt.Printf("ship: released %s\n", tag)
+	if o.DryRun {
+		keepAssets = true
+		for _, a := range assets {
+			fmt.Printf("ship: dry run: asset kept at %s\n", a.path)
+		}
+	}
 	return nil
 }
 
@@ -440,8 +465,11 @@ func shellLine(args []string) string {
 
 // recovery says how to finish the release of tag, or, with images alone, give its number back: without them it may be
 // a Go module's version the proxy already holds, which the same number at another commit would break for good. dir is
-// the nested module's, "" the repo's.
-func recovery(tag, dir string, images bool) string {
+// the nested module's, "" the repo's. With assets see assetRecovery.
+func recovery(tag, dir string, images, assets bool) string {
+	if assets {
+		return assetRecovery(tag, "<owner>/<repo>", images)
+	}
 	if !images {
 		return "publish it (gh release create " + createArgs(tag, dir) + ")"
 	}
