@@ -84,6 +84,17 @@ func (a Asset) FileName(repo string) (string, error) {
 	return n + "-freebsd-amd64.pkg", nil
 }
 
+// VersionPkg is the package whose Version the build stamps.
+const VersionPkg = "github.com/trick77/ship/kit/version"
+
+// GoBuild is the go build of the asset's binary into out, run in go.dir: args after "go", and the environment to add.
+// version lands in kit's version.Version, as the family's images set it. check runs the same build (version 0.0.0),
+// so a push that breaks it fails before the release.
+func (a Asset) GoBuild(version, out string) (args, env []string) {
+	return []string{"build", "-trimpath", "-ldflags", "-s -w -X " + VersionPkg + ".Version=" + version, "-o", out, a.Main},
+		[]string{"GOOS=freebsd", "GOARCH=amd64", "CGO_ENABLED=0"}
+}
+
 // defaultAssets fills the assets' defaults and cleans their repo paths like allow.path; one outside the repo fails
 // here, quoted as written.
 func (c *Config) defaultAssets() error {

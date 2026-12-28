@@ -10,27 +10,22 @@ import (
 	"time"
 
 	"github.com/trick77/ship/internal/config"
-	"github.com/trick77/ship/internal/gitx"
 	"github.com/trick77/ship/internal/pins"
 )
 
 // ociLabels are the image's org.opencontainers.image.* labels. created is HEAD's commit time, not the clock: a
 // rebuild of the same commit gets the same labels.
 func ociLabels(root, head, repo string, v Version) ([]string, error) {
-	ct, err := gitx.Git(root, "log", "-1", "--format=%ct", head)
+	created, err := commitTime(root, head)
 	if err != nil {
 		return nil, err
-	}
-	sec, err := strconv.ParseInt(ct, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("commit time %q: %w", ct, err)
 	}
 	const p = "org.opencontainers.image."
 	return []string{
 		p + "version=" + v.String(),
 		p + "revision=" + head,
 		p + "source=https://github.com/" + repo,
-		p + "created=" + time.Unix(sec, 0).UTC().Format(time.RFC3339),
+		p + "created=" + created.Format(time.RFC3339),
 	}, nil
 }
 

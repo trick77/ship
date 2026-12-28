@@ -143,6 +143,17 @@ func TestAssets_whenTwoNames_thenBothKept(t *testing.T) {
 	}
 }
 
+func TestAsset_whenGoBuild_thenStampedFreeBSDBuild(t *testing.T) {
+	args, env := Asset{Main: "./cmd/x"}.GoBuild("1.2.3", "/tmp/a b/x")
+	if want := []string{"build", "-trimpath", "-ldflags",
+		"-s -w -X github.com/trick77/ship/kit/version.Version=1.2.3", "-o", "/tmp/a b/x", "./cmd/x"}; !slices.Equal(args, want) {
+		t.Errorf("args: %q", args)
+	}
+	if want := []string{"GOOS=freebsd", "GOARCH=amd64", "CGO_ENABLED=0"}; !slices.Equal(env, want) {
+		t.Errorf("env: %q", env)
+	}
+}
+
 func TestAssets_whenNamed_thenPkgAndFileName(t *testing.T) {
 	for _, tc := range []struct{ name, repo, pkg string }{
 		{"", "trick77/homeguard", "homeguard"},
