@@ -54,6 +54,8 @@ type Config struct {
 	// Shell lists repo-relative shell scripts for shellcheck beyond the ones found by name (*.sh) or shebang.
 	Shell  []string `yaml:"shell"`
 	Images []Image  `yaml:"images"`
+	// Assets are files release builds and attaches to the GitHub release.
+	Assets []Asset `yaml:"assets"`
 	// TagPrefix goes before release versions: empty for the family's plain 1.2.3, "v" for a Go module.
 	TagPrefix string `yaml:"tag_prefix"`
 	// Visibility, public or private, is checked against GitHub's by conform; empty = GitHub's.
@@ -367,7 +369,7 @@ func (c *Config) defaults() error {
 		}
 		c.Allow[i].Path, _ = CleanDir(a.Path)
 	}
-	return nil
+	return c.defaultAssets()
 }
 
 // ImagesOf is the images the release of dir builds: a nested module's (dir as in go.modules), "" the repo's own.
@@ -481,6 +483,9 @@ func (c *Config) validate() error {
 				"(-timeout=20m, not -timeout, 20m)", File, f,
 				strings.Join(slices.Sorted(maps.Keys(testFlags)), ", -"))
 		}
+	}
+	if err := c.validateAssets(); err != nil {
+		return err
 	}
 	if err := c.validateDependabot(); err != nil {
 		return err
