@@ -24,6 +24,9 @@ jobs:
 [[- if .GoDirSet ]]
       go-dir: [[ .GoDir ]]
 [[- end ]]
+[[- if .AssetsUI ]]
+      node-version: "[[ .NodeVersion ]]"
+[[- end ]]
     permissions:
       contents: write
 [[- if .Images ]]

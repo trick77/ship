@@ -13,6 +13,7 @@ import (
 
 	"github.com/trick77/ship/internal/config"
 	"github.com/trick77/ship/internal/gitx"
+	"github.com/trick77/ship/internal/pins"
 )
 
 func parse(t *testing.T, s string) *config.Config {
@@ -229,6 +230,48 @@ func TestFiles_whenPublicLibrary_thenCallersOnly(t *testing.T) {
 	if dep := string(byPath(t, files, Dependabot).Want); strings.Contains(dep, "npm") || strings.Contains(dep, "docker") ||
 		!strings.Contains(dep, "directory: /\n") {
 		t.Errorf("dependabot:\n%s", dep)
+	}
+}
+
+// Every repo but one with assets and a UI keeps its caller's bytes: a change there is a red conform in each consumer.
+func TestRelease_whenAssetsAndUI_thenNodeVersionPassed(t *testing.T) {
+	const (
+		assets = "assets:\n  - kind: freebsd-pkg\n    comment: x\n    main: ./cmd/x\n    bin: /usr/local/sbin/x\n"
+		head   = `name: Release
+
+# By hand only (Actions minutes): gh workflow run Release -f bump=patch. auto: patch, or what the commits since the
+# last tag ask for (Release: minor|major).
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump"
+        type: choice
+        options: [patch, minor, major, auto]
+        default: patch
+
+jobs:
+  release:
+    uses: trick77/ship/.github/workflows/release.yaml@master
+    with:
+      bump: ${{ inputs.bump }}
+`
+		tail = "    permissions:\n      contents: write\n"
+	)
+	for _, tc := range []struct{ name, ship, node, with string }{
+		{"neither", "", "26", ""},
+		{"assets only", assets, "26", ""},
+		{"ui only", "ui: {}\n", "26", ""},
+		{"both", assets + "ui: {}\n", "26", "      node-version: \"26\"\n"},
+		{"both, no node builder", assets + "ui: {}\n", "", "      node-version: \"" + pins.NodeMin + "\"\n"},
+		{"both, go.dir", assets + "ui: {}\ngo:\n  dir: backend\n", "26", "      go-dir: backend\n      node-version: \"26\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := mustFiles(t, t.TempDir(), parse(t, tc.ship), Facts{Repo: "x", Visibility: "public", NodeVersion: tc.node})
+			if got, want := string(byPath(t, files, Release).Want), head+tc.with+tail; got != want {
+				t.Errorf("release.yaml:\n%s\nwant:\n%s", got, want)
+			}
+		})
 	}
 }
 
