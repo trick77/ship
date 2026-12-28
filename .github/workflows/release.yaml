@@ -15,6 +15,10 @@ on:
       go-dir:
         type: string
         default: "."
+      node-version:
+        description: Node version for the UI a release asset embeds; empty = no UI build.
+        type: string
+        default: ""
       dir:
         description: A nested Go module to release instead (ship release -dir), e.g. kit; empty = the repo.
         type: string
@@ -86,6 +90,12 @@ jobs:
         env:
           GOCACHE_DIR: ${{ steps.gopaths.outputs.build }}
         run: mkdir -p "$GOCACHE_DIR" && date +%s > "$GOCACHE_DIR/trim.txt"
+      # ship builds the UI an asset's binary embeds (go:embed). No npm cache: one build per release, and its key would
+      # need the UI's dir.
+      - if: inputs.node-version != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
       # Default: stable's sha on GitHub, as the pre-push hook runs it. Not @stable: the module proxy can still serve
       # an older one, and a release cannot be undone. Not github.job_workflow_sha: empty for a caller (2026-10-11).
       # Resolved once: shape, the release and the cache steps run the same ship.

@@ -114,6 +114,8 @@ type data struct {
 	Branches, GoDir, GoDirAbs, UIDir, UIDirAbs string
 	DependabotOnly, NodeVersion, Packages      string
 	TypescriptCap                              string
+	// AssetsUI: the release needs Node, it builds the UI itself only for an asset (an image's Containerfile does its own).
+	AssetsUI bool
 	// Go: the repo has a Go side (config.HasGo). UIIgnore starts a .gitignore line below ui.dir: "ui/", "/" at the
 	// root (git ignores a ./ pattern).
 	Go       bool
@@ -143,7 +145,7 @@ func Files(root string, c *config.Config, f Facts) ([]File, error) {
 		GoDirAbs: abs(c.Go.Dir), DependabotOnly: DependabotOnly, NodeVersion: f.NodeVersion, DockerDirs: f.DockerDirs,
 		Compose: f.Compose, Ignore: map[string][]config.Ignore{}, TypescriptCap: pins.TypescriptCap,
 		Go: c.HasGo(root), GoMod: path.Join(c.Go.Dir, "go.mod"), GoSum: path.Join(c.Go.Dir, "go.sum"),
-		TagPrefix: c.TagPrefix,
+		TagPrefix: c.TagPrefix, AssetsUI: len(c.Assets) > 0 && c.UI != nil,
 	}
 	var err error
 	if d.ReleaseOnBump, err = c.ReleaseOnBump(root, f.Visibility); err != nil {

@@ -617,6 +617,43 @@ func TestCIStable_whenMasterPassed_thenMovedForwardOnly(t *testing.T) {
 	}
 }
 
+// The release builds the UI an asset embeds: Node is there before ship runs, only for a caller that passes a version,
+// and by the action the check uses.
+func TestReleaseSetupNode_whenNodeVersion_thenBeforeRelease(t *testing.T) {
+	var w struct {
+		On struct {
+			WorkflowCall struct {
+				Inputs map[string]struct {
+					Type    string  `yaml:"type"`
+					Default *string `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	readWorkflow(t, "release", &w)
+	in, ok := w.On.WorkflowCall.Inputs["node-version"]
+	if !ok || in.Type != "string" || in.Default == nil || *in.Default != "" {
+		t.Errorf("release.yaml input node-version %+v (there: %v), want a string, default \"\"", in, ok)
+	}
+	setupNode := func(s cacheStep) bool { return strings.HasPrefix(s.Uses, "actions/setup-node@") }
+	check, _ := jobSteps(t, "check")
+	steps, _ := jobSteps(t, "release")
+	at := stepAt(t, steps, "release: setup-node", setupNode)
+	node := steps[at]
+	if node.If != "inputs.node-version != ''" || node.With["node-version"] != "${{ inputs.node-version }}" {
+		t.Errorf("release: setup-node if %q with %v, want it guarded by and given inputs.node-version", node.If, node.With)
+	}
+	if want := check[stepAt(t, check, "check: setup-node", setupNode)].Uses; node.Uses != want {
+		t.Errorf("release: %s, check has %s", node.Uses, want)
+	}
+	release := stepAt(t, steps, "release: ship release", func(s cacheStep) bool {
+		return strings.Contains(s.Run, `$SHIP release "$BUMP"`)
+	})
+	if at > release {
+		t.Errorf("setup-node is step %d, after the release step %d", at, release)
+	}
+}
+
 // A tag can be moved to other code, and these run in every consumer's release beside packages: write and the OIDC
 // token. The version comment is what Dependabot reads and moves with the sha.
 func TestWorkflows_whenThirdPartyAction_thenPinnedBySha(t *testing.T) {
