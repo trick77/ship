@@ -39,29 +39,25 @@ type Package struct {
 // manifest has no annotations on purpose: FreeBSD_version among them switches on the OS version check
 // (is_valid_os_version).
 type manifest struct {
-	Name         string              `json:"name"`
-	Origin       string              `json:"origin"`
-	Version      string              `json:"version"`
-	Comment      string              `json:"comment"`
-	Maintainer   string              `json:"maintainer"`
-	WWW          string              `json:"www"`
-	ABI          string              `json:"abi"`
-	Arch         string              `json:"arch"`
-	Prefix       string              `json:"prefix"`
-	FlatSize     int64               `json:"flatsize"`
-	LicenseLogic string              `json:"licenselogic"`
-	Desc         string              `json:"desc"`
-	Categories   []string            `json:"categories"`
-	Files        map[string]fileAttr `json:"files,omitempty"`
-	Scripts      map[string]string   `json:"scripts,omitempty"`
-	Messages     []message           `json:"messages,omitempty"`
-}
-
-type fileAttr struct {
-	Sum   string `json:"sum"`
-	Uname string `json:"uname"`
-	Gname string `json:"gname"`
-	Perm  string `json:"perm"`
+	Name         string   `json:"name"`
+	Origin       string   `json:"origin"`
+	Version      string   `json:"version"`
+	Comment      string   `json:"comment"`
+	Maintainer   string   `json:"maintainer"`
+	WWW          string   `json:"www"`
+	ABI          string   `json:"abi"`
+	Arch         string   `json:"arch"`
+	Prefix       string   `json:"prefix"`
+	FlatSize     int64    `json:"flatsize"`
+	LicenseLogic string   `json:"licenselogic"`
+	Desc         string   `json:"desc"`
+	Categories   []string `json:"categories"`
+	// Files maps path to sum, a plain string as `pkg create` writes it. Never an object with a sum key: pkg before 2.4
+	// (pkg_set_files_from_object) drops a sum that is not 64 characters, 1$<sha256> is 66, and crashes on the missing one
+	// later. Owner and mode are the tar headers'.
+	Files    map[string]string `json:"files,omitempty"`
+	Scripts  map[string]string `json:"scripts,omitempty"`
+	Messages []message         `json:"messages,omitempty"`
 }
 
 type message struct {
@@ -189,14 +185,9 @@ func manifests(p Package, files []File) (compact, full []byte, err error) {
 		return nil, nil, err
 	}
 
-	m.Files = make(map[string]fileAttr, len(files))
+	m.Files = make(map[string]string, len(files))
 	for _, f := range files {
-		m.Files[urlencode(f.Path)] = fileAttr{
-			Sum:   fmt.Sprintf("1$%x", sha256.Sum256(f.Content)), // 1 = pkg's id for sha256, hex
-			Uname: "root",
-			Gname: "wheel",
-			Perm:  fmt.Sprintf("%04o", f.Mode.Perm()),
-		}
+		m.Files[urlencode(f.Path)] = fmt.Sprintf("1$%x", sha256.Sum256(f.Content)) // 1 = pkg's id for sha256, hex
 	}
 	m.Scripts = make(map[string]string, len(p.Scripts))
 	for name, text := range p.Scripts {

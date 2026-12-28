@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -253,6 +254,27 @@ func TestRunAsset_whenGitHubReleaseFails_thenBothWaysOutNoMovingTags(t *testing.
 	}
 }
 
+// vX.Y.Z may be a Go module's version the proxy holds: its tag is never deleted.
+func TestRunAsset_whenGitHubReleaseFailsWithPrefix_thenTagStays(t *testing.T) {
+	for _, failOn := range []string{"gh release create", "gh release edit"} {
+		t.Run(failOn, func(t *testing.T) {
+			work := assetClone(t, nil)
+			log := fakeTools(t, failOn)
+			c := mustParse(t, "tag_prefix: v\n"+assetYAML)
+			_, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
+			if err == nil || strings.Contains(err.Error(), "DELETE") ||
+				!strings.Contains(err.Error(), "gh release edit v0.0.1 --repo o/r --draft=false --latest") ||
+				!strings.Contains(err.Error(), "(gh release delete v0.0.1 --repo o/r --yes), and, once a commit follows it, count on "+
+					"with a bump by hand (ship release patch|minor|major, or the Release workflow): v0.0.1 stays a tag without a release") {
+				t.Fatalf("err = %v", err)
+			}
+			if calls := readCalls(t, log); strings.Contains(calls, "DELETE") {
+				t.Errorf("calls:\n%s", calls)
+			}
+		})
+	}
+}
+
 func TestRunAsset_whenBuildFails_thenNothingTagged(t *testing.T) {
 	// Only the FreeBSD build sees the type error, the go build ./... before it passes.
 	work := assetClone(t, map[string]string{
@@ -326,13 +348,97 @@ func TestBuildAssets_whenUI_thenEmbedCleanedAndBuiltFirst(t *testing.T) {
 	}
 }
 
-func TestRecoveryAsset_whenTagUnpublished_thenNeverCreateWithoutFile(t *testing.T) {
-	for _, images := range []bool{false, true} {
-		got := recovery("1.4.3", "", images, true)
-		if strings.Contains(got, "release create") || !strings.Contains(got, "gh release edit 1.4.3 --repo <owner>/<repo> --draft=false --latest") ||
-			!strings.Contains(got, "gh release delete 1.4.3") || !strings.Contains(got, "-X DELETE repos/<owner>/<repo>/git/refs/tags/1.4.3") ||
-			strings.Contains(got, "then the moving tags") != images {
-			t.Errorf("images %v: %s", images, got)
+// npm ci runs every dependency's scripts: no build of a release may see what tags, releases or signs.
+func TestBuildAssets_whenCredentialsSet_thenBuildsDoNotSeeThem(t *testing.T) {
+	work := assetClone(t, map[string]string{"ui/index.ts": ""})
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, bin := t.TempDir(), t.TempDir()
+	// The asset's go build alone runs with a UI, no go build ./... before it.
+	shim := "#!/bin/sh\nenv > '" + seen + "/go'\nexec '" + realGo + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+		"ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RUNTIME_TOKEN"} {
+		t.Setenv(k, "s3cret-value")
+	}
+	c := mustParse(t, "ui:\n  dir: ui\n  build: env > '"+seen+"/ui'\n"+assetYAML)
+	if out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) }); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, build := range []string{"ui", "go"} {
+		b, err := os.ReadFile(filepath.Join(seen, build))
+		if err != nil {
+			t.Fatal(err)
 		}
+		env := "\n" + string(b)
+		if strings.Contains(env, "s3cret-value") {
+			t.Errorf("%s build sees a credential", build)
+		}
+		for _, k := range []string{"PATH", "HOME"} {
+			if !strings.Contains(env, "\n"+k+"="+os.Getenv(k)+"\n") {
+				t.Errorf("%s build lost %s", build, k)
+			}
+		}
+	}
+}
+
+func TestRunAsset_whenMainIsLibrary_thenNothingTagged(t *testing.T) {
+	work := assetClone(t, map[string]string{"cmd/guard/main.go": "package guard\n"})
+	log := fakeTools(t, "")
+	c := mustParse(t, assetYAML)
+	_, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
+	if err == nil || !strings.Contains(err.Error(), "(nothing tagged): assets[0]: go build ./cmd/guard wrote no executable") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := readCalls(t, log); strings.Contains(calls, "gh api") {
+		t.Errorf("calls:\n%s", calls)
+	}
+	noAssetDir(t)
+}
+
+func TestRecoveryAsset_whenTagUnpublished_thenNeverCreateWithoutFile(t *testing.T) {
+	for _, prefix := range []string{"", "v"} {
+		tag := prefix + "1.4.3"
+		for _, images := range []bool{false, true} {
+			got := recovery(tag, prefix, "", images, true)
+			if strings.Contains(got, "release create") || !strings.Contains(got, "gh release edit "+tag+" --repo <owner>/<repo> --draft=false --latest") ||
+				!strings.Contains(got, "gh release delete "+tag) ||
+				strings.Contains(got, "-X DELETE repos/<owner>/<repo>/git/refs/tags/"+tag) != (prefix == "") ||
+				strings.Contains(got, tag+" stays a tag without a release") != (prefix == "v") ||
+				strings.Contains(got, "then the moving tags") != images {
+				t.Errorf("%s, images %v: %s", tag, images, got)
+			}
+		}
+	}
+}
+
+// Both places Run finds a tag without its release: on HEAD, and as the last one before it.
+func TestRunAsset_whenTagUnpublished_thenNumberGivenBackOnlyWithoutPrefix(t *testing.T) {
+	for _, prefix := range []string{"", "v"} {
+		t.Run("prefix "+prefix, func(t *testing.T) {
+			work := assetClone(t, nil)
+			tag := prefix + "1.5.0"
+			tagPush(t, work, tag)
+			fakeGH(t, "echo true") // a draft
+			c := mustParse(t, "tag_prefix: \""+prefix+"\"\n"+assetYAML)
+			check := func(want string) {
+				t.Helper()
+				_, err := capture(t, func() error { return Run(work, c, Options{Bump: Auto, DryRun: true}) })
+				if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "gh release edit "+tag) ||
+					strings.Contains(err.Error(), "-X DELETE") != (prefix == "") ||
+					strings.Contains(err.Error(), tag+" stays a tag without a release") != (prefix == "v") {
+					t.Errorf("want %q: %v", want, err)
+				}
+			}
+			check("already tagged " + tag)
+			commitFile(t, work, "pkg/rc", "two\n", "guard: rc")
+			mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
+			check("the last tag " + tag + " has no published GitHub release")
+		})
 	}
 }

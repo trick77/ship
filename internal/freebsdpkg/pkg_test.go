@@ -181,20 +181,20 @@ func TestWrite_whenRead_thenFileAttrsMatchArchive(t *testing.T) {
 	if len(files) != len(entries)-2 {
 		t.Fatalf("%d files in the manifest, %d in the archive", len(files), len(entries)-2)
 	}
-	byPath := map[string]map[string]any{}
+	byPath := map[string]any{}
 	for k, v := range files {
-		byPath[decode(t, k)], _ = v.(map[string]any)
+		byPath[decode(t, k)] = v
 	}
-	perms := map[string]string{
-		"/usr/local/sbin/demo": "0755", "/usr/local/etc/rc.d/demo": "0555", "/usr/local/etc/demo 100% ü.conf": "0600",
+	perms := map[string]int64{
+		"/usr/local/sbin/demo": 0o755, "/usr/local/etc/rc.d/demo": 0o555, "/usr/local/etc/demo 100% ü.conf": 0o600,
 	}
 	for _, e := range entries[2:] {
-		a := byPath[e.hdr.Name]
-		if want := fmt.Sprintf("1$%x", sha256.Sum256(e.content)); a["sum"] != want {
-			t.Errorf("%s: sum %v, want %s", e.hdr.Name, a["sum"], want)
+		// A plain string: pkg before 2.4 loses the sum of the object form.
+		if want := fmt.Sprintf("1$%x", sha256.Sum256(e.content)); byPath[e.hdr.Name] != want {
+			t.Errorf("%s: sum %v, want the string %s", e.hdr.Name, byPath[e.hdr.Name], want)
 		}
-		if a["perm"] != perms[e.hdr.Name] || a["uname"] != "root" || a["gname"] != "wheel" {
-			t.Errorf("%s: attrs %v", e.hdr.Name, a)
+		if e.hdr.Mode != perms[e.hdr.Name] || e.hdr.Uname != "root" || e.hdr.Gname != "wheel" {
+			t.Errorf("%s: mode %o of %s:%s", e.hdr.Name, e.hdr.Mode, e.hdr.Uname, e.hdr.Gname)
 		}
 	}
 	if _, ok := files["/usr/local/etc/demo 100%25 %c3%bc.conf"]; !ok {

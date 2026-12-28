@@ -3,6 +3,7 @@ package release
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,44 @@ func TestRunAuto_whenDocIsBuildInput_thenReleased(t *testing.T) {
 				t.Errorf("released %v, want %v\n%s", got, tc.released, out)
 			}
 		})
+	}
+}
+
+// What an asset names is packed: it ships whatever its name says, from a nested module's dir too.
+func TestRunAuto_whenAssetNamesFile_thenReleased(t *testing.T) {
+	const mods = "go:\n  modules: [lib, lib/sub]\n"
+	for _, tc := range []struct{ name, yaml, old, file string }{
+		{"message is a doc", "", "pkg/message", "packaging/pkg-message.md"},
+		{"script in testdata", "", "pkg/post-install.sh", "testdata/post-install.sh"},
+		{"src is LICENSE", "", "pkg/guard.conf", "LICENSE"},
+		{"src in a nested module", mods, "pkg/guard.conf", "lib/guard.conf"},
+		{"src in a module below another", mods, "pkg/guard.conf", "lib/sub/guard.conf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := assetClone(t, map[string]string{tc.file: "one\n", "lib/go.mod": "module ex/lib\n\ngo 1.24\n",
+				"lib/sub/go.mod": "module ex/lib/sub\n\ngo 1.24\n"})
+			tagPush(t, work, "v1.0.0")
+			commitFile(t, work, tc.file, "two\n", "guard: reword")
+			mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
+			out, err := runDir(t, work, "", Auto, tc.yaml, strings.Replace(assetYAML, tc.old, tc.file, 1))
+			if err != nil || !strings.Contains(out, "1.0.0 -> 1.0.1 (auto: patch)") || !strings.Contains(out, "**guard**\n- reword") {
+				t.Errorf("named: %v\n%s", err, out)
+			}
+			if out, err = runDir(t, work, "", Auto, tc.yaml, assetYAML); err != nil || !strings.Contains(out, "SKIPPED: only docs") {
+				t.Errorf("not named: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestScope_whenAssetInModule_thenOnlyThatModuleKept(t *testing.T) {
+	c := mustParse(t, "go:\n  modules: [kit, kit/auth, lib]\n"+strings.Replace(assetYAML, "pkg/rc", "kit/rc", 1))
+	if got, want := Scope(c, ""), []string{".", ":(exclude)kit/auth", ":(exclude)lib"}; !slices.Equal(got, want) {
+		t.Errorf("root: %q, want %q", got, want)
+	}
+	// The module's own release has no assets.
+	if got, want := Scope(c, "kit"), []string{"kit", ":(exclude)kit/auth"}; !slices.Equal(got, want) {
+		t.Errorf("kit: %q, want %q", got, want)
 	}
 }
 

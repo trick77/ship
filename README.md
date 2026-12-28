@@ -169,10 +169,10 @@ master. Release notes group by the first area.
 (highest wins; a minor or major also needs a `Release-note: …` line, which goes above the notes, a bump by hand
 too). The gate checks these lines on the branch: a typo, `release: minor` or `Release-Note: …` in a body included,
 fails the push, never a release after the merge (which reads the exact spelling only). Nothing but
-`*.md`, `LICENSE`, `*_test.go` and `testdata/` changed: no release, exit 0. HEAD behind origin/<base>: skipped, the
+`*.md`, `LICENSE`, `*_test.go` and `testdata/` changed: no release, exit 0 (a file `assets:` names always counts). HEAD behind origin/<base>: skipped, the
 newer push's run releases both. No previous tag: refused, the first one is cut by hand. The last tag without a published
 GitHub release (a run killed after its tag, a draft) or a failed lookup of it: refused, the error says how to finish it
-(or, with images or assets, give the number back); a bump by hand only warns and counts on from it. ship releases itself this
+(or, with images, or with assets and no `tag_prefix`, give the number back); a bump by hand only warns and counts on from it. ship releases itself this
 way from CI on every master push.
 
 Images: OCI labels (`org.opencontainers.image.version`, `.revision` = HEAD, `.source`, `.created` = HEAD's commit
@@ -194,7 +194,10 @@ Assets: built in a temp dir outside the repo before the tag is claimed, with `ui
 running `ui.build`; a failure tags nothing. The GitHub release is created as a draft holding the files, then published:
 `releases/latest/download/<name>-freebsd-amd64.pkg` never 404s on a new release. The name has no version, the package has
 (`pkg info`). If creating or publishing the release fails: publish the draft if it holds the assets, else delete it, give
-the tag back and rerun; the error prints the commands. Before the first release, `pkg add` the file `-dry-run` keeps on a FreeBSD
+the tag back and rerun (with a `tag_prefix` the tag stays, a Go module's version may be out: count on with a bump by
+hand); the error prints the commands. An upgrade (`pkg add -f`) replaces every packaged file without a backup: pkg merges
+only files on its `config` list, which ship does not write. Ship a config as `<name>.sample` and let post-install copy it
+when the real file is missing. Before the first release, `pkg add` the file `-dry-run` keeps on a FreeBSD
 box: nothing in CI installs it ([docs/decisions.md](docs/decisions.md), FreeBSD package).
 
 Nested Go modules (`-dir kit`; the Release workflow's `dir` input): tags `<dir>/vX.Y.Z` (`tag_prefix: v` required),

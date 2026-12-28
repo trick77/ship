@@ -107,6 +107,15 @@ func TestCommand_whenRun_thenBuildsInUIDir(t *testing.T) {
 	}
 }
 
+func TestWithoutCredentials_whenTokensSet_thenOnlyTheyGo(t *testing.T) {
+	got := uibuild.WithoutCredentials([]string{"PATH=/bin", "GH_TOKEN=a", "GITHUB_TOKEN=b", "GH_ENTERPRISE_TOKEN=c",
+		"GITHUB_ENTERPRISE_TOKEN=d", "ACTIONS_ID_TOKEN_REQUEST_TOKEN=e", "ACTIONS_RUNTIME_TOKEN=f", "GITHUB_ACTIONS=true",
+		"HOME=/h=x"})
+	if want := []string{"PATH=/bin", "GITHUB_ACTIONS=true", "HOME=/h=x"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	if _, err := gitx.Git(dir, args...); err != nil {

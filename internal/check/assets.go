@@ -55,15 +55,20 @@ func (r runner) asset(a config.Asset) error {
 	args, env := a.GoBuild("0.0.0", os.DevNull)
 	dir := filepath.Join(r.root, r.c.Go.Dir)
 	// The build's own env: the import may sit in a file of another platform.
-	list := exec.Command("go", "list", "-deps", a.Main) //nolint:gosec // go with the repo's own ship.yaml main
+	list := exec.Command("go", "list", "-deps", "-f", "{{.Name}} {{.ImportPath}}", a.Main) //nolint:gosec // go with the repo's own ship.yaml main
 	list.Dir, list.Env = dir, gitx.CleanEnv(env...)
 	var stderr bytes.Buffer
 	list.Stderr = &stderr
-	deps, err := list.Output()
+	out, err := list.Output()
 	if err != nil {
 		return fmt.Errorf(": go list -deps %s: %w: %s", a.Main, err, strings.TrimSpace(stderr.String()))
 	}
-	if !slices.Contains(strings.Fields(string(deps)), config.VersionPkg) {
+	deps := strings.Split(strings.TrimSpace(string(out)), "\n")
+	// -deps lists a package after all it imports: main is the last one. go build -o takes a library without a word.
+	if name, _, _ := strings.Cut(deps[len(deps)-1], " "); name != "main" {
+		return fmt.Errorf(": main %s is package %s, not a main package: go build would write a library", a.Main, name)
+	}
+	if !slices.ContainsFunc(deps, func(d string) bool { return strings.HasSuffix(d, " "+config.VersionPkg) }) {
 		return fmt.Errorf(": main %s does not import %s: release stamps the version there (-X), the linker ignores it "+
 			"silently otherwise", a.Main, config.VersionPkg)
 	}

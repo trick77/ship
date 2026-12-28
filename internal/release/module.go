@@ -39,7 +39,8 @@ func nested(c *config.Config, dir string) (*config.Config, string, error) {
 // of its own nothing is cut out, a build context may copy any dir. A module's images see its dir and their
 // Containerfiles only: what else their context copies rebuilds them with the module's next change. go.modules, not
 // the go.mod files in the tree: check fails a nested module not listed, and a testdata fixture's go.mod is no module
-// of its own.
+// of its own. A module holding a file an asset names is not cut out of the root's scope, all of it: git applies
+// excludes last, no pathspec brings one file back.
 func Scope(c *config.Config, dir string) []string {
 	images := c.ImagesOf(dir)
 	if dir == "" && len(images) > 0 {
@@ -55,7 +56,7 @@ func Scope(c *config.Config, dir string) []string {
 		}
 	}
 	for _, m := range c.Go.Modules {
-		if dir == "" || strings.HasPrefix(m, dir+"/") {
+		if dir == "" && !assetInput(c, m) || dir != "" && strings.HasPrefix(m, dir+"/") {
 			paths = append(paths, ":(exclude)"+m)
 		}
 	}

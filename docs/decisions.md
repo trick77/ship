@@ -84,7 +84,11 @@ Waits for `check`, not `release`: an agent image finding kept ship's release red
   - `pkg_is_valid` requires origin, name, comment, version, desc, maintainer, www, prefix.
   - desc, scripts and file keys are url-decoded on read: `%` and non-ASCII are written as `%xx`, else a `%41` in a script
     comes out as `A`.
-  - File sums are `1$<sha256>`. `pkg add` wants a file extension.
+  - `files` maps path to the plain string `1$<sha256>`, as `pkg create` writes it; owner and mode are the tar headers'.
+    Never the object form (`sum`, `uname`, `perm`): pkg before 2.4 (`pkg_set_files_from_object`, seen at 1.21.3 and
+    2.3.0) takes a `sum` of exactly 64 characters only, drops this one (66) and dereferences the missing sum later.
+  - `pkg add` wants a file extension.
+- No `config` list yet, no consumer needs it. Price: an upgrade overwrites an edited packaged file (README: `.sample`).
 - gzip, not zstd or xz: stdlib, and pkg reads every filter.
 - No FreeBSD in CI: vmactions/freebsd-vm (374 stars) and cross-platform-actions/action (205) are under the bar for a new
   action. Tests read the package back (structure, manifests, checksums, ELF OS ABI), nothing installs it: that is a

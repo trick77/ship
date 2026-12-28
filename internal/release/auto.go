@@ -2,6 +2,7 @@ package release
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -36,11 +37,21 @@ func under(dir, p string) bool {
 	return dir == "." || p == dir || strings.HasPrefix(p, dir+"/")
 }
 
+// assetInput reports whether an asset names a file in dir (or dir itself, a file): it is packed as it is, whatever its
+// name or place.
+func assetInput(c *config.Config, dir string) bool {
+	return slices.ContainsFunc(c.Assets, func(a config.Asset) bool {
+		in := func(p string) bool { return p != "" && under(dir, p) }
+		return in(a.Message) || slices.ContainsFunc(a.Files, func(f config.AssetFile) bool { return in(f.Src) }) ||
+			slices.ContainsFunc(slices.Collect(maps.Values(a.Scripts)), in)
+	})
+}
+
 // shippedSince reports whether a file consumers get changed between prev and HEAD, within paths (Scope; none: the
 // whole repo). --no-renames: a shipped file moved into testdata/ is a deletion of a shipped path, which a rename
 // would hide behind its new name. A doc ships as build input: in the UI (not one at the root, whose dir holds every
 // README), or embedded by a Go file that ships. A mere mention, which makes check run whole, is none: some comment
-// names README.md in every repo, and docs alone must not release.
+// names README.md in every repo, and docs alone must not release. What an asset names ships, a doc or fixture too.
 func shippedSince(root string, c *config.Config, prev string, paths []string) (bool, error) {
 	files, err := gitx.GitZ(root, append([]string{"diff", "--name-only", "--no-renames", "-z", prev, "HEAD", "--"}, paths...)...)
 	if err != nil {
@@ -49,6 +60,8 @@ func shippedSince(root string, c *config.Config, prev string, paths []string) (b
 	var docs []string
 	for _, f := range files {
 		switch {
+		case assetInput(c, f):
+			return true, nil
 		case testOnly(f):
 		case Shipped(f), c.UI != nil && c.UI.Dir != "." && UIInput(c, f):
 			return true, nil
