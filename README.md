@@ -61,6 +61,18 @@ images:               # release builds these; none = tag + GitHub release only
   - { suffix: -agent, accept: [{ id: CVE-2026-1234, path: usr/bin/x, why: not called }] }   # scan findings let through, why required
   - { suffix: -tools, vendored: [{ path: usr/bin/y, why: copied from y's image }] }   # findings in that file only warn
   - { suffix: -worker, module: worker }   # one of go.modules: its release (-dir) builds it; needs a workflow running that
+assets:               # release builds these and attaches them to the GitHub release; the repo's own release only, never -dir
+  - kind: freebsd-pkg                 # the only kind; amd64, prefix /usr/local, root:wheel, no dependencies
+    name: homeguard                   # package name, default: the repo's; the asset is <name>-freebsd-amd64.pkg
+    comment: Network guard for OPNsense   # pkg's one-line summary, required
+    desc: Longer text                 # default: comment
+    main: ./cmd/homeguard             # Go main package, relative to go.dir; must import github.com/trick77/ship/kit/version (gets the version)
+    bin: /usr/local/sbin/homeguard    # the binary's install path, 0755
+    files:                            # src repo-relative, dst absolute, mode default "0644"
+      - { src: packaging/freebsd/rc.d/homeguard, dst: /usr/local/etc/rc.d/homeguard, mode: "0755" }
+    scripts:                          # pre-install, post-install, pre-deinstall, post-deinstall
+      post-install: packaging/freebsd/post-install.sh
+    message: packaging/freebsd/pkg-message   # file with the text pkg shows after the install
 visibility: private   # conform checks it against GitHub's; unset = GitHub's
 allow:                # conform exceptions, why required (see Conform)
   - { rule: distroless, image: -agent, why: smartctl needs root }
@@ -106,12 +118,12 @@ test`). A tool that watches the gate takes them from there (Flow lists a project
 
 | | |
 |---|---|
-| `ship check [-cache-key]` | conform, fetch, commit subjects, secret scan, ui embed, ui build, npm audit, go modules, gofmt, go mod verify, go mod tidy, build, govulncheck, golangci-lint (incl. govet), ui lint, shellcheck, steps, postgres, go test (-race, coverage), ui test, floors, patch gate. `-cache-key`: print the token the Check and Release workflows' Go cache key ends in, check nothing |
+| `ship check [-cache-key]` | conform, fetch, commit subjects, secret scan, ui embed, ui build, npm audit, go modules, gofmt, go mod verify, go mod tidy, build, assets (only with `assets:`), govulncheck, golangci-lint (incl. govet), ui lint, shellcheck, steps, postgres, go test (-race, coverage), ui test, floors, patch gate. `-cache-key`: print the token the Check and Release workflows' Go cache key ends in, check nothing |
 | `ship conform [-fix]` / `ship init [-diff]` | the repo against ship's canon / write the files ship owns (see Conform) |
 | `ship lint [-version]` | golangci-lint alone, at the version `ship check` runs: a Makefile's quick lint, no version of its own. `-version`: build it and print its version, lint nothing |
 | `ship vuln` | govulncheck alone, at the version `ship check` runs, every module: the Vuln workflow's scan (weekly in public repos) |
 | `ship hooks` | install the pre-push hook (respects core.hooksPath, never overwrites a foreign or symlinked hook) |
-| `ship release [patch\|minor\|major\|auto] [-cache gha] [-dry-run] [-dir <module>]` | next version from tags, notes from the subjects since the last tag (grouped by area), tag (API), images pushed (version + sha), scanned and signed, GitHub release, then :MAJOR.MINOR, :MAJOR, :latest. No `images:` and no `ui:`: `go build ./...` before the tag (in `-dry-run` too). With `images:` only on a GitHub-hosted runner (the Release workflow); elsewhere `-dry-run` only. The Release workflow inherits the caller's permissions: `packages: write` and `id-token: write` only with `images:`. `-dir`: a nested Go module, below |
+| `ship release [patch\|minor\|major\|auto] [-cache gha] [-dry-run] [-dir <module>]` | next version from tags, notes from the subjects since the last tag (grouped by area), tag (API), images pushed (version + sha), scanned and signed, GitHub release, then :MAJOR.MINOR, :MAJOR, :latest. No `images:` and no `ui:`: `go build ./...` before the tag (in `-dry-run` too). With `images:` only on a GitHub-hosted runner (the Release workflow); elsewhere `-dry-run` only. The Release workflow inherits the caller's permissions: `packages: write` and `id-token: write` only with `images:`. With `assets:` they are built before the tag (in `-dry-run` too, which keeps the files and prints their paths last) and attached to the GitHub release, below. `-dir`: a nested Go module, below |
 
 Gates beyond the build and tests, all hard failures:
 
@@ -127,6 +139,8 @@ Gates beyond the build and tests, all hard failures:
 - npm audit (with `ui:`, in `ui.dir`, after ui build): `npm audit --audit-level=high --omit=dev`, a high or
   critical advisory in what the UI ships; dev dependencies only build it.
 - `go mod tidy -diff`: go.mod/go.sum as tidy leaves them.
+- `assets:`: the files it names are tracked regular files, `main` imports kit/version, and it builds for freebsd/amd64
+  (`CGO_ENABLED=0`).
 - Secret scan: the tree and every line and message the commits not yet on origin/<base> add, for API key shapes
   (`sk-`, `tp-`, `xai-`, GitHub, Slack and Telegram bot tokens, AWS key ids, Google API keys, PEM private keys) and
   `.env` files. A fixture line carrying `ship:allow-secret` passes.
@@ -158,7 +172,7 @@ fails the push, never a release after the merge (which reads the exact spelling 
 `*.md`, `LICENSE`, `*_test.go` and `testdata/` changed: no release, exit 0. HEAD behind origin/<base>: skipped, the
 newer push's run releases both. No previous tag: refused, the first one is cut by hand. The last tag without a published
 GitHub release (a run killed after its tag, a draft) or a failed lookup of it: refused, the error says how to finish it
-(or, with images, give the number back); a bump by hand only warns and counts on from it. ship releases itself this
+(or, with images or assets, give the number back); a bump by hand only warns and counts on from it. ship releases itself this
 way from CI on every master push.
 
 Images: OCI labels (`org.opencontainers.image.version`, `.revision` = HEAD, `.source`, `.created` = HEAD's commit
@@ -175,6 +189,13 @@ lists its findings as warnings, and the release notes name it. A library's fix r
 upstream's next build, so failing on it would block every release with nothing to do about it. Then
 cosign signs each digest keyless, with the workflow's OIDC token: the caller grants `id-token: write` along with
 `packages: write`. Verify: `cosign verify --certificate-identity-regexp 'https://github.com/<owner>/<repo>/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/<owner>/<repo>:<version>`.
+
+Assets: built in a temp dir outside the repo before the tag is claimed, with `ui:` after emptying `ui.embed` and
+running `ui.build`; a failure tags nothing. The GitHub release is created as a draft holding the files, then published:
+`releases/latest/download/<name>-freebsd-amd64.pkg` never 404s on a new release. The name has no version, the package has
+(`pkg info`). If creating or publishing the release fails: publish the draft if it holds the assets, else delete it, give
+the tag back and rerun; the error prints the commands. Before the first release, `pkg add` the file `-dry-run` keeps on a FreeBSD
+box: nothing in CI installs it ([docs/decisions.md](docs/decisions.md), FreeBSD package).
 
 Nested Go modules (`-dir kit`; the Release workflow's `dir` input): tags `<dir>/vX.Y.Z` (`tag_prefix: v` required),
 `go build` in the dir, notes and `Release:` lines from the commits touching it, `release auto` counts only its
@@ -234,7 +255,7 @@ jobs:
   check:
     uses: trick77/ship/.github/workflows/check.yaml@master      # inputs: go-dir, node-version, ui-dir, postgres (deprecated: ship.yaml postgres:)
   release:
-    uses: trick77/ship/.github/workflows/release.yaml@master    # inputs: bump, go-dir, dir
+    uses: trick77/ship/.github/workflows/release.yaml@master    # inputs: bump, go-dir, dir, node-version (assets: with ui: only)
   vuln:
     uses: trick77/ship/.github/workflows/vuln.yaml@master       # inputs: go-dir
   cleanup:

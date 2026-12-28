@@ -69,3 +69,28 @@ salt: `dependabotSalt` in internal/scaffold.
 ## stable
 
 Waits for `check`, not `release`: an agent image finding kept ship's release red for days (2026-12) with ship itself fine.
+
+## FreeBSD package
+
+- Written by ship in Go (stdlib tar + gzip), not by freebsd/pkg built on the runner: no C build per release, no new pin,
+  testable byte for byte. Price: the format is ship's to get right.
+- Format, read from freebsd/pkg's source at 2.10.0 and 1.17.5/1.19.2/1.21.3; supported: pkg 1.17 and later.
+  - `pkg_open2` (libpkg/pkg.c) reads tar under any libarchive filter, entries starting with `+` first:
+    `+COMPACT_MANIFEST`, then `+MANIFEST` (pkg_create.c), both JSON. Compact = all fields but files and scripts
+    (`pkg_emit_object`).
+  - `is_valid_abi` (libpkg/utils.c) is `fnmatch(package abi, system ABI)`: `FreeBSD:*:amd64` installs on every major
+    version, a static Go binary has no libc to match.
+  - `is_valid_os_version` fires on the annotation `FreeBSD_version` only: ship writes none.
+  - `pkg_is_valid` requires origin, name, comment, version, desc, maintainer, www, prefix.
+  - desc, scripts and file keys are url-decoded on read: `%` and non-ASCII are written as `%xx`, else a `%41` in a script
+    comes out as `A`.
+  - File sums are `1$<sha256>`. `pkg add` wants a file extension.
+- gzip, not zstd or xz: stdlib, and pkg reads every filter.
+- No FreeBSD in CI: vmactions/freebsd-vm (374 stars) and cross-platform-actions/action (205) are under the bar for a new
+  action. Tests read the package back (structure, manifests, checksums, ELF OS ABI), nothing installs it: that is a
+  `pkg add` of the `-dry-run` file by hand.
+- Draft first, then publish, as two explicit gh calls: gh's own draft-while-uploading could change with the runner's
+  unpinned gh, and a published release without its asset is a 404 on `releases/latest/download`.
+- The version variable is fixed (kit/version), no ship.yaml key: the linker ignores `-X` on a missing symbol silently, so
+  check requires the import.
+- Reproducible: every entry's mtime is HEAD's commit time, the gzip header has no timestamp.
