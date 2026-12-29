@@ -8,7 +8,7 @@ services:
     group_add: ["${DOCKER_GID:?set DOCKER_GID in .env}"]
     read_only: true
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt: [no-new-privileges=true]
     environment:
       TZ: ${TIMEZONE:-UTC}
       BACKEND_STACKS_DIR: ${BACKEND_STACKS_DIR:?set BACKEND_STACKS_DIR in .env}
