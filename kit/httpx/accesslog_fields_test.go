@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // A handler deep in the chain adds fields to the access-log line; Attrs still works next to it.
@@ -99,11 +100,79 @@ func TestAccessLogLevel(t *testing.T) {
 func TestStatusLevel(t *testing.T) {
 	for status, want := range map[int]slog.Level{
 		200: slog.LevelDebug, 304: slog.LevelDebug, 401: slog.LevelDebug, 404: slog.LevelDebug,
+		499: slog.LevelDebug,
 		400: slog.LevelWarn, 409: slog.LevelWarn, 429: slog.LevelWarn, 500: slog.LevelError, 503: slog.LevelError,
 	} {
 		if got := StatusLevel(status, slog.LevelDebug); got != want {
 			t.Errorf("StatusLevel(%d) = %v, want %v", status, got, want)
 		}
+	}
+}
+
+// A 5xx the handler marked as an interrupted wait is no server error once the client left. A fault that merely
+// coincides with the client leaving (unmarked, or a panic after the mark), a deadline and a finished response are not
+// that.
+func TestAccessLogClientGone(t *testing.T) {
+	// Expired from the start: a zero timeout is past its deadline when WithTimeout returns.
+	expired := func(ctx context.Context) (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 0) }
+	for _, tc := range []struct {
+		name       string
+		ctx        func(context.Context) (context.Context, context.CancelFunc)
+		leave      bool // the client goes away while the handler runs
+		mark       bool
+		recover    bool // Recover sits between AccessLog and the handler
+		sent, want int  // sent 0: the handler panics instead
+		level      string
+		cancelled  any
+	}{
+		{"marked 500, client gone", context.WithCancel, true, true, false, 500, 499, "DEBUG", true},
+		{"marked 500 behind Recover, client gone", context.WithCancel, true, true, true, 500, 499, "DEBUG", true},
+		{"unmarked 500, client gone", context.WithCancel, true, false, false, 500, 500, "ERROR", nil},
+		{"marked 500, client there", context.WithCancel, false, true, false, 500, 500, "ERROR", nil},
+		{"marked 500, past the deadline", expired, false, true, false, 500, 500, "ERROR", nil},
+		{"marked 200, client gone", context.WithCancel, true, true, false, 200, 200, "DEBUG", nil},
+		{"marked, then a panic", context.WithCancel, true, true, false, 0, 500, "ERROR", nil},
+		{"marked, then a panic behind Recover", context.WithCancel, true, true, true, 0, 500, "ERROR", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			log := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ctx, cancel := tc.ctx(t.Context())
+			defer cancel()
+			recorded := 0
+			var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.leave {
+					cancel()
+				}
+				if tc.mark {
+					MarkInterrupted(w)
+				}
+				if tc.sent == 0 {
+					panic("boom")
+				}
+				w.WriteHeader(tc.sent)
+			})
+			if tc.recover {
+				h = Recover(slog.New(slog.DiscardHandler))(h)
+			}
+			h = AccessLog(log, AccessLogOptions{
+				OnRecord: func(_ *http.Request, _ string, status int, _ time.Duration) { recorded = status },
+			})(h)
+			// net/http's part: a panic AccessLog passes on ends at the connection.
+			h = func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					defer func() { _ = recover() }()
+					next.ServeHTTP(w, r)
+				})
+			}(h)
+			m, _ := accessLine(t, h, &logs, httptest.NewRequestWithContext(ctx, http.MethodGet, "/x", nil))
+			if m["status"] != float64(tc.want) || m["level"] != tc.level || m["cancelled"] != tc.cancelled {
+				t.Errorf("line = %v, want status %d, level %s, cancelled %v", m, tc.want, tc.level, tc.cancelled)
+			}
+			if recorded != tc.want {
+				t.Errorf("OnRecord status = %d, want %d", recorded, tc.want)
+			}
+		})
 	}
 }
 
