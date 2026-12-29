@@ -583,6 +583,104 @@ func (e *env) agents() result {
 	return result{findings: fs}
 }
 
+// Security options written with ':', which dockerd deprecates and warns about on every container create. Lines, not a
+// parse: a template (compose.yaml.tmpl) is no YAML.
+var (
+	yamlComment = regexp.MustCompile(`(^|\s)#.*$`)
+	// no-new-privileges is nothing but a security option: found wherever it stands.
+	privilegesColon = regexp.MustCompile(`no-new-privileges:[^\s"'\],]+`)
+	// apparmor, seccomp and label are common words: only a security_opt entry counts. No blank after the colon, so a
+	// mapping key is none; label=type:foo_t starts with label=.
+	optColon     = regexp.MustCompile(`^["']?((?:apparmor|seccomp|label):[^\s"'\],]+)`)
+	optFlow      = regexp.MustCompile(`security_opt["']?:\s*(?:&\S+\s+)?\[(.*)$`)
+	optBlock     = regexp.MustCompile(`^(\s*(?:-\s+)?)["']?security_opt["']?:\s*(?:&\S+)?\s*$`)
+	optBlockItem = regexp.MustCompile(`^-\s+(.*)$`)
+	// templateAction is any {{…}}; templateControl one that writes no value, so YAML may share its line.
+	templateAction  = regexp.MustCompile(`\{\{.*?\}\}`)
+	templateControl = regexp.MustCompile(`\{\{-?\s*(?:(?:if|else|end|range|with|define|block)\b|/\*|\$\w*\s*:?=).*?\}\}`)
+)
+
+// colonOpts returns the colon-separated security options of compose file b, by line number (from 1).
+func colonOpts(b []byte) map[int][]string {
+	found := map[int][]string{}
+	// column is the open security_opt: block's key column, -1 outside one.
+	column := -1
+	// flow: a security_opt: [ sequence is open, its ] on a later line.
+	flow := false
+	for i, l := range strings.Split(string(b), "\n") {
+		l = yamlComment.ReplaceAllString(l, "")
+		// Blank, comment and template action lines end no block.
+		if strings.TrimSpace(templateAction.ReplaceAllString(l, "")) == "" {
+			continue
+		}
+		l = templateControl.ReplaceAllString(l, "")
+		t := strings.TrimSpace(l)
+		add := func(opts ...string) { found[i+1] = append(found[i+1], opts...) }
+		add(privilegesColon.FindAllString(l, -1)...)
+		entry := func(s string) {
+			if m := optColon.FindStringSubmatch(strings.TrimSpace(s)); m != nil {
+				add(m[1])
+			}
+		}
+		elements := func(s string) {
+			s, _, closed := strings.Cut(s, "]")
+			for _, el := range strings.Split(s, ",") {
+				entry(el)
+			}
+			flow = !closed
+		}
+		if flow {
+			elements(t)
+			continue
+		}
+		if column >= 0 {
+			if m := optBlockItem.FindStringSubmatch(t); m != nil && len(l)-len(strings.TrimLeft(l, " ")) >= column {
+				entry(m[1])
+				continue
+			}
+			column = -1
+			// The sequence may open on the line below its key, as Prettier writes a long one.
+			if rest, ok := strings.CutPrefix(t, "["); ok {
+				elements(rest)
+				continue
+			}
+		}
+		if m := optBlock.FindStringSubmatch(l); m != nil {
+			column = len(m[1])
+		} else if m := optFlow.FindStringSubmatch(l); m != nil {
+			elements(m[1])
+		}
+	}
+	return found
+}
+
+// securityOpts: every compose file at any depth, templates and examples too, writes security options with '='.
+func (e *env) securityOpts() result {
+	var fs []finding
+	for _, f := range slices.Sorted(maps.Keys(e.listed())) {
+		name, tmpl := strings.CutSuffix(path.Base(f), ".tmpl")
+		if !tmpl {
+			name = strings.TrimSuffix(name, ".example")
+		}
+		if !compose.IsFile(name) {
+			continue
+		}
+		b, err := e.read(f)
+		if err != nil {
+			fs = append(fs, finding{what: err.Error(), file: f})
+			continue
+		}
+		found := colonOpts(b)
+		for _, n := range slices.Sorted(maps.Keys(found)) {
+			for _, o := range found[n] {
+				fs = append(fs, finding{what: fmt.Sprintf("line %d: %s: use = as separator: %s",
+					n, o, strings.Replace(o, ":", "=", 1)), file: f})
+			}
+		}
+	}
+	return result{findings: fs}
+}
+
 // postgres: the test DB image is pinned once. compose:<service> must resolve; a literal image (or version) of a
 // repository a root compose service names too is a second pin Dependabot never bumps, drifting from the first.
 func (e *env) postgres() result {
