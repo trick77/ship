@@ -98,7 +98,7 @@ func TestAccessLogLevel(t *testing.T) {
 
 func TestStatusLevel(t *testing.T) {
 	for status, want := range map[int]slog.Level{
-		200: slog.LevelDebug, 304: slog.LevelDebug, 401: slog.LevelDebug, 404: slog.LevelDebug,
+		200: slog.LevelDebug, 304: slog.LevelDebug, 401: slog.LevelDebug, 404: slog.LevelDebug, 499: slog.LevelDebug,
 		400: slog.LevelWarn, 409: slog.LevelWarn, 429: slog.LevelWarn, 500: slog.LevelError, 503: slog.LevelError,
 	} {
 		if got := StatusLevel(status, slog.LevelDebug); got != want {

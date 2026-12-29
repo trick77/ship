@@ -292,14 +292,15 @@ type AccessLogOptions struct {
 }
 
 // StatusLevel is AccessLog's default level for a status: 5xx error, other 4xx warn, routine lines (status < 400,
-// 401 for a signed-out browser, 404 for bots and scanners) routine.
+// 401 for a signed-out browser, 404 for bots and scanners, StatusClientClosedRequest for a client that left) routine.
 func StatusLevel(status int, routine slog.Level) slog.Level {
 	switch {
 	case status >= 500:
 		return slog.LevelError
-	// 401 (a signed-out browser) and 404 (bots and scanners, most of a public site's traffic) are routine: at warn
-	// they would bury the 4xx that point at a real problem.
-	case status >= 400 && status != http.StatusUnauthorized && status != http.StatusNotFound:
+	// 401 (a signed-out browser), 404 (bots and scanners, most of a public site's traffic) and 499 (a page left while
+	// it loaded) are routine: at warn they would bury the 4xx that point at a real problem.
+	case status >= 400 && status != http.StatusUnauthorized && status != http.StatusNotFound &&
+		status != StatusClientClosedRequest:
 		return slog.LevelWarn
 	}
 	return routine
@@ -310,9 +311,9 @@ func StatusLevel(status int, routine slog.Level) slog.Level {
 // the request context (logging.With), so every line the handler logs with that context carries it too; see
 // AccessLogOptions for where it comes from.
 //
-// Level follows the status (StatusLevel): routine lines log at RoutineLevel, debug by default, so the access log is
-// not noise at info. AccessLogOptions.Level replaces the rule. A handler adds its own fields to the line with
-// LogAttrs. A service that does not wire AccessLog has no access log at all.
+// Level follows the status (StatusLevel): routine lines, a client that left (499) among them, log at RoutineLevel,
+// debug by default, so the access log is not noise at info. AccessLogOptions.Level replaces the rule. A handler adds
+// its own fields to the line with LogAttrs. A service that does not wire AccessLog has no access log at all.
 func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.Handler {
 	if log == nil {
 		log = slog.Default()

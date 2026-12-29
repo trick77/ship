@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/ship/kit/logging"
 )
@@ -63,12 +65,69 @@ func TestServerErrorClientGone(t *testing.T) {
 	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
 		t.Fatalf("log line: %v: %s", err, logs)
 	}
-	if line["level"] != "WARN" || line["msg"] != "request cancelled" || line["cause"] != "tab closed" ||
-		line["err"] != "interrupted" {
+	if line["level"] != "INFO" || line["msg"] != "request cancelled" || line["cause"] != "tab closed" ||
+		line["err"] != "interrupted" || line["client_message"] != "nope" {
 		t.Errorf("log line = %v", line)
 	}
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want 500", rec.Code)
+	if rec.Code != StatusClientClosedRequest || rec.Body.String() != `{"error":"nope"}`+"\n" {
+		t.Errorf("answer = %d %s, want 499 with the client message", rec.Code, rec.Body)
+	}
+}
+
+// Both lines of a failed request, the handler's and the access log's: only a client that left keeps them off error.
+func TestServerErrorAccessLine(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer stop()
+
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		gone   bool
+		status int
+		want   map[string]string // msg -> level
+	}{
+		{"client left", cancelled, true, StatusClientClosedRequest,
+			map[string]string{"request cancelled": "INFO", "http_request": "DEBUG"}},
+		{"server deadline", expired, false, http.StatusInternalServerError,
+			map[string]string{"request failed": "ERROR", "http_request": "ERROR"}},
+		{"live context", context.Background(), false, http.StatusInternalServerError,
+			map[string]string{"request failed": "ERROR", "http_request": "ERROR"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := useDefault(t)
+			slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			h := AccessLog(nil, AccessLogOptions{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := ClientGone(r); got != tc.gone {
+					t.Errorf("ClientGone = %v, want %v", got, tc.gone)
+				}
+				ServerError(w, r, errors.New("sqlite3: interrupted"), "failed")
+			}))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(tc.ctx))
+			if rec.Code != tc.status {
+				t.Errorf("status = %d, want %d", rec.Code, tc.status)
+			}
+
+			got := map[string]string{}
+			for dec := json.NewDecoder(logs); dec.More(); {
+				var line struct {
+					Level, Msg string
+					Status     int
+				}
+				if err := dec.Decode(&line); err != nil {
+					t.Fatal(err)
+				}
+				got[line.Msg] = line.Level
+				if line.Msg == "http_request" && line.Status != tc.status {
+					t.Errorf("logged status = %d, want %d", line.Status, tc.status)
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("lines = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
