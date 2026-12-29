@@ -40,6 +40,7 @@ const (
 	Model         = "model"
 	Agents        = "agents"
 	Postgres      = "postgres"
+	Compose       = "compose"
 )
 
 // Options are conform's outside world, injectable for tests. Zero values are the real one.
@@ -105,6 +106,7 @@ func rules() []rule {
 		{Model, (*env).model},
 		{Agents, (*env).agents},
 		{Postgres, (*env).postgres},
+		{Compose, (*env).securityOpts},
 	}
 }
 

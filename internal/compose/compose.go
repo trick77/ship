@@ -21,6 +21,9 @@ import (
 // docker-compose.override.yml).
 var file = regexp.MustCompile(`^(?:docker-)?compose(?:[.-][\w.-]+)?\.ya?ml$`)
 
+// IsFile reports whether base, a file name without its directory, is a compose file's.
+func IsFile(base string) bool { return file.MatchString(base) }
+
 // Files returns the root compose files of listed (git's view of the tree: tracked and untracked, not ignored),
 // sorted.
 func Files(listed map[string]bool) []string {
