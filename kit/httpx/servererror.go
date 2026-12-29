@@ -16,7 +16,8 @@ import (
 //
 // A request whose client went away fails on whatever it was waiting for, with an error that hides the cancel (a
 // database driver's interrupt reads like corruption). That one is "request cancelled" at warn, with the cancel's
-// cause next to err: the client left, nothing broke. A deadline the server set (a timeout middleware) is no client
+// cause next to err: the client left, nothing broke. It is marked (MarkInterrupted), so the access line reads 499
+// (StatusClientClosedRequest) instead of the 500 written. A deadline the server set (a timeout middleware) is no client
 // leaving: it stays "request failed" at error. Serve's Close after a drain overrun cancels the same way a client
 // does and logs at warn too; Serve's own error reports that overrun.
 //
@@ -27,6 +28,7 @@ func ServerError(w http.ResponseWriter, r *http.Request, err error, msg string) 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		slog.WarnContext(ctx, "request cancelled", "cause", context.Cause(ctx).Error(), "client_message", msg,
 			logging.Err(err))
+		MarkInterrupted(w)
 	} else {
 		slog.ErrorContext(ctx, "request failed", "client_message", msg, logging.Err(err))
 	}

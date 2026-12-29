@@ -72,6 +72,21 @@ func TestServerErrorClientGone(t *testing.T) {
 	}
 }
 
+// ServerError marks the interrupted wait, so the access line does not count it as a server error.
+func TestServerErrorClientGoneAccessLine(t *testing.T) {
+	useDefault(t)
+	var logs bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	h := AccessLog(log, AccessLogOptions{})(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) { ServerError(w, r, errors.New("interrupted"), "nope") }))
+	m, _ := accessLine(t, h, &logs, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
+	if m["status"] != float64(StatusClientClosedRequest) || m["cancelled"] != true {
+		t.Errorf("access line = %v, want status 499, cancelled", m)
+	}
+}
+
 // A deadline the server set is a failure, not a client leaving.
 func TestServerErrorServerTimeout(t *testing.T) {
 	logs := useDefault(t)

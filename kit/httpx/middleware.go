@@ -88,6 +88,8 @@ type StatusWriter struct {
 	http.ResponseWriter
 	status   int
 	hijacked bool
+	// interrupted is MarkInterrupted's mark.
+	interrupted bool
 }
 
 // NewStatusWriter wraps w.
@@ -205,6 +207,31 @@ func readAtLeast(src io.Reader, buf []byte, need int) (int, error) {
 // Unwrap is the wrapped writer, for http.ResponseController.
 func (w *StatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+func (w *StatusWriter) setInterrupted(v bool) { w.interrupted = v }
+
+// MarkInterrupted says that the 5xx the handler is about to write is an interrupted wait, a call given up because the
+// request's context ended, and not a fault: AccessLog then logs it as StatusClientClosedRequest, if that context was
+// cancelled. Only the handler knows why it failed; a hung dependency's 504 looks the same from outside once the client
+// has left. ServerError marks by itself. Call it from the handler's goroutine, before it returns.
+//
+// The mark reaches AccessLog through the writers' Unwrap methods. Behind a wrapper without one (http.TimeoutHandler's),
+// or without AccessLog, it is a no-op: the line stays a 5xx at error, the safe side.
+func MarkInterrupted(w http.ResponseWriter) { setInterrupted(w, true) }
+
+// setInterrupted sets the mark on every StatusWriter in w's chain: Recover's wraps AccessLog's.
+func setInterrupted(w http.ResponseWriter, v bool) {
+	for {
+		if m, ok := w.(interface{ setInterrupted(bool) }); ok {
+			m.setInterrupted(v)
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = u.Unwrap()
+	}
+}
+
 // FlushError is what http.ResponseController.Flush calls. A flush sends the header: 200 unless one was written. A
 // writer that cannot flush (http.ErrNotSupported) sent nothing, so nothing is recorded; a failed write did commit the
 // header in net/http.
@@ -270,15 +297,17 @@ type AccessLogOptions struct {
 	// with LogAttrs, which land after these.
 	Attrs func(r *http.Request, status int) []slog.Attr
 	// OnRecord runs after every request's line, even one the logger's level drops, with the ip the line logged
-	// (ClientIP resolves it once per request), the final status and the duration: a visitor list, a metric.
+	// (ClientIP resolves it once per request), the status it logged (StatusClientClosedRequest for a cancelled
+	// request's marked 5xx) and the duration: a visitor list, a metric.
 	OnRecord func(r *http.Request, ip string, status int, dur time.Duration)
 	// RoutineLevel is the level of a routine line (StatusLevel); nil means slog.LevelDebug, so the
 	// family's default LOG_LEVEL=info hides them and LOG_LEVEL=debug shows them. A service that wants every request
 	// at info sets slog.LevelInfo. A Leveler, not a Level, because the zero Level is info. Unused when Level is set.
 	RoutineLevel slog.Leveler
-	// Level picks a line's level from its status, replacing the whole default rule (StatusLevel); RoutineLevel is
-	// then unused. nil means StatusLevel(status, RoutineLevel). A service that moves one status keeps the rest by
-	// falling back to StatusLevel: a 409 handshake at debug is
+	// Level picks a line's level from its logged status (StatusClientClosedRequest, not the 5xx, for a cancelled
+	// request's marked one), replacing the whole default rule (StatusLevel); RoutineLevel is then unused. nil means
+	// StatusLevel(status, RoutineLevel). A service that moves one status keeps the rest by falling back to
+	// StatusLevel: a 409 handshake at debug is
 	//
 	//	func(s int) slog.Level {
 	//		if s == http.StatusConflict {
@@ -291,15 +320,21 @@ type AccessLogOptions struct {
 	Level func(status int) slog.Level
 }
 
+// StatusClientClosedRequest is nginx's code for a client that closed the request before the answer; net/http has none.
+// AccessLog logs it in place of a cancelled request's marked 5xx (MarkInterrupted); nothing sends it.
+const StatusClientClosedRequest = 499
+
 // StatusLevel is AccessLog's default level for a status: 5xx error, other 4xx warn, routine lines (status < 400,
-// 401 for a signed-out browser, 404 for bots and scanners) routine.
+// 401 for a signed-out browser, 404 for bots and scanners, 499 for an interrupted wait) routine.
 func StatusLevel(status int, routine slog.Level) slog.Level {
 	switch {
 	case status >= 500:
 		return slog.LevelError
 	// 401 (a signed-out browser) and 404 (bots and scanners, most of a public site's traffic) are routine: at warn
-	// they would bury the 4xx that point at a real problem.
-	case status >= 400 && status != http.StatusUnauthorized && status != http.StatusNotFound:
+	// they would bury the 4xx that point at a real problem. So is 499: a wait was cut short, nothing broke, and
+	// a browser reload aborts every request in flight.
+	case status >= 400 && status != http.StatusUnauthorized && status != http.StatusNotFound &&
+		status != StatusClientClosedRequest:
 		return slog.LevelWarn
 	}
 	return routine
@@ -313,6 +348,12 @@ func StatusLevel(status int, routine slog.Level) slog.Level {
 // Level follows the status (StatusLevel): routine lines log at RoutineLevel, debug by default, so the access log is
 // not noise at info. AccessLogOptions.Level replaces the rule. A handler adds its own fields to the line with
 // LogAttrs. A service that does not wire AccessLog has no access log at all.
+//
+// A 5xx the handler marked as an interrupted wait (MarkInterrupted; ServerError does it) is logged as
+// StatusClientClosedRequest with cancelled=true when the request's context is cancelled. Usually the client left. The
+// server cancels the same way (a base context ended at shutdown, Serve's Close after a drain overrun): that lands here
+// too, and its client may still have received the 5xx. An unmarked 5xx, a panic and a deadline the server set stay a
+// 5xx.
 func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.Handler {
 	if log == nil {
 		log = slog.Default()
@@ -382,6 +423,14 @@ func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.
 				default:
 					status = http.StatusOK
 				}
+				// The context alone does not tell an interrupted wait from a fault the client did not stay for, so the
+				// handler must have marked it. A panic is a fault, whatever was marked before it (Recover drops the
+				// mark for the 500 it writes); a deadline is the server's own.
+				cancelled := sw.interrupted && p == nil && status >= 500 &&
+					errors.Is(r.Context().Err(), context.Canceled)
+				if cancelled {
+					status = StatusClientClosedRequest
+				}
 				if (slices.Contains(probe, r.URL.Path) && status != http.StatusNotFound) ||
 					(slices.Contains(quiet, r.URL.Path) && status < 400) || (opts.Skip != nil && opts.Skip(r, status)) {
 					return
@@ -412,6 +461,9 @@ func AccessLog(log *slog.Logger, opts AccessLogOptions) func(http.Handler) http.
 				}
 				if aborted {
 					attrs = append(attrs, slog.Bool("aborted", true))
+				}
+				if cancelled {
+					attrs = append(attrs, slog.Bool("cancelled", true))
 				}
 				attrs = append(attrs, extra...)
 				log.LogAttrs(r.Context(), lvl, "http_request", attrs...)
@@ -485,6 +537,8 @@ func RecoverWith(log *slog.Logger, o RecoverOptions) func(http.Handler) http.Han
 				h := w.Header()
 				clear(h)
 				maps.Copy(h, snap)
+				// This 500 is the panic's, not the interrupted wait the handler may have marked before it.
+				setInterrupted(w, false)
 				WriteError(w, http.StatusInternalServerError, "internal server error")
 			}()
 			next.ServeHTTP(statusReaderFrom{sw}, r)
