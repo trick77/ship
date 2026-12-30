@@ -15,6 +15,8 @@ images:
         why: copied from docker:cli, fixes come with Docker's next build; talks to the local docker socket
       - path: usr/local/libexec/docker/cli-plugins/docker-compose
         why: copied from docker:cli, fixes come with Docker's next build; runs without network, against the local docker socket
+      - path: usr/local/bin/cosign
+        why: copied from Sigstore's cosign image, fixes come with their next release; talks to the registry only
 # ship is where the canon lives, not a consumer of it.
 allow:
   - rule: scaffold
