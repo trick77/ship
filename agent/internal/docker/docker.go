@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 )
 
@@ -18,6 +19,13 @@ type Runner interface {
 	// compose writes progress and warnings to stderr and exits 0.
 	// A non-zero exit is an *ExitError carrying the exit code and the tail of stderr; Output is filled then as well.
 	Run(ctx context.Context, env []string, args ...string) (Output, error)
+}
+
+// InputRunner is a Runner that can feed a run's stdin.
+type InputRunner interface {
+	Runner
+	// RunInput is Run with stdin as the command's standard input.
+	RunInput(ctx context.Context, env []string, stdin []byte, args ...string) (Output, error)
 }
 
 // Output is what a docker run printed. Stderr is trimmed and holds at most its last 8 KiB.
@@ -40,7 +48,18 @@ type CLI struct{}
 
 // Run implements Runner.
 func (CLI) Run(ctx context.Context, env []string, args ...string) (Output, error) {
+	return run(ctx, env, nil, args)
+}
+
+// RunInput implements InputRunner.
+func (CLI) RunInput(ctx context.Context, env []string, stdin []byte, args ...string) (Output, error) {
+	return run(ctx, env, bytes.NewReader(stdin), args)
+}
+
+// run executes docker; a nil stdin reads as empty (the null device).
+func run(ctx context.Context, env []string, stdin io.Reader, args []string) (Output, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // the docker CLI, by design
+	cmd.Stdin = stdin
 	// A nil Env would inherit the agent's environment; the caller's env is all docker gets.
 	cmd.Env = append([]string{}, env...)
 	var stdout, stderr bytes.Buffer
