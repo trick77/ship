@@ -129,8 +129,16 @@ Waits for `check`, not `release`: an agent image finding kept ship's release red
   every `---` document of a file, so a second one is refused.
 - Networks, volumes and dropped keys go by allowlists: `network_mode: none`, `internal` or a sandboxed runtime dropped is
   more on the host, not less.
+- An approval does not cover a symlink in a path of the stack: a container that can write there chooses its target after
+  the owner has read the path.
 - Traefik labels in an image count like the compose file's: docker merges them into the container's, where Traefik reads
-  them. Compared with the image the container runs, an unpinned ref may name a newer one already.
+  them. Compared with the image the container runs, an unpinned ref may name a newer one already. A hook leaves no
+  container: compared with its installed ref, if that has a digest.
+- The same version again is `done` without `up` only if compose's config hashes equal the containers' labels: the file is
+  unchanged after an `.env` edit. Compose 5.8.1 hashes `service:x` and `volumes_from` with the container id at `up`, not
+  in `config --hash`: such a service never compares equal, one `up` too many is harmless.
+- One image id can have several digests in its repository (a release run again pushes a new index over the same image),
+  the first may be unsigned: every one is tried, 8 at most, the verified one is pinned.
 - Third-party images may change without approval: else every Dependabot bump needs a hand on the host. They are pinned
   to the digest found at install, if a registry is known to have it: under docker's containerd image store one built on
   the host has a digest too, and pinned to that a prune would lose it for good.

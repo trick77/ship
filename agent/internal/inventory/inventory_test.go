@@ -86,6 +86,7 @@ func TestListFixture(t *testing.T) {
 			StartedAt:  time.Date(2026, 12, 2, 10, 0, 3, 0, time.UTC),
 			Deployable: true, WorkingDir: "/srv/stacks/data",
 			ConfigFiles: []string{"/srv/stacks/data/compose.yaml", "/srv/stacks/data/compose.override.yaml"},
+			ConfigHash:  "77aa",
 		},
 		{
 			Project: "shop", Service: "web", Container: "shop-web-1", Replicas: 2,
@@ -100,6 +101,7 @@ func TestListFixture(t *testing.T) {
 			Deployable: true, WorkingDir: "/srv/stacks/shop",
 			ConfigFiles: []string{"/srv/stacks/shop/compose.yaml"},
 			EnvFiles:    []string{"/srv/stacks/shop/.env"},
+			ConfigHash:  "9f2c",
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -509,11 +511,11 @@ func TestFind(t *testing.T) {
 }
 
 func TestTargetJSON(t *testing.T) {
-	b, err := json.Marshal(Target{Project: "p", WorkingDir: "/srv/stacks/p", ConfigFiles: []string{"x"}})
+	b, err := json.Marshal(Target{Project: "p", WorkingDir: "/srv/stacks/p", ConfigFiles: []string{"x"}, ConfigHash: "9f2c"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := string(b); strings.Contains(s, "/srv/stacks") || strings.Contains(s, "digest") || !strings.Contains(s, `"deployable":false`) {
+	if s := string(b); strings.Contains(s, "/srv/stacks") || strings.Contains(s, "9f2c") || strings.Contains(s, "digest") || !strings.Contains(s, `"deployable":false`) {
 		t.Errorf("json = %s", s)
 	}
 }

@@ -122,7 +122,9 @@ A deploy:
 
 A failure before 6 leaves file and containers as they were. After 6 the new file stays: deploy the same version again
 (pulls what is missing, brings the installed file up once more), or another one, even when the release crashed at start.
-A version that is installed, every service of the file running and healthy, its last deploy `done`, is `done` at once.
+A version that is installed, every service of the file running and healthy, created from the config as it resolves now
+(an edited `.env` changes it), its last deploy `done`, is `done` at once. With a service that uses another's network, ipc
+or volumes (`service:x`, `volumes_from`) `up` runs every time.
 
 ### Checks
 
@@ -130,16 +132,18 @@ A version that is installed, every service of the file running and healthy, its 
   on ship's master, run for `<owner>/<repo>` on its master at the commit in the image's label. No setting turns it off.
 - Digest: what was verified is what the file names, a tag moved later changes nothing.
 - Labels, trusted only once the signature holds: version, image name, source repo, commit, compose file.
-- Rights: only what the new file asks for beyond the installed one needs approval. Free: images, commands, environment,
-  healthchecks, limits, the stack's own plain networks (at most `internal` and `labels` set) and volumes (at most
-  `labels`), read-only and other mounts of the stack's own files that no container can write to; dropping capabilities,
+- Rights: only what the new file asks for beyond the installed one needs approval. Free: images (a hook's too), commands,
+  environment, healthchecks, limits, the stack's own plain networks (at most `internal` and `labels` set) and volumes (at
+  most `labels`), read-only and other mounts of the stack's own files that no container can write to, `env_file` and
+  `label_file` from among them; dropping capabilities,
   ports, devices, `privileged`, and `network_mode`, `pid`, `ipc` or `userns_mode` that shared the host's (the first three
   also another container's). Needs approval: anything else, e.g. new `ports`, `cap_add`, `privileged`, `devices`, a mount
   from elsewhere, of the docker socket, of `.env` or another env file compose gets, an external network or another alias or
-  address on one, a subnet, `internal` dropped, Traefik labels added, changed or removed, Traefik labels a new image
-  brings along itself, hardening or isolation dropped (`network_mode: none`, `ipc: private`, `runtime`), `ulimits`,
-  `sysctls`, `logging` or `dns` changed or removed. Never: `build`, `extends`, `include` (looked up in the parsed YAML,
-  one document per file), a symlink in a path of the stack it newly uses.
+  address on one, a subnet, `internal` dropped, another network for a service that was on `internal` ones only, another
+  group in `user`, a hook changed in more than its image, Traefik labels added, changed or removed, Traefik labels a new
+  image, a hook's too, brings along itself, hardening or isolation dropped (`network_mode: none`, `ipc: private`,
+  `runtime`), `ulimits`, `sysctls`, `logging` or `dns` changed or removed. Never: `build`, `extends`, `include` (looked up
+  in the parsed YAML, one document per file), a symlink in a path of the stack it newly uses, approved or not.
 
 New rights fail the deploy; the error names the commit, the log lists them all. Approve by appending it to the marker,
 then deploy again:

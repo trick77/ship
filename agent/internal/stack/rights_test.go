@@ -112,6 +112,19 @@ func TestRights_service(t *testing.T) {
 		{"env_file outside kept", `"env_file":[{"path":"/etc/a"},{"path":"/etc/b"}]`, `"env_file":[{"path":"/etc/b"}]`, Report{}},
 		{"env_file outside plus another", `"env_file":[{"path":"/etc/a"}]`, `"env_file":[{"path":"/etc/a"},{"path":"/etc/b"}]`, needs("env_file")},
 
+		{"label_file new", ``, `"label_file":["/srv/stacks/p/l"]`, Report{Paths: []string{testDir + "/l"}}},
+		{"label_file outside", ``, `"label_file":["/etc/l"]`, needs("label_file")},
+		{"label_file outside, a string", ``, `"label_file":"/etc/l"`, needs("label_file")},
+		{"label_file gone", `"label_file":["/etc/l"]`, ``, Report{}},
+
+		{"hook image changed", `"pre_start":[{"image":"x:1@sha256:a","command":["c"]}],"pre_stop":[{"image":"y:1"}]`,
+			`"pre_start":[{"image":"x:2@sha256:b","command":["c"]}],"pre_stop":[{"image":"y:2"}]`, Report{}},
+		{"hook command changed", `"pre_start":[{"image":"x:1","command":["c"]}]`, `"pre_start":[{"image":"x:1","command":["d"]}]`,
+			needs("pre_start")},
+		{"hook privileged", `"post_start":[{"image":"x:1"}]`, `"post_start":[{"image":"x:2","privileged":true}]`, needs("post_start")},
+		{"hook new", ``, `"pre_stop":[{"image":"x:1"}]`, needs("pre_stop")},
+		{"second hook", `"pre_start":[{"image":"x:1"}]`, `"pre_start":[{"image":"x:1"},{"image":"x:1"}]`, needs("pre_start")},
+
 		{"read_only on", ``, `"read_only":true`, Report{}},
 		{"read_only off", `"read_only":true`, ``, needs("read_only")},
 		{"read_only false", `"read_only":true`, `"read_only":false`, needs("read_only")},
@@ -128,7 +141,14 @@ func TestRights_service(t *testing.T) {
 		{"security_opt other kept", `"security_opt":["label=x"]`, `"security_opt":["no-new-privileges","label=x"]`, Report{}},
 
 		{"user set", ``, `"user":"65532:65532"`, Report{}},
-		{"user root to non-root", `"user":"0:0"`, `"user":"65532"`, Report{}},
+		{"user root to non-root", `"user":"0"`, `"user":"65532"`, Report{}},
+		{"group to root's", `"user":"65532:65532"`, `"user":"65532:0"`, needs("user")},
+		{"group to another", `"user":"65532:65532"`, `"user":"65532:998"`, needs("user")},
+		{"group kept", `"user":"65532:65532"`, `"user":"1000:65532"`, Report{}},
+		{"group respelled", `"user":"0:0"`, `"user":"65532:root"`, Report{}},
+		{"group new", `"user":"65532"`, `"user":"65532:998"`, needs("user")},
+		{"group dropped", `"user":"65532:65532"`, `"user":"65532"`, needs("user")},
+		{"root's group from the image's", ``, `"user":"65532:0"`, needs("user")},
 		{"user non-root to another", `"user":"1"`, `"user":"2"`, Report{}},
 		{"user gone", `"user":"65532"`, ``, needs("user")},
 		{"user to 0", `"user":"65532"`, `"user":"0"`, needs("user")},
@@ -151,6 +171,12 @@ func TestRights_binds(t *testing.T) {
 	}
 	const ro = `,"read_only":true`
 	needs := func(what string) Report { return Report{Needs: []string{"service a: volume " + what}} }
+	// One inside the stack's dir is checked for symlinks all the same.
+	inside := func(source, target string) Report {
+		r := needs(source + ":" + target)
+		r.Paths = []string{source}
+		return r
+	}
 	data := testDir + "/data"
 	for _, tt := range []struct {
 		name, old, next string
@@ -159,24 +185,25 @@ func TestRights_binds(t *testing.T) {
 		{"below dir", "", bind(data, "/d", ""), Report{Paths: []string{data}}},
 		{"below dir read-only", "", bind(data+"/", "/d", ro), Report{Paths: []string{data}}},
 		{"$ in the name", "", bind(testDir+"/data/a$$b", "/d", ""), Report{Paths: []string{testDir + "/data/a$b"}}},
-		{"inside a writable one with $", bind(data+"$$", "/d", ""), bind(data+"$$/x", "/x", ro), needs(data + "$/x:/x")},
+		{"inside a writable one with $", bind(data+"$$", "/d", ""), bind(data+"$$/x", "/x", ro), inside(data+"$/x", "/x")},
 		{"kept", bind("/var/run/docker.sock", "/s", ""), bind("/var/run/docker.sock", "/s", ""), Report{}},
 		{"docker socket", "", bind("/var/run/docker.sock", "/s", ro), needs("/var/run/docker.sock:/s")},
 		{"sibling with dir's prefix", "", bind(testDir+"x", "/d", ro), needs(testDir + "x:/d")},
 		{"climbing out", "", bind(testDir+"/../q", "/d", ro), needs(testDir + "/../q:/d")},
 		{"dir itself", "", bind(testDir, "/d", ro), needs(testDir + ":/d")},
-		{".env", "", bind(testDir+"/.env", "/e", ro), needs(testDir + "/.env:/e")},
-		{"compose file", "", bind(testCompose, "/c", ro), needs(testCompose + ":/c")},
-		{"inside a writable one", bind(data, "/d", ""), bind(data, "/d", "") + "," + bind(data+"/x", "/x", ro), needs(data + "/x:/x")},
-		{"inside one writable until now", bind(data, "/d", ""), bind(data+"/x", "/x", ro), needs(data + "/x:/x")},
-		{"parent of a writable one", bind(data+"/x", "/x", ""), bind(data+"/x", "/x", "") + "," + bind(data, "/d", ro), needs(data + ":/d")},
-		{"a writable one again", bind(data, "/d", ""), bind(data, "/d", "") + "," + bind(data, "/e", ro), needs(data + ":/e")},
+		{".env", "", bind(testDir+"/.env", "/e", ro), inside(testDir+"/.env", "/e")},
+		{"compose file", "", bind(testCompose, "/c", ro), inside(testCompose, "/c")},
+		{"inside a writable one", bind(data, "/d", ""), bind(data, "/d", "") + "," + bind(data+"/x", "/x", ro), inside(data+"/x", "/x")},
+		{"inside a writable one, writable", bind(data, "/d", ""), bind(data, "/d", "") + "," + bind(data+"/x", "/x", ""), inside(data+"/x", "/x")},
+		{"inside one writable until now", bind(data, "/d", ""), bind(data+"/x", "/x", ro), inside(data+"/x", "/x")},
+		{"parent of a writable one", bind(data+"/x", "/x", ""), bind(data+"/x", "/x", "") + "," + bind(data, "/d", ro), inside(data, "/d")},
+		{"a writable one again", bind(data, "/d", ""), bind(data, "/d", "") + "," + bind(data, "/e", ro), inside(data, "/e")},
 		{"inside a read-only one", bind(data, "/d", ro), bind(data, "/d", ro) + "," + bind(data+"/x", "/x", ro), Report{Paths: []string{data + "/x"}}},
 		{"beside a writable one", bind(data, "/d", ""), bind(data, "/d", "") + "," + bind(data+"2", "/x", ro), Report{Paths: []string{data + "2"}}},
-		{"read-only to writable", bind(data, "/d", ro), bind(data, "/d", ""), needs(data + ":/d")},
-		{"read-only to writable elsewhere", bind(data, "/d", ro), bind(data, "/e", ""), needs(data + ":/e")},
-		{"writable inside a read-only one", bind(data, "/d", ro), bind(data, "/d", ro) + "," + bind(data+"/x", "/x", ""), needs(data + "/x:/x")},
-		{"writable parent of a read-only one", bind(data+"/x", "/x", ro), bind(data, "/d", ""), needs(data + ":/d")},
+		{"read-only to writable", bind(data, "/d", ro), bind(data, "/d", ""), inside(data, "/d")},
+		{"read-only to writable elsewhere", bind(data, "/d", ro), bind(data, "/e", ""), inside(data, "/e")},
+		{"writable inside a read-only one", bind(data, "/d", ro), bind(data, "/d", ro) + "," + bind(data+"/x", "/x", ""), inside(data+"/x", "/x")},
+		{"writable parent of a read-only one", bind(data+"/x", "/x", ro), bind(data, "/d", ""), inside(data, "/d")},
 		{"writable beside a read-only one", bind(data, "/d", ro), bind(data, "/d", ro) + "," + bind(data+"2", "/x", ""), Report{Paths: []string{data + "2"}}},
 		{"gone", bind("/etc", "/d", ""), "", Report{}},
 		{"unknown type", "", `{"type":"npipe","source":"x","target":"/x"}`, needs("x:/x")},
@@ -199,7 +226,49 @@ func TestRights_bindInsideAnotherServicesWritableOne(t *testing.T) {
 			{"type":"bind","source":"/srv/stacks/p/data/x","target":"/x","read_only":true}]}}}`),
 		Active: []string{"a"}, // b switched off counts all the same
 	}
-	check(t, rights(t, old, next), Report{Needs: []string{"service a: volume /srv/stacks/p/data/x:/x"}})
+	check(t, rights(t, old, next), Report{
+		Needs: []string{"service a: volume /srv/stacks/p/data/x:/x"}, Paths: []string{testDir + "/data/x"},
+	})
+}
+
+// A named volume can be a bind in disguise.
+func TestRights_volumeBindsHostPath(t *testing.T) {
+	const (
+		conf   = testDir + "/data/conf"
+		mount  = `{"type":"volume","source":"data","target":"/data","volume":{}}`
+		mountR = `{"type":"volume","source":"data","target":"/data","read_only":true}`
+		bindR  = `{"type":"bind","source":"/srv/stacks/p/data/conf","target":"/conf","read_only":true}`
+		bindW  = `{"type":"bind","source":"/srv/stacks/p/data/conf","target":"/conf"}`
+		device = `{"driver":"local","driver_opts":{"type":"none","o":"bind","device":"/srv/stacks/p/data/"}}`
+		nfs    = `{"driver":"local","driver_opts":{"type":"nfs","device":":/srv/stacks/p/data"}}`
+	)
+	in := func(a, b, def string) Input {
+		return Input{
+			Config: fmt.Appendf(nil, `{"services":{"a":{"volumes":[%s]},"b":{"volumes":[%s]}},"volumes":{"data":%s}}`, a, b, def),
+			Active: []string{"a", "b"},
+		}
+	}
+	needs := Report{Needs: []string{"service b: volume " + conf + ":/conf"}, Paths: []string{conf}}
+	free := Report{Paths: []string{conf}}
+	for _, tt := range []struct {
+		name      string
+		old, next Input
+		want      Report
+	}{
+		{"bind inside a writable volume", in(mount, "", device), in(mount, bindR, device), needs},
+		{"bind inside one writable until now", in(mount, "", device), in("", bindR, device), needs},
+		{"bind inside a read-only volume", in(mountR, "", device), in(mountR, bindR, device), free},
+		{"writable bind inside a read-only volume", in(mountR, "", device), in(mountR, bindW, device), needs},
+		{"a volume on no host path", in(mount, "", `null`), in(mount, bindW, `null`), free},
+		{"a volume elsewhere", in(mount, "", nfs), in(mount, bindW, nfs), free},
+		{"kept", in(mount, bindR, device), in(mount, bindR, device), Report{}},
+		{"newly mounted", in("", "", device), in(mount, "", device),
+			Report{Needs: []string{"service a: volume data:/data"}, Paths: []string{testDir + "/data"}}},
+		{"newly bound", in(mount, "", `null`), in(mount, "", device),
+			Report{Needs: []string{"volume data"}, Paths: []string{testDir + "/data"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) { check(t, rights(t, tt.old, tt.next), tt.want) })
+	}
 }
 
 // The other service's mount counts, not only the changed service's own.
@@ -211,24 +280,33 @@ func TestRights_writableInsideAnotherServicesReadOnlyOne(t *testing.T) {
 			{"type":"bind","source":"/srv/stacks/p/data/x","target":"/x"}]}}}`),
 		Active: []string{"a"},
 	}
-	check(t, rights(t, old, next), Report{Needs: []string{"service a: volume /srv/stacks/p/data/x:/x"}})
+	check(t, rights(t, old, next), Report{
+		Needs: []string{"service a: volume /srv/stacks/p/data/x:/x"}, Paths: []string{testDir + "/data/x"},
+	})
 }
 
 // Files compose reads itself, beside a bind of data mounted read-write.
 func TestRights_filesAContainerWrites(t *testing.T) {
 	const data = `"volumes":[{"type":"bind","source":"/srv/stacks/p/data","target":"/d"}]`
+	needs := func(what, file string) Report {
+		return Report{Needs: []string{what}, Paths: []string{testDir + "/data/" + file}}
+	}
 	for _, tt := range []struct {
 		name, oldBody, body, top string
 		want                     Report
 	}{
-		{"env_file inside", data, data + `,"env_file":[{"path":"data/x.env"}]`, ``, Report{Needs: []string{"service a: env_file"}}},
-		{"env_file inside one writable until now", data, `"env_file":[{"path":"data/x.env"}]`, ``, Report{Needs: []string{"service a: env_file"}}},
+		{"env_file inside", data, data + `,"env_file":[{"path":"data/x.env"}]`, ``, needs("service a: env_file", "x.env")},
+		{"env_file inside one writable until now", data, `"env_file":[{"path":"data/x.env"}]`, ``, needs("service a: env_file", "x.env")},
+		{"label_file inside", data, data + `,"label_file":["/srv/stacks/p/data/l"]`, ``, needs("service a: label_file", "l")},
+		{"label_file inside, a string", data, data + `,"label_file":"/srv/stacks/p/data/l"`, ``, needs("service a: label_file", "l")},
+		{"label_file inside kept", data + `,"label_file":"data/l"`, data + `,"label_file":["data/l","m"]`, ``,
+			Report{Paths: []string{testDir + "/m"}}},
 		{"env_file inside kept", data + `,"env_file":[{"path":"data/x.env"}]`, data + `,"env_file":[{"path":"data/x.env"},{"path":"b.env"}]`, ``,
 			Report{Paths: []string{testDir + "/b.env"}}},
 		{"env_file beside", data, data + `,"env_file":[{"path":"x.env"}]`, ``, Report{Paths: []string{testDir + "/x.env"}}},
-		{"secret inside", data, data, `"secrets":{"s":{"file":"/srv/stacks/p/data/s"}}`, Report{Needs: []string{"secret s"}}},
+		{"secret inside", data, data, `"secrets":{"s":{"file":"/srv/stacks/p/data/s"}}`, needs("secret s", "s")},
 		{"secret beside", data, data, `"secrets":{"s":{"file":"/srv/stacks/p/s"}}`, Report{Paths: []string{testDir + "/s"}}},
-		{"config inside", data, data, `"configs":{"c":{"file":"/srv/stacks/p/data/c"}}`, Report{Needs: []string{"config c"}}},
+		{"config inside", data, data, `"configs":{"c":{"file":"/srv/stacks/p/data/c"}}`, needs("config c", "c")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			check(t, rights(t, oneService(tt.oldBody, ""), oneService(tt.body, tt.top)), tt.want)
@@ -241,10 +319,13 @@ func TestRights_bindOverFilesComposeReads(t *testing.T) {
 	const (
 		envFile = `"env_file":[{"path":"/srv/stacks/p/conf/x.env"}]`
 		relEnv  = `"env_file":["conf/x.env"]`
+		labels  = `"label_file":["/srv/stacks/p/conf/l"]`
 		secret  = `"secrets":{"s":{"file":"/srv/stacks/p/conf/s"}}`
 		config  = `"configs":{"c":{"file":"/srv/stacks/p/conf/c"}}`
 	)
-	needs := func(source string) Report { return Report{Needs: []string{"service a: volume " + source + ":/d"}} }
+	needs := func(source string) Report {
+		return Report{Needs: []string{"service a: volume " + source + ":/d"}, Paths: []string{source}}
+	}
 	conf := testDir + "/conf"
 	for _, tt := range []struct {
 		name, source, more string
@@ -256,6 +337,10 @@ func TestRights_bindOverFilesComposeReads(t *testing.T) {
 		{"an env_file itself", conf + "/x.env", "", envFile, `"x-a":1`, needs(conf + "/x.env")},
 		{"parent of an env_file, read-only", conf, `,"read_only":true`, envFile, `"x-a":1`, Report{Paths: []string{conf}}},
 		{"beside an env_file", conf + "/x", "", envFile, `"x-a":1`, Report{Paths: []string{conf + "/x"}}},
+		{"parent of a label_file", conf, "", labels, `"x-a":1`, needs(conf)},
+		{"a label_file itself", conf + "/l", "", labels, `"x-a":1`, needs(conf + "/l")},
+		{"parent of a label_file, a string", conf, "", `"label_file":"conf/l"`, `"x-a":1`, needs(conf)},
+		{"beside a label_file", conf + "/l2", "", labels, `"x-a":1`, Report{Paths: []string{conf + "/l2"}}},
 		{"parent of a secret", conf, "", ``, secret, needs(conf)},
 		{"a secret itself", conf + "/s", "", ``, secret, needs(conf + "/s")},
 		{"beside a secret", conf + "/s2", "", ``, secret, Report{Paths: []string{conf + "/s2"}}},
@@ -284,13 +369,15 @@ func TestRights_parentOfComposeFile(t *testing.T) {
 		want            Report
 	}{
 		{"bind", `"volumes":[{"type":"bind","source":"/srv/stacks/p/conf","target":"/c"}]`, ``,
-			Report{Needs: []string{"service a: volume /srv/stacks/p/conf:/c"}}},
+			Report{Needs: []string{"service a: volume /srv/stacks/p/conf:/c"}, Paths: []string{testDir + "/conf"}}},
 		{"bind read-only", `"volumes":[{"type":"bind","source":"/srv/stacks/p/conf/app","target":"/c","read_only":true}]`, ``,
-			Report{Needs: []string{"service a: volume /srv/stacks/p/conf/app:/c"}}},
+			Report{Needs: []string{"service a: volume /srv/stacks/p/conf/app:/c"}, Paths: []string{testDir + "/conf/app"}}},
 		{"bind beside", `"volumes":[{"type":"bind","source":"/srv/stacks/p/conf/app2","target":"/c"}]`, ``,
 			Report{Paths: []string{testDir + "/conf/app2"}}},
-		{"env_file", `"env_file":[{"path":"conf"}]`, ``, Report{Needs: []string{"service a: env_file"}}},
-		{"secret", ``, `"secrets":{"s":{"file":"/srv/stacks/p/conf"}}`, Report{Needs: []string{"secret s"}}},
+		{"env_file", `"env_file":[{"path":"conf"}]`, ``,
+			Report{Needs: []string{"service a: env_file"}, Paths: []string{testDir + "/conf"}}},
+		{"secret", ``, `"secrets":{"s":{"file":"/srv/stacks/p/conf"}}`,
+			Report{Needs: []string{"secret s"}, Paths: []string{testDir + "/conf"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Rights(oneService(``, ""), oneService(tt.body, tt.top), Stack{Project: "p", Dir: testDir, ComposeFile: compose})
@@ -307,7 +394,9 @@ func TestRights_envFiles(t *testing.T) {
 	bind := func(source, more string) string {
 		return fmt.Sprintf(`"volumes":[{"type":"bind","source":%q,"target":"/x"%s}]`, source, more)
 	}
-	needs := func(source string) Report { return Report{Needs: []string{"service a: volume " + source + ":/x"}} }
+	needs := func(source string) Report {
+		return Report{Needs: []string{"service a: volume " + source + ":/x"}, Paths: []string{source}}
+	}
 	const ro = `,"read_only":true`
 	for _, tt := range []struct {
 		name, body, top string
@@ -318,7 +407,8 @@ func TestRights_envFiles(t *testing.T) {
 		{"parent", bind(testDir+"/env", ro), ``, needs(testDir + "/env")},
 		{".env still", bind(testDir+"/.env", ro), ``, needs(testDir + "/.env")},
 		{"beside", bind(testDir+"/env2", ro), ``, Report{Paths: []string{testDir + "/env2"}}},
-		{"secret", ``, `"secrets":{"s":{"file":"/srv/stacks/p/prod.env"}}`, Report{Needs: []string{"secret s"}}},
+		{"secret", ``, `"secrets":{"s":{"file":"/srv/stacks/p/prod.env"}}`,
+			Report{Needs: []string{"secret s"}, Paths: []string{testDir + "/prod.env"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := testStack
@@ -387,6 +477,21 @@ func TestRights_topLevel(t *testing.T) {
 			`"networks":{"default":{"name":"p_default"}}`, Report{}},
 		{"default network of another name joined", ``, `"networks":{"default":{"name":"q"}}`, `"networks":{"default":null}`,
 			`"networks":{"default":{"name":"q"}}`, needs("service a: network default")},
+		{"internal network left for another", onN, `"networks":{"n":{"internal":true}}`, `"networks":{"m":null}`,
+			`"networks":{"n":{"internal":true},"m":{"name":"p_m"}}`, needs("service a: network m")},
+		{"another beside the internal network", onN, `"networks":{"n":{"internal":true}}`, `"networks":{"n":null,"m":null}`,
+			`"networks":{"n":{"internal":true},"m":null}`, needs("service a: network m")},
+		{"internal network left for the default", onN, `"networks":{"n":{"internal":true}}`, `"networks":{"default":null}`,
+			`"networks":{"default":{"name":"p_default","ipam":{}}}`, needs("service a: network default")},
+		{"internal network dropped", onN, `"networks":{"n":{"internal":true}}`, ``, ``, needs("service a: network default")},
+		{"internal default undefined now", `"networks":{"default":null}`, `"networks":{"default":{"internal":true}}`,
+			`"networks":{"default":null}`, ``, needs("service a: network default")},
+		{"internal network left for an internal one", onN, `"networks":{"n":{"internal":true}}`, `"networks":{"m":null}`,
+			`"networks":{"m":{"internal":true}}`, Report{}},
+		{"on another beside the internal one before", `"networks":{"n":null,"m":null}`, `"networks":{"n":{"internal":true},"m":null}`,
+			`"networks":{"n":null,"default":null}`, `"networks":{"n":{"internal":true}}`, Report{}},
+		{"internal network left for none", onN, `"networks":{"n":{"internal":true}}`, `"network_mode":"none"`, ``,
+			needs("service a: network_mode")},
 		{"network gone", ``, `"networks":{"n":{"external":true}}`, ``, ``, Report{}},
 
 		{"own volume", ``, ``, volV, `"volumes":{"v":{"name":"p_v"}}`, Report{}},
@@ -405,11 +510,13 @@ func TestRights_topLevel(t *testing.T) {
 
 		{"secret inside", ``, ``, ``, `"secrets":{"s":{"file":"/srv/stacks/p/s"}}`, Report{Paths: []string{testDir + "/s"}}},
 		{"secret outside", ``, ``, ``, `"secrets":{"s":{"file":"/etc/shadow"}}`, needs("secret s")},
-		{"secret .env", ``, ``, ``, `"secrets":{"s":{"file":"/srv/stacks/p/.env"}}`, needs("secret s")},
+		{"secret .env", ``, ``, ``, `"secrets":{"s":{"file":"/srv/stacks/p/.env"}}`,
+			Report{Needs: []string{"secret s"}, Paths: []string{testDir + "/.env"}}},
 		{"secret from the environment", ``, ``, ``, `"secrets":{"s":{"environment":"X"}}`, needs("secret s")},
 		{"secret kept", ``, `"secrets":{"s":{"file":"/etc/s"}}`, ``, `"secrets":{"s":{"file":"/etc/s"}}`, Report{}},
 		{"config inside", ``, ``, ``, `"configs":{"c":{"file":"/srv/stacks/p/c"}}`, Report{Paths: []string{testDir + "/c"}}},
-		{"config is the compose file", ``, ``, ``, `"configs":{"c":{"file":"/srv/stacks/p/compose.yaml"}}`, needs("config c")},
+		{"config is the compose file", ``, ``, ``, `"configs":{"c":{"file":"/srv/stacks/p/compose.yaml"}}`,
+			Report{Needs: []string{"config c"}, Paths: []string{testCompose}}},
 		{"config content", ``, ``, ``, `"configs":{"c":{"content":"x"}}`, needs("config c")},
 
 		{"x- key", ``, ``, ``, `"x-any":1`, Report{}},

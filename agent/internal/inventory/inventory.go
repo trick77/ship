@@ -40,6 +40,7 @@ const (
 	labelWorkingDir  = "com.docker.compose.project.working_dir"
 	labelConfigFiles = "com.docker.compose.project.config_files"
 	labelEnvFiles    = "com.docker.compose.project.environment_file"
+	labelConfigHash  = "com.docker.compose.config-hash"
 	labelVersion     = "org.opencontainers.image.version"
 	labelRevision    = "org.opencontainers.image.revision"
 )
@@ -67,6 +68,9 @@ type Target struct {
 	WorkingDir  string   `json:"-"`
 	ConfigFiles []string `json:"-"`
 	EnvFiles    []string `json:"-"`
+
+	// ConfigHash is compose's hash of the config the container was created from, as `compose config --hash` prints it.
+	ConfigHash string `json:"-"`
 }
 
 // Reader lists the compose services of the host.
@@ -255,6 +259,7 @@ func (r Reader) target(g []container, images map[string]Image) Target {
 		WorkingDir:  cleanPath(l[labelWorkingDir]),
 		ConfigFiles: cleanList(l[labelConfigFiles]),
 		EnvFiles:    cleanList(l[labelEnvFiles]),
+		ConfigHash:  l[labelConfigHash],
 	}
 	if c.State.Health != nil {
 		t.Health = c.State.Health.Status
