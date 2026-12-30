@@ -2,11 +2,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"github.com/trick77/ship/agent/internal/deploy"
 	"github.com/trick77/ship/agent/internal/docker"
 	"github.com/trick77/ship/agent/internal/inventory"
+	"github.com/trick77/ship/agent/internal/stack"
 	"github.com/trick77/ship/kit/env"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
@@ -26,14 +30,87 @@ import (
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe the running agent's /healthz and exit")
+	read := flag.Bool("compose-read", false, "in a helper container: print the compose files named as JSON and exit")
+	paths := flag.Bool("compose-paths", false, "in a helper container: print which paths below a root hold a symlink and exit")
+	write := flag.Bool("compose-write", false, "in a helper container: replace a compose file by stdin and exit")
 	flag.Parse()
-	if *healthcheck {
+	// The helpers get none of the agent's environment: before any config is loaded.
+	switch {
+	case *healthcheck:
 		os.Exit(httpx.Healthcheck(httpx.LocalURL(probeAddr(os.Getenv), "/healthz")))
+	case *read:
+		os.Exit(exit(composeRead(flag.Args(), os.Stdout), os.Stderr))
+	case *paths:
+		os.Exit(exit(composePaths(flag.Args(), os.Stdout), os.Stderr))
+	case *write:
+		os.Exit(exit(composeWrite(flag.Args(), os.Stdin), os.Stderr))
 	}
 	if err := serve(); err != nil {
 		slog.Error("agent failed", logging.Err(err))
 		os.Exit(1)
 	}
+}
+
+// exit prints a helper command's error and returns its exit code. A changed file has its own: the deploy tells it from
+// a failed write.
+func exit(err error, stderr io.Writer) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, stack.ErrChanged):
+		_, _ = fmt.Fprintln(stderr, "compose.yaml changed")
+		return deploy.ExitChanged
+	}
+	_, _ = fmt.Fprintln(stderr, err)
+	return 1
+}
+
+// composeRead prints the files at paths as a JSON array of deploy.File.
+func composeRead(paths []string, stdout io.Writer) error {
+	files := make([]deploy.File, 0, len(paths))
+	for _, p := range paths {
+		b, symlink, err := stack.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		files = append(files, deploy.File{Path: p, Symlink: symlink, Content: b})
+	}
+	return json.NewEncoder(stdout).Encode(files)
+}
+
+// composePaths prints those of the paths after the root, args[0], that have a symlink from the root down.
+func composePaths(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("compose-paths: no root")
+	}
+	links, err := stack.Symlinks(args[0], args[1:])
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if _, err := fmt.Fprintln(stdout, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// composeWrite replaces the one file named by what follows stdin's first line, the hex sha256 of the content the
+// caller read before.
+func composeWrite(args []string, stdin io.Reader) error {
+	if len(args) != 1 {
+		return fmt.Errorf("compose-write: %d files, want 1", len(args))
+	}
+	// One byte past what WriteFile takes: a longer input fails there instead of being cut.
+	b, err := io.ReadAll(io.LimitReader(stdin, sha256.Size*2+1+stack.MaxFile+1))
+	if err != nil {
+		return err
+	}
+	sum, next, ok := bytes.Cut(b, []byte("\n"))
+	if !ok || len(sum) != sha256.Size*2 {
+		return errors.New("compose-write: stdin does not start with a sha256 line")
+	}
+	return stack.WriteFile(args[0], string(sum), next)
 }
 
 // probeAddr is the address the server listens on, read as config.Load does. That alone: another setting's fault must

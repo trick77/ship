@@ -1,0 +1,778 @@
+package deploy
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/agent/internal/docker"
+	"github.com/trick77/ship/agent/internal/inventory"
+	"github.com/trick77/ship/agent/internal/stack"
+)
+
+const (
+	appName  = "ghcr.io/owner/app"
+	webName  = "ghcr.io/owner/app-web"
+	revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	stackDir = "/srv/stacks/p"
+	diskFile = stackDir + "/compose.yaml"
+)
+
+// releaseFile is the compose file release 1.2.3 carries. Its values are JSON, for resolveFile.
+const releaseFile = `services:
+  app:
+    image: "ghcr.io/owner/app:latest"
+    labels: {"ship.deploy": "true"}
+  web:
+    image: "ghcr.io/owner/app-web:latest"
+  db:
+    image: "postgres:17"
+  debug:
+    image: "busybox:1"
+    profiles: ["debug"]
+`
+
+func digestOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func composeLabelOf(t *testing.T, file string) string {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	if _, err := w.Write([]byte(file)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
+
+// resolveFile is `compose config` for a file of the shape above: every line of a service is "key: <JSON value>".
+func resolveFile(file []byte, allProfiles bool) (string, []string) {
+	services := map[string]map[string]json.RawMessage{}
+	name := ""
+	for line := range strings.Lines(string(file)) {
+		line = strings.ReplaceAll(strings.TrimRight(line, "\n"), "${TAG}", "latest")
+		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		switch {
+		case strings.HasPrefix(line, "    "):
+			services[name][key] = json.RawMessage(strings.TrimSpace(value))
+		case strings.HasPrefix(line, "  "):
+			name = key
+			services[name] = map[string]json.RawMessage{}
+		}
+	}
+	if !allProfiles {
+		maps.DeleteFunc(services, func(_ string, s map[string]json.RawMessage) bool { return s["profiles"] != nil })
+	}
+	b, err := json.Marshal(map[string]any{"name": "p", "services": services})
+	if err != nil {
+		return "broken fixture: " + err.Error(), nil
+	}
+	return string(b), slices.Sorted(maps.Keys(services))
+}
+
+// host is a docker host with one managed stack, p, at release 1.0.0, and a registry holding 1.2.3.
+type host struct {
+	t      *testing.T
+	d      *fakeDocker
+	disk   []byte
+	images map[string]inventory.Image // what docker image inspect answers, by ref
+	list   []inventory.Target
+	after  inventory.Target
+	finds  int
+	logBuf bytes.Buffer
+}
+
+func (h *host) Find(context.Context, string, string) (inventory.Target, bool, error) {
+	h.finds++
+	if h.finds == 1 {
+		return h.list[0], true, nil
+	}
+	return h.after, true, nil
+}
+
+func (h *host) List(context.Context) ([]inventory.Target, error) { return h.list, nil }
+
+// publish puts version 1.2.3 of image name in the registry.
+func (h *host) publish(name string, labels map[string]string) {
+	img := inventory.Image{ID: "sha256:id-" + name, RepoDigests: []string{
+		"mirror.local/x@" + digestOf("mirror"), name + "@" + digestOf(name)}}
+	img.Config.Labels = map[string]string{
+		versionLabel: "1.2.3", revisionLabel: revision, sourceLabel: "https://github.com/Owner/App", imageLabel: name,
+		composeLabel: composeLabelOf(h.t, releaseFile),
+	}
+	maps.Copy(img.Config.Labels, labels)
+	h.images[name+":1.2.3"] = img
+	h.images[name+"@"+digestOf(name)] = img
+}
+
+// relabel sets a label of both own images.
+func (h *host) relabel(label, value string) {
+	h.publish(appName, map[string]string{label: value})
+	h.publish(webName, map[string]string{label: value})
+}
+
+// carries makes both images carry file.
+func (h *host) carries(file string) { h.relabel(composeLabel, composeLabelOf(h.t, file)) }
+
+func pinTo(version string) func(name string) string {
+	return func(name string) string { return name + ":" + version + "@" + digestOf(name) }
+}
+
+func newHost(t *testing.T) *host {
+	t.Helper()
+	h := &host{t: t, images: map[string]inventory.Image{}}
+	old := pinTo("1.0.0")
+	h.disk = stack.Append(stack.Pin([]byte(releaseFile), map[string]string{
+		appName + ":latest": old(appName), webName + ":latest": old(webName),
+	}), "owner/app", "1.0.0")
+	service := func(name, image, version string) inventory.Target {
+		tg := target("p")
+		tg.Service, tg.Image, tg.Version, tg.State = name, image, version, "running"
+		return tg
+	}
+	h.list = []inventory.Target{
+		service("app", old(appName), "1.0.0"), service("web", old(webName), "1.0.0"), service("db", "postgres:17", "17"),
+	}
+	h.after = targetAfter("p")
+	h.publish(appName, nil)
+	h.publish(webName, nil)
+	h.images["postgres:17"] = inventory.Image{ID: "sha256:pg", RepoDigests: []string{"postgres@" + digestOf("postgres")}}
+
+	h.d = &fakeDocker{steps: map[string]step{
+		"ps": reply("", nil), "up": reply("started\n", nil), "pull": reply("pulled\n", nil), "verify": reply("[{}]", nil),
+		"paths": reply("", nil), "rm": reply("", nil),
+		"read": func(ctx context.Context, args []string) (docker.Output, error) {
+			return reads(string(h.disk))(ctx, args)
+		},
+		"config": func(ctx context.Context, args []string) (docker.Output, error) {
+			file, _ := ctx.Value(stdinKey{}).([]byte)
+			if file == nil {
+				file = h.disk
+			}
+			config, services := resolveFile(file, slices.Contains(args, "--profile"))
+			if slices.Contains(args, "--services") {
+				config = strings.Join(services, "\n")
+			}
+			return docker.Output{Stdout: []byte(config)}, nil
+		},
+		"inspect": func(_ context.Context, args []string) (docker.Output, error) {
+			img, ok := h.images[args[len(args)-1]]
+			if !ok {
+				return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "No such image"}
+			}
+			b, err := json.Marshal([]inventory.Image{img})
+			return docker.Output{Stdout: b}, err
+		},
+		"write": func(ctx context.Context, _ []string) (docker.Output, error) {
+			sum, next, _ := bytes.Cut(ctx.Value(stdinKey{}).([]byte), []byte("\n"))
+			if now := sha256.Sum256(h.disk); hex.EncodeToString(now[:]) != string(sum) {
+				return docker.Output{}, &docker.ExitError{Code: ExitChanged, Stderr: "compose.yaml changed"}
+			}
+			h.disk = bytes.Clone(next)
+			return docker.Output{}, nil
+		},
+	}}
+	return h
+}
+
+func (h *host) runner(ctx context.Context) *Runner {
+	return New(ctx, Options{
+		Docker: h.d, Inventory: h, HelperImage: "sha256:agent", Socket: "/run/docker.sock", WaitTimeout: 90 * time.Second,
+		DockerLogin: "/root/login.json", Log: slog.New(slog.NewTextHandler(&h.logBuf, nil)),
+	})
+}
+
+func (h *host) deploy() Deploy {
+	h.t.Helper()
+	return run(h.t, h.runner(h.t.Context()), Request{Project: "p", Service: "app", ExpectVersion: "v1.2.3"})
+}
+
+// untouched fails the test unless the run failed with want and left file and containers alone.
+func (h *host) untouched(got Deploy, want string) {
+	h.t.Helper()
+	if got.State != Failed || !strings.Contains(got.Error, want) {
+		h.t.Errorf("got %s %q, want an error with %q", got.State, got.Error, want)
+	}
+	if w, up, tag := h.d.called("write"), h.d.called("up"), h.d.called("tag"); len(w)+len(up)+len(tag) != 0 {
+		h.t.Errorf("write %v, up %v, tag %v", w, up, tag)
+	}
+}
+
+// installedFile is what a deploy of 1.2.3 leaves on disk.
+func installedFile() []byte {
+	pin := pinTo("1.2.3")
+	return stack.Append(stack.Pin([]byte(releaseFile), map[string]string{
+		appName + ":latest": pin(appName), webName + ":latest": pin(webName),
+		"postgres:17": "postgres:17@" + digestOf("postgres"),
+	}), "owner/app", "1.2.3")
+}
+
+func TestUnmanagedReadsOnce(t *testing.T) {
+	d := &fakeDocker{steps: happySteps()}
+	got := run(t, newRunner(t, d, newFinder(), nil), Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"})
+	if got.State != Done {
+		t.Fatalf("got %+v", got)
+	}
+	var order []string
+	for _, c := range d.calls {
+		order = append(order, kind(c.args))
+	}
+	if want := []string{"ps", "read", "config", "id", "pull", "inspect", "up"}; !slices.Equal(order, want) {
+		t.Fatalf("calls = %v, want %v", order, want)
+	}
+	if up := d.called("up")[0]; !slices.Contains(up, "--no-deps") || up[len(up)-1] != "app" {
+		t.Fatalf("up = %v", up)
+	}
+}
+
+func TestManagedDeploy(t *testing.T) {
+	h := newHost(t)
+	before := bytes.Clone(h.disk)
+	got := h.deploy()
+	if got.State != Done || got.After != (Snapshot{"sha256:new", "sha256:d-new", "1.2.3"}) {
+		t.Fatalf("got %+v", got)
+	}
+	want := installedFile()
+	if !bytes.Equal(h.disk, want) {
+		t.Fatalf("installed\n%s\nwant\n%s", h.disk, want)
+	}
+	body, m, ok, err := stack.Parse(h.disk)
+	if !ok || err != nil || !m.Intact(body) || m.Version != "1.2.3" || m.Repo != "owner/app" {
+		t.Fatalf("marker = %+v, %v, %v", m, ok, err)
+	}
+
+	var order []string
+	for _, c := range h.d.calls {
+		k := kind(c.args)
+		switch {
+		case k == "write":
+			sum := sha256.Sum256(before)
+			if string(c.stdin) != hex.EncodeToString(sum[:])+"\n"+string(want) {
+				t.Errorf("write's stdin = %q", c.stdin)
+			}
+		case slices.Contains(c.args, "-f") && slices.Contains(c.args, "-") != (c.stdin != nil):
+			t.Errorf("stdin and args differ: %v", c.args)
+		case c.stdin != nil:
+			k += "<"
+		}
+		order = append(order, k)
+	}
+	if want := []string{
+		"ps", "read",
+		"pull", "inspect", "inspect", "verify", // app
+		"pull", "inspect", "inspect", "verify", // web
+		"config<",                                // draft
+		"config", "config", "config<", "config<", // rights: installed, draft
+		"pull<", "inspect", // third-party
+		"config<", // final
+		"write", "read", "up",
+	}; !slices.Equal(order, want) {
+		t.Fatalf("calls = %v\nwant    %v", order, want)
+	}
+
+	pulls := h.d.called("pull")
+	if p := pulls[0]; !slices.Equal(p[len(p)-2:], []string{"pull", appName + ":1.2.3"}) || slices.Contains(p, "compose") {
+		t.Errorf("own pull = %v", p)
+	}
+	if p := pulls[2]; !slices.Equal(p[len(p)-4:], []string{"pull", "--policy", "missing", "--ignore-buildable"}) {
+		t.Errorf("third-party pull = %v", p)
+	}
+	up := h.d.called("up")[0]
+	if i := slices.Index(up, "compose"); !slices.Equal(up[i:], []string{
+		"compose", "-p", "p", "--project-directory", stackDir, "-f", diskFile,
+		"up", "-d", "--wait", "--wait-timeout", "90", "--remove-orphans", "--pull", "never",
+	}) {
+		t.Errorf("up = %v", up)
+	}
+	// Every helper's name is its own: one still being removed must not block the next.
+	names := map[string]bool{}
+	for _, c := range h.d.calls {
+		if c.args[0] != "run" {
+			continue
+		}
+		if names[c.args[3]] {
+			t.Errorf("helper name %s used twice", c.args[3])
+		}
+		names[c.args[3]] = true
+		// The login goes to pulls and the signature check only.
+		if k := kind(c.args); strings.Contains(strings.Join(c.args, " "), "/root/login.json") != (k == "pull" || k == "verify") {
+			t.Errorf("%s: login mount in %v", k, c.args)
+		}
+	}
+	if strings.Contains(got.Log, `"services"`) {
+		t.Errorf("the config is in the log: %s", got.Log)
+	}
+}
+
+func TestManagedRefusals(t *testing.T) {
+	refuse := func(name string, change func(h *host, req *Request), want string) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			req := Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"}
+			change(h, &req)
+			h.untouched(run(t, h.runner(t.Context()), req), want)
+			if n := len(h.d.called("pull")) + len(h.d.called("config")); n != 0 {
+				t.Errorf("%d helpers ran past the refusal", n)
+			}
+		})
+	}
+	refuse("two files", func(h *host, _ *Request) {
+		h.list[0].ConfigFiles = []string{diskFile, stackDir + "/prod.yaml"}
+	}, "one compose file")
+	refuse("symlink", func(h *host, _ *Request) {
+		h.d.steps["read"] = func(context.Context, []string) (docker.Output, error) {
+			b, err := json.Marshal([]File{{Path: diskFile, Symlink: true, Content: h.disk}})
+			return docker.Output{Stdout: b}, err
+		}
+	}, "symlink")
+	refuse("malformed marker", func(h *host, _ *Request) {
+		h.disk = []byte("services: {}\n# ship-agent: nope\n")
+	}, "compose.yaml: malformed ship-agent line")
+	refuse("local changes", func(h *host, _ *Request) {
+		h.disk = bytes.Replace(h.disk, []byte("busybox:1"), []byte("busybox:2"), 1)
+	}, "compose.yaml has local changes")
+	for _, v := range []string{"", "latest", "1.2", "1.2.3-rc1", "1.2.3\n"} {
+		refuse(fmt.Sprintf("version %q", v), func(_ *host, req *Request) { req.ExpectVersion = v },
+			"a managed stack deploys an exact version (expect_version)")
+	}
+	refuse("own stack", func(h *host, _ *Request) { h.list[2].Reason = inventory.ReasonSelf }, "does not deploy its own stack")
+	refuse("foreign image", func(h *host, _ *Request) { h.list[0].Image = "ghcr.io/owner/application:1" }, "not an image of owner/app")
+}
+
+func TestManagedReadFails(t *testing.T) {
+	h := newHost(t)
+	h.d.steps["read"] = reply("", &docker.ExitError{Code: 1, Stderr: "permission denied"})
+	h.untouched(h.deploy(), "compose file: exit status 1: permission denied")
+}
+
+// A line set by hand has no hash: the first deploy takes the file over.
+func TestManagedFirstDeploy(t *testing.T) {
+	h := newHost(t)
+	h.disk = []byte(releaseFile + "\n# ship-agent: Owner/App\n")
+	h.list[0].Image = appName + ":latest"
+	if got := h.deploy(); got.State != Done || !bytes.Equal(h.disk, installedFile()) {
+		t.Fatalf("got %+v, installed\n%s", got, h.disk)
+	}
+}
+
+func TestManagedAlreadyInstalled(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		last   State // of the project's previous run, "" none
+		change func(h *host)
+		wantUp bool
+	}{
+		{"runs", Done, func(*host) {}, false},
+		{"healthy", Done, func(h *host) { h.list[1].Health = "healthy" }, false},
+		{"unhealthy", Done, func(h *host) { h.list[1].Health = "unhealthy" }, true},
+		{"another image still old", Done, func(h *host) { h.list[1].Version = "1.0.0" }, true},
+		{"stopped", Done, func(h *host) { h.list[1].State = "exited" }, true},
+		{"last run failed", Failed, func(*host) {}, true},
+		{"no run known", "", func(*host) {}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			h.disk = installedFile()
+			h.list[0].Version, h.list[1].Version = "1.2.3", "1.2.3"
+			tc.change(h)
+			r := h.runner(t.Context())
+			if tc.last != "" {
+				r.add(&Deploy{ID: "before", Project: "p", State: tc.last})
+			}
+			r.add(&Deploy{ID: "other", Project: "q", State: Failed})
+			got := run(t, r, Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"})
+			if got.State != Done || len(h.d.called("up")) == 1 != tc.wantUp {
+				t.Fatalf("got %+v, up %v", got, h.d.called("up"))
+			}
+			if n := len(h.d.called("write")) + len(h.d.called("pull")); n != 0 {
+				t.Errorf("%d pulls and writes", n)
+			}
+			if !tc.wantUp && (got.After.ImageID != "sha256:old" || got.Log != "release 1.2.3 already installed\n") {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestManagedUntrustedRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(h *host)
+		want   string
+	}{
+		{"unsigned", func(h *host) {
+			h.d.steps["verify"] = reply("", &docker.ExitError{Code: 1, Stderr: "Error:\nno signatures found"})
+		}, appName + "@" + digestOf(appName) + ": signature: exit status 1: no signatures found"},
+		{"only the first signed", func(h *host) {
+			h.d.steps["verify"] = func(_ context.Context, args []string) (docker.Output, error) {
+				if strings.HasPrefix(args[len(args)-1], webName+"@") {
+					return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "no signatures found"}
+				}
+				return docker.Output{}, nil
+			}
+		}, webName + "@" + digestOf(webName) + ": signature: "},
+		{"pull fails", func(h *host) {
+			h.d.steps["pull"] = reply("", &docker.ExitError{Code: 1, Stderr: "manifest unknown"})
+		}, "pull " + appName + ":1.2.3: exit status 1: manifest unknown"},
+		{"no digest of its own repository", func(h *host) {
+			img := h.images[appName+":1.2.3"]
+			img.RepoDigests = img.RepoDigests[:1]
+			h.images[appName+":1.2.3"] = img
+		}, "no registry digest"},
+		{"version", func(h *host) { h.relabel(versionLabel, "1.2.2") }, `version label "1.2.2", expected "1.2.3"`},
+		{"name", func(h *host) { h.relabel(imageLabel, webName) }, "image label"},
+		{"source", func(h *host) { h.relabel(sourceLabel, "https://github.com/evil/app") }, "source label"},
+		{"source elsewhere", func(h *host) { h.relabel(sourceLabel, "https://example.com/Owner/App") }, "source label"},
+		{"revision", func(h *host) { h.relabel(revisionLabel, "--help") }, "revision label"},
+		{"revisions differ", func(h *host) {
+			h.publish(webName, map[string]string{revisionLabel: strings.Repeat("b", 40)})
+		}, "was built from " + strings.Repeat("b", 40)},
+		{"no compose label", func(h *host) { h.relabel(composeLabel, "") },
+			"image " + appName + ":1.2.3 carries no compose file (released before ship wrote it)"},
+		{"broken compose label", func(h *host) { h.relabel(composeLabel, "%%%") }, "compose label"},
+		{"compose files differ", func(h *host) {
+			h.publish(webName, map[string]string{composeLabel: composeLabelOf(h.t, releaseFile+"# x\n")})
+		}, "another compose file"},
+		{"payload with a marker", func(h *host) {
+			h.carries(releaseFile + "# ship-agent: owner/app\n")
+		}, "carries a ship-agent line itself"},
+		{"payload with extends", func(h *host) {
+			h.carries(releaseFile + "    extends: {}\n")
+		}, "not supported in a managed stack: line 12: extends"},
+		{"own image not latest", func(h *host) {
+			h.carries(strings.Replace(releaseFile, "app-web:latest", "app-web:1.1.0", 1))
+		}, "own image " + webName + ":1.1.0: want :latest"},
+		{"own image behind a variable", func(h *host) {
+			h.carries(strings.Replace(releaseFile, "app-web:latest", "app-web:${TAG}", 1))
+		}, "service web: own image " + webName + ":latest is not pinned"},
+		{"no deployable service", func(h *host) {
+			h.carries(strings.Replace(releaseFile, `"true"`, `"false"`, 1))
+		}, "ship.deploy=true on no service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			tc.change(h)
+			h.untouched(h.deploy(), tc.want)
+		})
+	}
+}
+
+func TestManagedRightsNeedApproval(t *testing.T) {
+	file := strings.Replace(releaseFile, "  web:\n", "    cap_add: [\"NET_ADMIN\"]\n  web:\n", 1)
+	allow := func(h *host, commit string) {
+		h.disk = append(bytes.TrimSuffix(h.disk, []byte("\n")), " allow "+commit+"\n"...)
+	}
+	t.Run("none", func(t *testing.T) {
+		h := newHost(t)
+		h.carries(file)
+		got := h.deploy()
+		h.untouched(got, `new rights need approval on the host: append " allow `+revision+`" to the last line of `+
+			diskFile+" (service app: cap_add")
+		if !strings.Contains(got.Log, "\nservice app: cap_add\n") {
+			t.Errorf("log = %q", got.Log)
+		}
+	})
+	t.Run("another commit", func(t *testing.T) {
+		h := newHost(t)
+		h.carries(file)
+		other := strings.Repeat("b", 40)
+		allow(h, other)
+		h.untouched(h.deploy(), `replace " allow `+other+`" by " allow `+revision+`" in the last line of `)
+	})
+	t.Run("approved", func(t *testing.T) {
+		h := newHost(t)
+		h.carries(file)
+		allow(h, revision)
+		if got := h.deploy(); got.State != Done {
+			t.Fatalf("got %+v", got)
+		}
+		if _, m, ok, err := stack.Parse(h.disk); !ok || err != nil || m.Allow != "" || m.Version != "1.2.3" {
+			t.Fatalf("marker = %+v, %v, %v", m, ok, err)
+		}
+		if !strings.Contains(string(h.disk), "NET_ADMIN") {
+			t.Fatalf("installed\n%s", h.disk)
+		}
+	})
+}
+
+func TestApprovalNamesTheFirst(t *testing.T) {
+	m := &managedRun{file: diskFile}
+	err := m.approval([]string{"a", "b", "c", "d", "e"}, revision)
+	if !strings.HasSuffix(err.Error(), "(a, b, c, 2 more in the log)") {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedDraftRefused(t *testing.T) {
+	bind := strings.Replace(releaseFile, "  web:\n", `    volumes: [{"type": "bind", "source": "`+stackDir+
+		`/conf", "target": "/conf", "read_only": true}]`+"\n  web:\n", 1)
+	failing := func(match func(args []string, stdin []byte) bool) func(h *host) {
+		return func(h *host) {
+			config := h.d.steps["config"]
+			h.d.steps["config"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				if stdin, _ := ctx.Value(stdinKey{}).([]byte); match(args, stdin) {
+					return reply(`{"environment":{"KEY":"hunter2"`, &docker.ExitError{Code: 1,
+						Stderr: "level=warning\nrequired variable DB_PASSWORD is missing a value"})(ctx, args)
+				}
+				return config(ctx, args)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		file   string
+		change func(h *host)
+		want   string
+	}{
+		// Unsupported reads lines, compose resolves: what the text hides shows in the config.
+		{"build", "", func(h *host) {
+			config := h.d.steps["config"]
+			h.d.steps["config"] = func(ctx context.Context, args []string) (docker.Output, error) {
+				o, err := config(ctx, args)
+				if ctx.Value(stdinKey{}).([]byte) != nil {
+					o.Stdout = bytes.Replace(o.Stdout, []byte(`"db":{`), []byte(`"db":{"build":{"context":"/"},`), 1)
+				}
+				return o, err
+			}
+		}, "not supported in a managed stack: service db: build"},
+		{"symlink", bind, func(h *host) {
+			h.d.steps["paths"] = func(_ context.Context, args []string) (docker.Output, error) {
+				if !slices.Equal(args[len(args)-3:], []string{"-compose-paths", stackDir, stackDir + "/conf"}) {
+					h.t.Errorf("paths = %v", args)
+				}
+				return docker.Output{Stdout: []byte(stackDir + "/conf\n")}, nil
+			}
+		}, "symlink in a path the new compose.yaml uses: " + stackDir + "/conf"},
+		{"paths unread", bind, func(h *host) {
+			h.d.steps["paths"] = reply("", &docker.ExitError{Code: 1, Stderr: "denied"})
+		}, "paths: exit status 1: denied"},
+		{"missing variable", "", failing(func(_ []string, stdin []byte) bool { return stdin != nil }),
+			"config: exit status 1: required variable DB_PASSWORD is missing a value"},
+		{"installed file broken", "", failing(func(_ []string, stdin []byte) bool { return stdin == nil }),
+			"config of the installed compose.yaml: exit status 1: required variable"},
+		{"final file broken", "", failing(func(_ []string, stdin []byte) bool {
+			return bytes.Contains(stdin, []byte("# ship-agent:"))
+		}), "config: exit status 1: required variable"},
+		{"third-party pull fails", "", func(h *host) {
+			h.d.steps["pull"] = do(func(_ context.Context, args []string) error {
+				if slices.Contains(args, "compose") {
+					return &docker.ExitError{Code: 1, Stderr: "manifest unknown"}
+				}
+				return nil
+			})
+		}, "pull: exit status 1: manifest unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			if tc.file != "" {
+				h.carries(tc.file)
+			}
+			tc.change(h)
+			got := h.deploy()
+			h.untouched(got, tc.want)
+			if strings.Contains(got.Log, "hunter2") {
+				t.Errorf("the config is in the log: %s", got.Log)
+			}
+		})
+	}
+	t.Run("no symlink", func(t *testing.T) {
+		h := newHost(t)
+		h.carries(bind)
+		if got := h.deploy(); got.State != Done || len(h.d.called("paths")) != 1 {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+// An image built on the host has no digest, a ref from a variable is not in the text: both stay as they are.
+func TestManagedThirdPartyLeftAsIs(t *testing.T) {
+	h := newHost(t)
+	h.carries(strings.Replace(releaseFile, "postgres:17", "postgres:${TAG}", 1) + `  tool:
+    image: "tool:dev"
+`)
+	h.images["tool:dev"] = inventory.Image{ID: "sha256:tool"}
+	if got := h.deploy(); got.State != Done {
+		t.Fatalf("got %+v", got)
+	}
+	for _, want := range []string{`"postgres:${TAG}"`, `"tool:dev"`} {
+		if !strings.Contains(string(h.disk), want) {
+			t.Errorf("no %s in\n%s", want, h.disk)
+		}
+	}
+}
+
+func TestManagedFileChanges(t *testing.T) {
+	edited := []byte("services: {}\n")
+	for _, tc := range []struct {
+		name  string
+		after string // the kind of call after which someone edits the file
+		disk  []byte // the file at the start, nil the usual
+	}{
+		{"before the write", "pull", nil},
+		{"after the write", "write", nil},
+		{"installed already", "config", installedFile()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			if tc.disk != nil {
+				h.disk = tc.disk
+			}
+			s := h.d.steps[tc.after]
+			h.d.steps[tc.after] = func(ctx context.Context, args []string) (docker.Output, error) {
+				o, err := s(ctx, args)
+				h.disk = edited
+				return o, err
+			}
+			got := h.deploy()
+			if got.State != Failed || got.Error != "compose.yaml changed during deploy" || len(h.d.called("up")) != 0 {
+				t.Fatalf("got %+v, up %v", got, h.d.called("up"))
+			}
+			if !bytes.Equal(h.disk, edited) {
+				t.Fatalf("the edit is gone:\n%s", h.disk)
+			}
+		})
+	}
+	t.Run("write fails", func(t *testing.T) {
+		h := newHost(t)
+		h.d.steps["write"] = reply("", &docker.ExitError{Code: 1, Stderr: "no space left on device"})
+		got := h.deploy()
+		if got.State != Failed || got.Error != "write: exit status 1: no space left on device" || len(h.d.called("up")) != 0 {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+func TestManagedServiceRemoved(t *testing.T) {
+	h := newHost(t)
+	h.carries(strings.NewReplacer("  app:\n", "  server:\n").Replace(releaseFile))
+	got := h.deploy()
+	if got.State != Done || got.After != (Snapshot{}) || !strings.Contains(got.Log, "service app is not part of release 1.2.3\n") {
+		t.Fatalf("got %+v", got)
+	}
+	if len(h.d.called("up")) != 1 || h.finds != 1 {
+		t.Fatalf("up %v, %d finds", h.d.called("up"), h.finds)
+	}
+}
+
+func TestManagedStartedVersion(t *testing.T) {
+	h := newHost(t)
+	h.after.Version = "1.0.0"
+	if got := h.deploy(); got.State != Failed || got.Error != `started version "1.0.0", expected "1.2.3"` {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestManagedCancelled(t *testing.T) {
+	for _, tc := range []struct {
+		during string
+		n      int // which call of that kind, from 1
+		wrote  bool
+		want   string
+	}{
+		{"verify", 1, false, "signature: context canceled"},
+		{"config", 1, false, "config: context canceled"},
+		{"pull", 3, false, "pull: context canceled"},
+		// Written in place: a helper killed halfway would leave the file cut off.
+		{"write", 1, true, "compose file: context canceled"},
+		{"read", 2, true, "compose file: context canceled"},
+	} {
+		t.Run(tc.during, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h := newHost(t)
+			// The docker client dies with its context.
+			for k, s := range h.d.steps {
+				h.d.steps[k] = func(ctx context.Context, args []string) (docker.Output, error) {
+					if k == tc.during && len(h.d.called(k)) == tc.n {
+						cancel()
+					}
+					if ctx.Err() != nil {
+						return docker.Output{}, errors.New("signal: killed")
+					}
+					return s(ctx, args)
+				}
+			}
+			got := run(t, h.runner(ctx), Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"})
+			if got.State != Failed || !strings.HasSuffix(got.Error, tc.want) || len(h.d.called("up")) != 0 {
+				t.Fatalf("got %+v, up %v", got, h.d.called("up"))
+			}
+			if bytes.Equal(h.disk, installedFile()) != tc.wrote {
+				t.Fatalf("written = %v:\n%s", !tc.wrote, h.disk)
+			}
+			// Each of them stays behind when its client dies.
+			for _, rm := range h.d.called("rm") {
+				if !strings.HasPrefix(rm[2], "ship-deploy-"+got.ID+"-") {
+					t.Errorf("rm = %v", rm)
+				}
+			}
+			if tc.during != "write" && len(h.d.called("rm")) == 0 {
+				t.Error("the helper was left behind")
+			}
+		})
+	}
+}
+
+func TestHelperArgsManaged(t *testing.T) {
+	o := Options{Socket: "/run/docker.sock", HelperImage: "sha256:agent", DockerLogin: "/root/login.json"}
+	tg := target("p")
+	tg.EnvFiles = []string{stackDir + "/.env"}
+	hardened := func(name, step, capability string) []string {
+		return []string{
+			"run", "--rm", "--name", name, "--label", "ship.deploy.project=p", "--label", "ship.deploy.step=" + step,
+			"--user", "0:0", "--cap-drop", "ALL", "--cap-add", capability,
+			"--read-only", "--security-opt", "no-new-privileges", "--network", "none", "--no-healthcheck", "--log-driver", "none",
+		}
+	}
+	cli := append(hardened("x", "config", "DAC_READ_SEARCH"), "--tmpfs", "/tmp", "-e", "HOME=/tmp",
+		"-e", "DOCKER_CONFIG=/tmp/.docker", "-v", "/run/docker.sock:/var/run/docker.sock")
+	pull := slices.Clone(cli)
+	pull[7] = "ship.deploy.step=pull"
+	for _, tc := range []struct {
+		name      string
+		got, want []string
+	}{
+		{"compose from stdin", composeArgs(o, tg, "x", composeCall{
+			global: []string{"--profile", "*"}, args: []string{"config", "--services"}, file: []byte("services: {}"),
+		}), slices.Concat(cli, []string{
+			"-v", stackDir + ":" + stackDir + ":ro", "-i", "--workdir", stackDir,
+			"--entrypoint", "/usr/local/bin/docker", "--pull", "missing", "sha256:agent",
+			"compose", "-p", "p", "--project-directory", stackDir, "-f", "-", "--env-file", stackDir + "/.env",
+			"--profile", "*", "config", "--services",
+		})},
+		{"docker pull", pullArgs(o, "p", "x", "ghcr.io/o/r:1.2.3"), slices.Concat(pull, []string{
+			"-e", "DOCKER_HOST=unix:///var/run/docker.sock",
+			"--mount", "type=bind,source=/root/login.json,target=/tmp/.docker/config.json,readonly",
+			"--entrypoint", "/usr/local/bin/docker", "--pull", "missing", "sha256:agent", "pull", "ghcr.io/o/r:1.2.3",
+		})},
+		{"read", readArgs(o, tg, "x", []string{"-compose-read", diskFile}), slices.Concat(
+			hardened("x", "read", "DAC_READ_SEARCH"), []string{
+				"-v", stackDir + ":" + stackDir + ":ro", "--entrypoint", "/agent", "--pull", "missing", "sha256:agent",
+				"-compose-read", diskFile,
+			})},
+		{"write", writeArgs(o, "p", "x", diskFile), slices.Concat(hardened("x", "write", "DAC_OVERRIDE"), []string{
+			"-i", "--mount", "type=bind,source=" + diskFile + ",target=" + diskFile,
+			"--entrypoint", "/agent", "--pull", "missing", "sha256:agent", "-compose-write", diskFile,
+		})},
+	} {
+		if !slices.Equal(tc.got, tc.want) {
+			t.Errorf("%s =\n%q\nwant\n%q", tc.name, tc.got, tc.want)
+		}
+	}
+}

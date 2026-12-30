@@ -3,7 +3,8 @@
 The deploy agent of one docker host: it lists the host's compose services and runs `docker compose pull` + `up`
 for one of them on request. Image `ghcr.io/trick77/ship-agent`, built from this module (`agent/Containerfile`) by
 its release: tags follow `agent/vX.Y.Z`, not ship's version.
-It writes nothing on the host; a request never names an image, a path or an argument, only a project and a service.
+It writes one thing on the host, the `compose.yaml` of a stack switched to "Managed stacks"; a request never names an
+image, a path or an argument, only a project, a service and a version.
 
 ## API
 
@@ -42,6 +43,10 @@ next deploy first waits for it, just as long at most, after an agent restart too
 hung: the agent removes it, logs a warning and goes on. When docker cannot list, wait for or remove it, the deploy
 fails (`earlier up …`). Deploys are kept in memory only.
 
+A managed stack (see there) differs: `expect_version` is required and exact (`1.2.3`, a leading `v` ignored), the whole
+project is updated whatever service was named, nothing is re-tagged. `done` with an empty `after` when the named service
+is not part of the release (the log says so).
+
 `/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
 forwarding headers (`/agent -healthcheck` inside the container, the image's `HEALTHCHECK`); anyone else gets 404.
 
@@ -69,6 +74,78 @@ services:
 The label must be set in the compose file. Never bake `ship.deploy=true` into an image: the agent cannot tell the two
 apart and reports `no_label`, even when the compose file sets it too.
 
+## Managed stacks
+
+A stack whose `compose.yaml` ends in the agent's marker line follows its repo's releases: a deploy installs the compose
+file the release's signed image carries, own images pinned to version and digest. No line, no change: such a stack
+deploys as above.
+
+Switch on, by hand:
+
+```sh
+cd <stack> && printf '\n# ship-agent: owner/repo\n' >> compose.yaml
+```
+
+The first deploy replaces the file: compare local edits with the repo's `compose.yaml` first. `.env` stays yours, never
+written.
+
+The marker is the last line, once:
+
+```
+# ship-agent: <owner>/<repo>[ <version> sha256:<hash>][ allow <commit>]
+```
+
+The agent writes version and hash; the hash covers the file, repo and version. An edited file fails the next deploy
+(`compose.yaml has local changes`). To take a changed file over, cut the line back to `# ship-agent: owner/repo`; the
+next deploy replaces it.
+
+A deploy:
+
+1. pulls `<image>:<version>` of the service's own image (`ghcr.io/<owner>/<repo>` or `…/<repo>-<suffix>`), checks its
+   signature and labels, takes the compose file out of its label;
+2. does the same for every other own image the file names; own images must stand there as `:latest`, all must come from
+   one commit and carry the same file;
+3. resolves the new file with the stack's `.env`: a missing required variable fails here;
+4. checks what it may do on the host (below);
+5. pulls the third-party images missing on the host and pins them to their digest. One built on the host, or named
+   through a variable, stays as it is;
+6. writes `compose.yaml`, unless it changed since the deploy began;
+7. runs `up -d --wait --remove-orphans --pull never` for the whole project.
+
+A failure before 6 leaves file and containers as they were. After 6 the new file stays: deploy the same version again
+(brings the installed file up once more), or another one. A version that is installed, running and healthy, its last
+deploy `done`, is `done` at once.
+
+### Checks
+
+- Signature: cosign, keyless, against the Sigstore root baked into the agent's image. Signed by ship's release workflow
+  on ship's master, run for `<owner>/<repo>` on its master at the commit in the image's label. No setting turns it off.
+- Digest: what was verified is what the file names, a tag moved later changes nothing.
+- Labels, trusted only once the signature holds: version, image name, source repo, commit, compose file.
+- Rights: what the new file asks for beyond the installed one. Free: images, commands, environment, healthchecks,
+  limits, the stack's own networks and volumes, read-only and other mounts of the stack's own files that no container
+  can write to. Needs approval: anything else, e.g. `ports`, `cap_add`, `privileged`, `devices`, a mount from elsewhere
+  or of the docker socket, an external network, Traefik labels, hardening dropped. Never: `build`, `extends`, `include`, a symlink
+  in a path of the stack it newly uses.
+
+New rights fail the deploy; the error names the commit, the log lists them all. Approve by appending it to the marker,
+then deploy again:
+
+```
+# ship-agent: owner/repo 1.2.3 sha256:… allow <commit>
+```
+
+The next written file drops the approval. A rollback to a version with more rights needs one too.
+
+### What it does not protect against
+
+- Write and release access to the app's master: that release is validly signed. The rights check keeps it off the host,
+  not off the stack's own data and secrets.
+- trick77/ship's master and the agent's image: the trust anchor.
+- The deploy token starting an older genuine version.
+- Third-party images: unsigned, pinned to the digest found at install time.
+- root on the host: the hash catches accidental edits, no attacker.
+
 ## Environment
 
 | Variable | Default | |
@@ -81,7 +158,7 @@ apart and reports `no_label`, even when the compose file sets it too.
 | `BACKEND_DOCKER_SOCKET` | `/var/run/docker.sock` | host path of the docker socket, mounted into the helper |
 | `BACKEND_DOCKER_CONFIG_FILE` | | host path of a docker `config.json` with registry logins, for private images (see "Private images") |
 | `BACKEND_WAIT_TIMEOUT` | `2m` | `compose up --wait` timeout |
-| `BACKEND_HELPER_IMAGE` | the agent's own image | image the helper runs; a ref the daemon can pull, not an id |
+| `BACKEND_HELPER_IMAGE` | the agent's own image | image the helper runs; a ref the daemon can pull, not an id; must carry the agent and cosign at the agent image's paths |
 | `LOG_LEVEL` | info | |
 
 ## Helper container
@@ -92,6 +169,11 @@ from the agent's own image: `docker compose` as root with only `DAC_READ_SEARCH`
 `--read-only`, `--network none` (the daemon pulls, not the helper), `no-new-privileges`, the stack dir mounted
 read-only at its host path, `--log-driver none` (`config` prints the stack's environment values). Its labels
 `ship.deploy.project` and `ship.deploy.step` are how a later deploy finds an `up` still running.
+
+Further helpers get neither the socket nor, but for one, a network. Every deploy: the agent's own binary reads the
+compose files, to look for the marker. Managed stacks: it looks for symlinks; it writes `compose.yaml` with
+`DAC_OVERRIDE`, that one file mounted and nothing else; cosign checks signatures, with network and registry login but
+without the stack's files.
 
 The helper's image is named `repo@digest` (the agent's own, read at start): no container keeps it between deploys,
 so a prune or a newer pull of the agent's tag may drop it. A deploy pulls it back first, under the pull timeout. An
@@ -119,7 +201,8 @@ header; then only the token stands in the way.
 
 `BACKEND_DOCKER_CONFIG_FILE=/root/.docker/config.json` in the agent's `environment` lets a deploy pull with the
 host's own `docker login`. It is a host path: do not mount the file into the agent, which never reads it. Only the
-helpers of `pull` and `up` get it, read-only; a later `docker login` counts from the next deploy, without a restart.
+helpers of `pull` and `up` get it, read-only, in a managed stack those of `pull` and of the signature check, not `up`; a
+later `docker login` counts from the next deploy, without a restart.
 
 The login must stand in the file itself (`auths`): the helper has no credential helpers (`credsStore`,
 `credHelpers`). For ghcr.io use a token with `read:packages` and nothing else. A missing file fails every pull,
@@ -192,7 +275,8 @@ middleware.
 
 ## Limits
 
-- No rollback: a failed `up` leaves what compose left; deploy the previous version again.
+- No automatic rollback: a failed `up` leaves what compose left, in a managed stack the new `compose.yaml` too; deploy
+  the previous version again.
 - No self-update: the agent never deploys its own container.
 - The agent finds its own image through its container's id, read from `/proc/self/mountinfo`: an updater that keeps
   the old container's hostname (Watchtower) does no harm. When no id stands there it goes by its hostname, which must
@@ -201,4 +285,16 @@ middleware.
   container's, and the agent refuses to start unless `BACKEND_HELPER_IMAGE` is set.
 - Every container sharing the agent's hostname counts as `self`, under `network_mode: host` all others that use it.
 - Private images only with `BACKEND_DOCKER_CONFIG_FILE`: without it the helper has no registry credentials.
-- Compose files and `.env` are never written; a deploy only pulls and recreates.
+- `.env` is never written, `compose.yaml` only in a managed stack.
+
+Managed stacks:
+
+- A release built before ship wrote the compose label can be neither deployed nor rolled back to.
+- Images must be released from master by ship's release workflow.
+- Not a git checkout: the file changes on every deploy.
+- A rollback reaches as far as the registry keeps versions (ship's cleanup: 10).
+- Old images keep their tags on the host, `docker image prune` leaves them: `docker image prune -a` removes them.
+- One-shot services do not get along with `up --wait`: it fails once one exits.
+- Private images need `BACKEND_DOCKER_CONFIG_FILE`, for the signature check too.
+- A custom `BACKEND_HELPER_IMAGE` must carry cosign, its trusted root and the agent binary (`/agent`); the binary for
+  unmanaged stacks too.
