@@ -401,14 +401,45 @@ func TestManagedAlreadyInstalled(t *testing.T) {
 			if got.State != Done || len(h.d.called("up")) == 1 != tc.wantUp {
 				t.Fatalf("got %+v, up %v", got, h.d.called("up"))
 			}
-			if n := len(h.d.called("write")) + len(h.d.called("pull")); n != 0 {
-				t.Errorf("%d pulls and writes", n)
+			var order []string
+			for _, c := range h.d.calls {
+				order = append(order, kind(c.args))
+			}
+			want := []string{"ps", "read"}
+			if tc.wantUp {
+				want = append(want, "pull", "config", "read", "up")
+			}
+			if !slices.Equal(order, want) {
+				t.Errorf("calls = %v, want %v", order, want)
 			}
 			if !tc.wantUp && (got.After.ImageID != "sha256:old" || got.Log != "release 1.2.3 already installed\n") {
 				t.Errorf("got %+v", got)
 			}
 		})
 	}
+}
+
+// A prune may have dropped an image of the installed file; `up` never pulls.
+func TestManagedAgainPulls(t *testing.T) {
+	h := newHost(t)
+	h.disk = installedFile()
+	if got := h.deploy(); got.State != Done {
+		t.Fatalf("got %+v", got)
+	}
+	for _, c := range h.d.calls {
+		if kind(c.args) != "pull" {
+			continue
+		}
+		if !slices.Equal(c.args[len(c.args)-4:], []string{"pull", "--policy", "missing", "--ignore-buildable"}) ||
+			!strings.Contains(strings.Join(c.args, " "), "/root/login.json") || !bytes.Equal(c.stdin, installedFile()) {
+			t.Errorf("pull = %v, stdin %q", c.args, c.stdin)
+		}
+	}
+
+	h = newHost(t)
+	h.disk = installedFile()
+	h.d.steps["pull"] = reply("", &docker.ExitError{Code: 1, Stderr: "manifest unknown"})
+	h.untouched(h.deploy(), "pull: exit status 1: manifest unknown")
 }
 
 func TestManagedUntrustedRelease(t *testing.T) {

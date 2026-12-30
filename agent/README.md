@@ -113,8 +113,8 @@ A deploy:
 7. runs `up -d --wait --remove-orphans --pull never` for the whole project.
 
 A failure before 6 leaves file and containers as they were. After 6 the new file stays: deploy the same version again
-(brings the installed file up once more), or another one. A version that is installed, running and healthy, its last
-deploy `done`, is `done` at once.
+(pulls what is missing, brings the installed file up once more), or another one. A version that is installed, running
+and healthy, its last deploy `done`, is `done` at once.
 
 ### Checks
 
@@ -122,11 +122,13 @@ deploy `done`, is `done` at once.
   on ship's master, run for `<owner>/<repo>` on its master at the commit in the image's label. No setting turns it off.
 - Digest: what was verified is what the file names, a tag moved later changes nothing.
 - Labels, trusted only once the signature holds: version, image name, source repo, commit, compose file.
-- Rights: what the new file asks for beyond the installed one. Free: images, commands, environment, healthchecks,
-  limits, the stack's own networks and volumes, read-only and other mounts of the stack's own files that no container
-  can write to. Needs approval: anything else, e.g. `ports`, `cap_add`, `privileged`, `devices`, a mount from elsewhere
-  or of the docker socket, an external network, Traefik labels, hardening dropped. Never: `build`, `extends`, `include`, a symlink
-  in a path of the stack it newly uses.
+- Rights: only what the new file asks for beyond the installed one needs approval. Free: images, commands, environment,
+  healthchecks, limits, the stack's own networks and volumes, read-only and other mounts of the stack's own files that
+  no container can write to; dropping capabilities, ports, devices, `privileged`, `network_mode` and the like. Needs
+  approval: anything else, e.g. new `ports`, `cap_add`, `privileged`, `devices`, a mount from elsewhere or of the docker
+  socket, an external network, Traefik labels added, changed or removed, hardening dropped, `ulimits`, `sysctls`,
+  `logging` or `dns` changed or removed. Never: `build`, `extends`, `include`, a symlink in a path of the stack it newly
+  uses.
 
 New rights fail the deploy; the error names the commit, the log lists them all. Approve by appending it to the marker,
 then deploy again:
@@ -135,7 +137,8 @@ then deploy again:
 # ship-agent: owner/repo 1.2.3 sha256:… allow <commit>
 ```
 
-The next written file drops the approval. A rollback to a version with more rights needs one too.
+The next written file drops the approval. A rollback to a version with more rights needs one too, one to a
+version with fewer does not.
 
 ### What it does not protect against
 
@@ -179,7 +182,9 @@ The helper's image is named `repo@digest` (the agent's own, read at start): no c
 so a prune or a newer pull of the agent's tag may drop it. A deploy pulls it back first, under the pull timeout. An
 id could not be pulled; every deploy failed at `config` with `No such image` until the agent was recreated. An
 image with no registry digest (built on the host) still runs by id, never by its tag: a tag may name another image
-by then, and the helper runs as root with the socket.
+by then, and the helper runs as root with the socket. Under docker's containerd image store a locally built image does
+get a digest, one no registry knows: the helper runs by it, but a prune drops it for good, so such an agent needs
+`BACKEND_HELPER_IMAGE` or an image from a registry.
 
 The helper gets none of the agent's environment. Compose interpolates `${VAR}` from its own process env before
 `.env`, so a stack must take its variables from its files (`.env`, `env_file:`), not from a shell environment
