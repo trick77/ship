@@ -1,17 +1,36 @@
 package release
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/trick77/ship/internal/compose"
 	"github.com/trick77/ship/internal/config"
+	"github.com/trick77/ship/internal/gitx"
 	"github.com/trick77/ship/internal/pins"
 )
+
+// A deploy agent reads these from the signed image: which image it is, and the compose file of its release.
+const (
+	imageLabel   = "io.github.trick77.ship.image"
+	composeLabel = "io.github.trick77.ship.compose"
+	// composeLabelMax bounds the encoded value: the label is one argument of docker, and Linux takes at most
+	// 128 KiB in one.
+	composeLabelMax = 96 << 10
+)
+
+// composeImg matches an image: line, or the key inside a flow mapping, as conform's pattern does.
+var composeImg = regexp.MustCompile(`(?m)^\s*(?:[^#\n]*[{,]\s*)?image:\s+["']?([^\s"'#,}]+)`)
 
 // ociLabels are the image's org.opencontainers.image.* labels. created is HEAD's commit time, not the clock: a
 // rebuild of the same commit gets the same labels.
@@ -27,6 +46,57 @@ func ociLabels(root, head, repo string, v Version) ([]string, error) {
 		p + "source=https://github.com/" + repo,
 		p + "created=" + created.Format(time.RFC3339),
 	}, nil
+}
+
+// composePayload is composeLabel's value: compose.yaml at the repo's top in commit head, gzip + base64. "" without
+// such a file, or when it names none of repo's own images. The same commit gives the same value.
+func composePayload(root, head, repo string) (string, error) {
+	// ls-tree, not a failing read: a missing file is an empty list, an error is git's.
+	listed, err := gitx.Git(root, "ls-tree", "--full-tree", "--name-only", head, "--", "compose.yaml")
+	if err != nil || listed == "" {
+		return "", err
+	}
+	// Not gitx.Git, it trims: the payload is the file byte for byte.
+	cmd := exec.Command("git", "cat-file", "blob", head+":compose.yaml") //nolint:gosec // git with ship's own arguments
+	cmd.Dir = root
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("compose.yaml of %s: %w: %s", head, err, strings.TrimSpace(errb.String()))
+	}
+	if !namesOwnImage(out.Bytes(), repo) {
+		return "", nil
+	}
+	var packed bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&packed, gzip.BestCompression) // its header has no name or time unless set
+	if err != nil {
+		return "", err
+	}
+	if _, err := zw.Write(out.Bytes()); err != nil {
+		return "", err
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	payload := base64.StdEncoding.EncodeToString(packed.Bytes())
+	if len(payload) > composeLabelMax {
+		return "", fmt.Errorf("compose.yaml is %d bytes packed, the image label holds at most %d", len(payload), composeLabelMax)
+	}
+	return payload, nil
+}
+
+// namesOwnImage reports whether an image: line of compose file b names ghcr.io/<repo> or ghcr.io/<repo>-<suffix>.
+func namesOwnImage(b []byte, repo string) bool {
+	own := "ghcr.io/" + strings.ToLower(repo)
+	for _, m := range composeImg.FindAllSubmatch(b, -1) {
+		// A variable's default holds a colon of its own (:${TAG:-latest}), Repository would cut there.
+		ref, _, _ := strings.Cut(string(m[1]), "$")
+		name := strings.ToLower(compose.Repository(ref))
+		if name == own || strings.HasPrefix(name, own+"-") {
+			return true
+		}
+	}
+	return false
 }
 
 // digestRef is name@digest of the index buildx pushed, read from its --metadata-file. A dry run pushed nothing:

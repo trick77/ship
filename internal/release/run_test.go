@@ -115,6 +115,8 @@ func TestRun_whenDryRun_thenTagImagesReleaseMovingTags(t *testing.T) {
 		"--sbom=true --provenance=mode=max --metadata-file ",
 		"--label org.opencontainers.image.version=1.5.0 --label org.opencontainers.image.revision=",
 		"--label org.opencontainers.image.source=https://github.com/Owner/Repo --label org.opencontainers.image.created=",
+		"--label io.github.trick77.ship.image=ghcr.io/owner/repo --cache-from",
+		"--label io.github.trick77.ship.image=ghcr.io/owner/repo-dashboard --target dashboard",
 		" ghcr.io/aquasecurity/trivy:" + pins.Trivy + " image --scanners vuln --no-progress --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --platform linux/amd64 ghcr.io/owner/repo-dashboard@<digest>",
 		"--platform linux/amd64,linux/arm64",
 		// Every platform of an index scanned, not only the one trivy picks.
@@ -141,6 +143,44 @@ func TestRun_whenDryRun_thenTagImagesReleaseMovingTags(t *testing.T) {
 	}
 	if strings.Contains(out, "go build") {
 		t.Error("go build with images: the image build compiles")
+	}
+}
+
+func TestRun_whenComposeNamesOwnImage_thenComposeLabelOnEveryImage(t *testing.T) {
+	work := clone(t)
+	const body = "services:\n  app:\n    image: ghcr.io/o/r:1.4.2\n"
+	commitFile(t, work, "compose.yaml", body, "compose")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
+	c := mustParse(t, "images:\n  - {}\n  - suffix: -x\n")
+	out, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch", DryRun: true}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := regexp.MustCompile(`--label io\.github\.trick77\.ship\.image=(\S+) --label io\.github\.trick77\.ship\.compose=(\S+) `).
+		FindAllStringSubmatch(out, -1)
+	if len(labels) != 2 || labels[0][1] != "ghcr.io/o/r" || labels[1][1] != "ghcr.io/o/r-x" {
+		t.Fatalf("want both labels on both images, got %q in:\n%s", labels, out)
+	}
+	for _, l := range labels {
+		if got := unpack(t, l[2]); got != body {
+			t.Errorf("%s: compose label holds %q", l[1], got)
+		}
+	}
+}
+
+func TestRun_whenComposeTooLarge_thenNothingBuiltAndTagDeleted(t *testing.T) {
+	work := clone(t)
+	commitFile(t, work, "compose.yaml", hugeCompose(), "compose")
+	mustGit(t, work, "push", "-q", "--no-verify", "origin", "master")
+	log := fakeTools(t, "")
+	c := mustParse(t, "images:\n  - {}\n")
+	_, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) })
+	if err == nil || !strings.Contains(err.Error(), "the image label holds at most") {
+		t.Fatalf("err = %v", err)
+	}
+	b, _ := os.ReadFile(log)
+	if calls := string(b); strings.Contains(calls, "docker") || !strings.Contains(calls, "-X DELETE repos/o/r/git/refs/tags/1.4.3") {
+		t.Fatalf("want no build and the tag given back:\n%s", calls)
 	}
 }
 
