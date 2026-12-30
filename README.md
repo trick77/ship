@@ -188,7 +188,13 @@ goes under `vendored:` (`path`, one file, no pattern; `why`): the scan that fail
 lists its findings as warnings, and the release notes name it. A library's fix reaches such a binary only with
 upstream's next build, so failing on it would block every release with nothing to do about it. Then
 cosign signs each digest keyless, with the workflow's OIDC token: the caller grants `id-token: write` along with
-`packages: write`. Verify: `cosign verify --certificate-identity-regexp 'https://github.com/<owner>/<repo>/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/<owner>/<repo>:<version>`.
+`packages: write`. The identity is ship's reusable workflow, the caller is the certificate's workflow repository. Verify:
+`cosign verify --certificate-identity https://github.com/trick77/ship/.github/workflows/release.yaml@refs/heads/master --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-repository <owner>/<repo> ghcr.io/<owner>/<repo>:<version>`.
+
+Two more labels for a deploy agent: `io.github.trick77.ship.image`, the image's own name without a tag, on every image;
+`io.github.trick77.ship.compose`, the release commit's root `compose.yaml` (gzip, base64), only when that file names one
+of the repo's own images (`ghcr.io/<owner>/<repo>` or `…-<suffix>`). Over 96 KiB encoded the release fails before any
+image is built.
 
 Assets: built in a temp dir outside the repo before the tag is claimed, with `ui:` after emptying `ui.embed` and
 running `ui.build`; a failure tags nothing. The GitHub release is created as a draft holding the files, then published:

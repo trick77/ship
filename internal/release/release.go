@@ -292,8 +292,12 @@ func Run(root string, c *config.Config, o Options) error {
 	var images, names, refs, labels []string
 	var platforms [][]string // per ref: the platforms its index holds
 	var meta string          // buildx metadata files, outside the tree
+	var payload string       // composeLabel's value, "" for no such label
 	if len(c.Images) > 0 {
 		if labels, err = ociLabels(root, head, repo, next); err != nil {
+			return unclaim(err)
+		}
+		if payload, err = composePayload(root, head, repo); err != nil {
 			return unclaim(err)
 		}
 		if meta, err = os.MkdirTemp("", "ship-release-"); err != nil {
@@ -319,6 +323,10 @@ func Run(root string, c *config.Config, o Options) error {
 			"-f", im.Containerfile}
 		for _, l := range labels {
 			args = append(args, "--label", l)
+		}
+		args = append(args, "--label", imageLabel+"="+name)
+		if payload != "" {
+			args = append(args, "--label", composeLabel+"="+payload)
 		}
 		if im.Target != "" {
 			args = append(args, "--target", im.Target)
