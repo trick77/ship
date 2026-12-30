@@ -37,6 +37,22 @@ var freeKeys = map[string]bool{
 	"init": true, "stop_signal": true, "stop_grace_period": true, "working_dir": true, "profiles": true,
 }
 
+// For the keys of both lists below less in the file is less on the host, so a release that only drops from them needs
+// no approval. No other key may join unless that holds for it: a dropped ulimit, sysctl or logging is docker's default,
+// which may allow more.
+var (
+	// shrinkingLists may lose entries.
+	shrinkingLists = map[string]bool{
+		"cap_add": true, "ports": true, "expose": true, "devices": true, "device_cgroup_rules": true, "extra_hosts": true,
+		"secrets": true, "configs": true,
+	}
+	// droppable may go as a whole.
+	droppable = map[string]bool{
+		"privileged": true, "network_mode": true, "pid": true, "ipc": true, "userns_mode": true, "cgroup_parent": true,
+		"runtime": true,
+	}
+)
+
 // object is a decoded JSON object.
 type object = map[string]any
 
@@ -226,7 +242,8 @@ func (g *guard) service(name string, base, svc object) {
 		case "user":
 			ok = user(was, is)
 		default:
-			ok = same(was, is)
+			ok = same(was, is) || shrinkingLists[key] && holdsAll(was, is) ||
+				droppable[key] && (is == nil || key == "privileged" && is == false)
 		}
 		if !ok {
 			g.need("service %s: %s", name, key)

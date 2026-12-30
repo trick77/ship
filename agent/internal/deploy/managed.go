@@ -190,6 +190,11 @@ func (m *managedRun) again(siblings []inventory.Target) (string, Snapshot, error
 		m.out.write("release " + m.version + " already installed\n")
 		return now.Image, snapshot(*now), nil
 	}
+	// `up` never pulls, and a prune may have dropped an image. The file is intact and pins digests: nothing unverified
+	// can come.
+	if err := m.pullMissing(m.installed); err != nil {
+		return m.t.Image, Snapshot{}, err
+	}
 	services, err := m.services("services", nil)
 	if err != nil {
 		return m.t.Image, Snapshot{}, fmt.Errorf("config: %w", err)
@@ -478,17 +483,25 @@ func (m *managedRun) approval(needs []string, revision string) error {
 	return fmt.Errorf("new rights need approval on the host: %s the last line of %s (%s)", how, m.file, first)
 }
 
-// pinThirdParty pulls what the draft starts beside the own images and pins it to the digest the host then has. An image
-// built on the host has none, a ref from a variable is not in the text: both stay as they are.
-func (m *managedRun) pinThirdParty(draft []byte, resolved map[string]serviceConfig) ([]byte, error) {
+// pullMissing pulls the images file starts that the host lacks.
+func (m *managedRun) pullMissing(file []byte) error {
 	ctx, cancel := context.WithTimeout(m.r.ctx, m.r.o.PullTimeout)
 	defer cancel()
 	stdout, err := m.r.composeRun(ctx, m.t, m.out, helperName(m.d, "pull"), composeCall{
-		args: []string{"pull", "--policy", "missing", "--ignore-buildable"}, file: draft, login: true,
+		args: []string{"pull", "--policy", "missing", "--ignore-buildable"}, file: file, login: true,
 	})
 	m.out.write(string(stdout))
 	if err != nil {
-		return nil, fmt.Errorf("pull: %w", err)
+		return fmt.Errorf("pull: %w", err)
+	}
+	return nil
+}
+
+// pinThirdParty pulls what the draft starts beside the own images and pins it to the digest the host then has. An image
+// built on the host has none, a ref from a variable is not in the text: both stay as they are.
+func (m *managedRun) pinThirdParty(draft []byte, resolved map[string]serviceConfig) ([]byte, error) {
+	if err := m.pullMissing(draft); err != nil {
+		return nil, err
 	}
 	literal := stack.Images(draft)
 	pins := map[string]string{}
