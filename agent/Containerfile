@@ -13,10 +13,25 @@ RUN cd agent && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpa
 # compose. The plugin sits where the CLI finds it without $DOCKER_CONFIG.
 FROM docker:29.10.2-cli AS docker
 
+# cosign verifies an image's keyless signature before the agent trusts its labels.
+FROM ghcr.io/sigstore/cosign/cosign:v3.1.7 AS cosign
+FROM --platform=$BUILDPLATFORM ghcr.io/sigstore/cosign/cosign:v3.1.7 AS cosign-host
+
+# Sigstore's trusted root, checked by TUF against the root embedded in cosign. Baked in: verification needs the
+# registry only, no TUF fetch at deploy time. A Sigstore key rotation needs a new agent image, until then verification
+# fails closed. Keyed by VERSION: the release's layer cache would keep an old root past a key rotation.
+FROM --platform=$BUILDPLATFORM golang:1.27 AS trusted-root
+ARG VERSION
+COPY --from=cosign-host /ko-app/cosign /usr/local/bin/cosign
+RUN : "${VERSION}" && cosign initialize && install -D -m 0644 \
+      "$HOME/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json" /out/trusted_root.json
+
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/agent /agent
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=cosign /ko-app/cosign /usr/local/bin/cosign
+COPY --from=trusted-root /out/trusted_root.json /usr/local/share/sigstore/trusted_root.json
 USER 65532:65532
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=10s --start-interval=1s \
