@@ -255,6 +255,33 @@ func TestReasons(t *testing.T) {
 	}
 }
 
+func TestOnlyNotRunning(t *testing.T) {
+	r := Reader{StacksDir: "/srv/stacks", Hostname: "me"}
+	for _, tc := range []struct {
+		name string
+		c    ctr
+		want bool
+	}{
+		{"stopped", ctr{status: "exited"}, true},
+		{"running", ctr{}, false},
+		{"no label", ctr{status: "exited", deploy: "-"}, false},
+		{"outside", ctr{status: "exited", workingDir: "/opt/app"}, false},
+		{"files", ctr{status: "exited", envFiles: "/root/.env"}, false},
+		{"self", ctr{status: "exited", hostname: "me"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := listOf(t, r, tc.c)
+			if len(ts) != 1 || ts[0].OnlyNotRunning != tc.want {
+				t.Fatalf("targets = %+v, want %v", ts, tc.want)
+			}
+		})
+	}
+	ts, _ := listWith(t, r, reply{out: "[]"}, ctr{status: "exited"})
+	if len(ts) != 1 || ts[0].Reason != ReasonNotRunning || ts[0].OnlyNotRunning {
+		t.Fatalf("image unread: %+v", ts)
+	}
+}
+
 func TestGrouping(t *testing.T) {
 	ts, _ := listOf(t, Reader{StacksDir: "/srv/stacks"},
 		ctr{name: "app-web-10", number: "10"},

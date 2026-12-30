@@ -57,18 +57,22 @@ type managedRun struct {
 	file      string
 	installed []byte // the file as read at the start
 	marker    stack.Marker
-	version   string // without a leading v
+	version   string             // without a leading v
+	siblings  []inventory.Target // the stack's services as they run at the start
 
-	images map[string]release // verified own images by name
-	pinned []string           // the refs own images must have in the resolved config
-	helper int                // numbers the helpers of the steps that repeat
+	images  map[string]release         // verified own images by name
+	pinned  map[string]release         // the refs own images must have in the resolved config
+	foreign map[string]bool            // refs that look like own ones and are another repo's
+	local   map[string]inventory.Image // third-party images by ref, as the host has them
+	pulled  map[string]bool            // third-party refs this run pulled
+	helper  int                        // numbers the helpers of the steps that repeat
 }
 
 // release is a verified own image: its labels can be trusted.
 type release struct {
 	signed
 	version string
-	compose string // the label as it stands
+	labels  map[string]string
 }
 
 // readFiles reads t's compose files in a helper.
@@ -140,10 +144,12 @@ func (r *Runner) managed(d *Deploy, t inventory.Target, req Request, out *tail, 
 	}
 	run := &managedRun{
 		r: r, d: d, t: t, out: out, file: files[0].Path, installed: files[0].Content, marker: m,
-		version: strings.TrimPrefix(req.ExpectVersion, "v"), images: map[string]release{},
+		version: strings.TrimPrefix(req.ExpectVersion, "v"), siblings: siblings,
+		images: map[string]release{}, pinned: map[string]release{}, foreign: map[string]bool{},
+		local: map[string]inventory.Image{}, pulled: map[string]bool{},
 	}
 	if m.Version == run.version {
-		return run.again(siblings)
+		return run.again()
 	}
 	return run.install(name)
 }
@@ -174,30 +180,41 @@ func (r *Runner) lastRunDone(project string) bool {
 
 // again is the deploy of the version the file holds already: nothing to do when it runs, else (an earlier `up`
 // failed) the installed file is brought up once more.
-func (m *managedRun) again(siblings []inventory.Target) (string, Snapshot, error) {
-	var now *inventory.Target
-	fine := m.r.lastRunDone(m.t.Project)
-	for i, s := range siblings {
-		if s.Service == m.t.Service {
-			now = &siblings[i]
+func (m *managedRun) again() (string, Snapshot, error) {
+	stdout, err := m.compose("config", nil, nil, "config", "--format", "json")
+	if err != nil {
+		return m.t.Image, Snapshot{}, fmt.Errorf("config: %w", err)
+	}
+	_, services, err := decodeConfig(stdout)
+	if err != nil {
+		return m.t.Image, Snapshot{}, err
+	}
+	for _, s := range services {
+		// As pin writes them; an image of another repo under the same prefix has a version of its own.
+		if name, own := stack.Own(s.image, m.marker.Repo); own && strings.HasPrefix(s.image, name+":"+m.version+"@") {
+			m.pinned[s.image] = release{}
 		}
-		if _, own := stack.Own(s.Image, m.marker.Repo); own &&
-			(!sameVersion(s.Version, m.version) || s.State != "running" || s.Health != "" && s.Health != "healthy") {
+	}
+	containers := map[string]inventory.Target{}
+	for _, s := range m.siblings {
+		containers[s.Service] = s
+	}
+	fine := m.r.lastRunDone(m.t.Project)
+	for name, s := range services {
+		c, ok := containers[name]
+		_, own := m.pinned[s.image]
+		if !ok || c.State != "running" || c.Health != "" && c.Health != "healthy" || own && !sameVersion(c.Version, m.version) {
 			fine = false
 		}
 	}
-	if fine && now != nil {
+	if now, ok := containers[m.t.Service]; ok && fine {
 		m.out.write("release " + m.version + " already installed\n")
-		return now.Image, snapshot(*now), nil
+		return now.Image, snapshot(now), nil
 	}
 	// `up` never pulls, and a prune may have dropped an image. The file is intact and pins digests: nothing unverified
 	// can come.
-	if err := m.pullMissing(m.installed); err != nil {
+	if err := m.allPresent(services); err != nil {
 		return m.t.Image, Snapshot{}, err
-	}
-	services, err := m.services("services", nil)
-	if err != nil {
-		return m.t.Image, Snapshot{}, fmt.Errorf("config: %w", err)
 	}
 	after, err := m.up(m.installed, services)
 	return m.t.Image, after, err
@@ -218,8 +235,7 @@ func (m *managedRun) install(name string) (string, Snapshot, error) {
 	if err != nil {
 		return ref, Snapshot{}, err
 	}
-	services, err := m.guard(draft, img.revision)
-	if err != nil {
+	if err := m.guard(draft, resolved, img.revision); err != nil {
 		return ref, Snapshot{}, err
 	}
 	final, err := m.pinThirdParty(draft, resolved)
@@ -227,7 +243,8 @@ func (m *managedRun) install(name string) (string, Snapshot, error) {
 		return ref, Snapshot{}, err
 	}
 	final = stack.Append(final, m.marker.Repo, m.version)
-	if _, err := m.config("config-final", final); err != nil {
+	services, err := m.config("config-final", final)
+	if err != nil {
 		return ref, Snapshot{}, err
 	}
 	if err := m.write(final); err != nil {
@@ -243,7 +260,7 @@ func (m *managedRun) verified(name string) (release, error) {
 		return img, nil
 	}
 	tagged := name + ":" + m.version
-	if err := m.pullOwn(tagged); err != nil {
+	if err := m.pull(tagged); err != nil {
 		return release{}, fmt.Errorf("pull %s: %w", tagged, err)
 	}
 	local, err := m.inspect(tagged)
@@ -280,7 +297,7 @@ func (m *managedRun) verified(name string) (release, error) {
 	if got := labels[versionLabel]; !sameVersion(got, m.version) {
 		return release{}, fmt.Errorf("%s: version label %q, expected %q", s.ref(), got, m.version)
 	}
-	img := release{signed: s, version: m.version, compose: labels[composeLabel]}
+	img := release{signed: s, version: m.version, labels: labels}
 	m.images[name] = img
 	m.out.write("verified " + m.pin(img) + "\n")
 	return img, nil
@@ -295,7 +312,7 @@ func (m *managedRun) step(s string) string {
 	return fmt.Sprintf("%s-%d", s, m.helper)
 }
 
-func (m *managedRun) pullOwn(ref string) error {
+func (m *managedRun) pull(ref string) error {
 	ctx, cancel := context.WithTimeout(m.r.ctx, m.r.o.PullTimeout)
 	defer cancel()
 	name := helperName(m.d, m.step("pull"))
@@ -340,7 +357,10 @@ func (m *managedRun) draft(img release) ([]byte, error) {
 			continue
 		}
 		if ref != name+":latest" {
-			return nil, fmt.Errorf("own image %s: want :latest", ref)
+			if err := m.anotherRepos(ref); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		other, err := m.verified(name)
 		if err != nil {
@@ -357,54 +377,129 @@ func (m *managedRun) draft(img release) ([]byte, error) {
 			return nil, fmt.Errorf("%s carries another compose file than %s", m.pin(other), m.pin(img))
 		}
 		pins[ref] = m.pin(other)
+		m.pinned[pins[ref]] = other
 	}
-	m.pinned = slices.Collect(maps.Values(pins))
 	return stack.Pin(payload, pins), nil
 }
 
+// anotherRepos takes ref, own by its prefix alone, for a third-party image: repo owner/app-tools releases
+// <owner>/app-tools too. Not when its source label names this repo.
+func (m *managedRun) anotherRepos(ref string) error {
+	img, err := m.present(ref)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(img.Config.Labels[sourceLabel], sourcePrefix+m.marker.Repo) {
+		return fmt.Errorf("own image %s: want :latest", ref)
+	}
+	m.foreign[ref] = true
+	return nil
+}
+
 func (m *managedRun) payload(img release) ([]byte, error) {
-	if img.compose == "" {
+	if img.labels[composeLabel] == "" {
 		return nil, fmt.Errorf("image %s:%s carries no compose file (released before ship wrote it)", img.name, img.version)
 	}
-	b, err := stack.Decode(img.compose)
+	b, err := stack.Decode(img.labels[composeLabel])
 	if err != nil {
 		return nil, fmt.Errorf("image %s:%s: %w", img.name, img.version, err)
 	}
 	return b, nil
 }
 
-// serviceConfig is what the checks read of a resolved service.
-type serviceConfig struct {
-	Image  string            `json:"image"`
-	Labels map[string]string `json:"labels"`
+// service is what the checks read of a resolved service.
+type service struct {
+	image  string
+	labels map[string]any
+	refs   []string // every image it starts something from or mounts: its own, its hooks', its image volumes'
+	all    map[string]any
+}
+
+// decodeConfig reads the JSON of `compose config`: its services, and the other top-level keys.
+func decodeConfig(stdout []byte) (rest map[string]any, services map[string]service, err error) {
+	if err := json.Unmarshal(stack.Unescape(stdout), &rest); err != nil {
+		return nil, nil, fmt.Errorf("config: compose's config: %w", err)
+	}
+	services = map[string]service{}
+	all, _ := rest["services"].(map[string]any)
+	delete(rest, "services")
+	for name, v := range all {
+		fields, ok := v.(map[string]any)
+		if !ok {
+			return nil, nil, fmt.Errorf("config: compose's config: service %s is no object", name)
+		}
+		s := service{all: fields}
+		s.image, _ = fields["image"].(string)
+		s.labels, _ = fields["labels"].(map[string]any)
+		s.refs = append(s.refs, s.image)
+		for _, field := range fields {
+			list, _ := field.([]any)
+			for _, e := range list {
+				entry, _ := e.(map[string]any)
+				ref, _ := entry["image"].(string)
+				if entry["type"] == "image" {
+					ref, _ = entry["source"].(string)
+				}
+				s.refs = append(s.refs, ref)
+			}
+		}
+		s.refs = slices.DeleteFunc(s.refs, func(ref string) bool { return ref == "" })
+		services[name] = s
+	}
+	return rest, services, nil
 }
 
 // config resolves file, not yet on disk, as compose will start it, and checks its images. Compose decides here, not
 // the text: ${TAG}, an anchor or a line stack.Pin does not know could still name an image nobody verified.
-func (m *managedRun) config(step string, file []byte) (map[string]serviceConfig, error) {
+func (m *managedRun) config(step string, file []byte) (map[string]service, error) {
 	stdout, err := m.compose(step, file, nil, "config", "--format", "json")
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var c struct {
-		Services map[string]serviceConfig `json:"services"`
-	}
-	if err := json.Unmarshal(stdout, &c); err != nil {
-		return nil, fmt.Errorf("config: compose's config: %w", err)
+	rest, services, err := decodeConfig(stdout)
+	if err != nil {
+		return nil, err
 	}
 	deployable := false
-	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
-		s := c.Services[name]
-		if _, own := stack.Own(s.Image, m.marker.Repo); own && !slices.Contains(m.pinned, s.Image) {
-			return nil, fmt.Errorf("service %s: own image %s is not pinned to the release", name, s.Image)
+	for _, name := range slices.Sorted(maps.Keys(services)) {
+		if ref := m.unpinned(services[name].all); ref != "" {
+			return nil, fmt.Errorf("service %s: own image %s is not pinned to the release", name, ref)
 		}
-		deployable = deployable || s.Labels[inventory.DeployLabel] == "true"
+		deployable = deployable || services[name].labels[inventory.DeployLabel] == "true"
+	}
+	if ref := m.unpinned(rest); ref != "" {
+		return nil, fmt.Errorf("own image %s is not pinned to the release", ref)
 	}
 	if !deployable {
 		return nil, errors.New("the release's compose file sets " + inventory.DeployLabel +
 			"=true on no service: no later deploy would be possible")
 	}
-	return c.Services, nil
+	return services, nil
+}
+
+// unpinned is a string anywhere in v that names an own image other than the verified ones, empty without one. Any
+// string: compose starts images from more places than a service's image, and adds new ones.
+func (m *managedRun) unpinned(v any) string {
+	switch t := v.(type) {
+	case string:
+		_, own := stack.Own(t, m.marker.Repo)
+		if _, ok := m.pinned[t]; own && !ok && !m.foreign[t] {
+			return t
+		}
+	case []any:
+		for _, e := range t {
+			if ref := m.unpinned(e); ref != "" {
+				return ref
+			}
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			if ref := m.unpinned(t[k]); ref != "" {
+				return ref
+			}
+		}
+	}
+	return ""
 }
 
 // compose runs compose on file, nil for the one on disk. Its stdout is never logged: config's holds the stack's
@@ -421,39 +516,90 @@ func (m *managedRun) services(step string, file []byte) ([]string, error) {
 	return strings.Fields(string(stdout)), err
 }
 
-// guard refuses a draft that asks for more than the installed file unless the owner approved commit revision. It
-// returns the services the draft starts.
-func (m *managedRun) guard(draft []byte, revision string) ([]string, error) {
+// guard refuses a draft, its services resolved, that asks for more than the installed file unless the owner approved
+// commit revision. The draft's images are on the host afterwards.
+func (m *managedRun) guard(draft []byte, resolved map[string]service, revision string) error {
 	old, err := m.rightsInput("old", nil)
 	if err != nil {
-		return nil, fmt.Errorf("config of the installed compose.yaml: %w", err)
+		return fmt.Errorf("config of the installed compose.yaml: %w", err)
 	}
 	next, err := m.rightsInput("next", draft)
 	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+		return fmt.Errorf("config: %w", err)
 	}
-	report, err := stack.Rights(old, next, m.t.Project, m.t.WorkingDir, m.file)
+	report, err := stack.Rights(old, next, stack.Stack{
+		Project: m.t.Project, Dir: m.t.WorkingDir, ComposeFile: m.file, EnvFiles: m.t.EnvFiles,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("rights: %w", err)
+		return fmt.Errorf("rights: %w", err)
 	}
 	if len(report.Refused) > 0 {
-		return nil, errors.New("not supported in a managed stack: " + strings.Join(report.Refused, ", "))
+		return errors.New("not supported in a managed stack: " + strings.Join(report.Refused, ", "))
 	}
-	if len(report.Needs) > 0 && m.marker.Allow != revision {
-		m.out.write(strings.Join(report.Needs, "\n") + "\n")
-		return nil, m.approval(report.Needs, revision)
+	// Before the approval: what an image's labels ask for is known once it is here.
+	if err := m.allPresent(resolved); err != nil {
+		return err
+	}
+	baked, err := m.imageLabels(old.Active, resolved)
+	if err != nil {
+		return err
+	}
+	needs := slices.Sorted(slices.Values(append(report.Needs, baked...)))
+	if len(needs) > 0 && m.marker.Allow != revision {
+		m.out.write(strings.Join(needs, "\n") + "\n")
+		return m.approval(needs, revision)
 	}
 	if len(report.Paths) > 0 {
 		args := append([]string{"-compose-paths", m.t.WorkingDir}, report.Paths...)
 		links, err := m.r.fileHelper(m.r.ctx, m.d, m.out, "paths", nil, readArgs(m.r.o, m.t, helperName(m.d, "paths"), args))
 		if err != nil {
-			return nil, fmt.Errorf("paths: %w", err)
+			return fmt.Errorf("paths: %w", err)
 		}
 		if s := strings.TrimSpace(string(links)); s != "" {
-			return nil, errors.New("symlink in a path the new compose.yaml uses: " + strings.ReplaceAll(s, "\n", ", "))
+			return errors.New("symlink in a path the new compose.yaml uses: " + strings.ReplaceAll(s, "\n", ", "))
 		}
 	}
-	return next.Active, nil
+	return nil
+}
+
+// imageLabels lists the Traefik labels next's images bring along beyond those of the images the installed services run:
+// docker merges an image's labels into the container's, Traefik reads them there, and no compose file shows them.
+func (m *managedRun) imageLabels(installed []string, next map[string]service) ([]string, error) {
+	var needs []string
+	for _, name := range slices.Sorted(maps.Keys(next)) {
+		s := next[name]
+		labels := m.pinned[s.image].labels
+		if labels == nil {
+			labels = m.local[s.image].Config.Labels
+		}
+		baked := maps.Clone(labels)
+		maps.DeleteFunc(baked, func(k, _ string) bool {
+			// The same spelling only: docker keeps Traefik.x beside traefik.x.
+			_, set := s.labels[k]
+			return set || !strings.HasPrefix(strings.ToLower(k), "traefik.")
+		})
+		if len(baked) == 0 {
+			continue
+		}
+		var had map[string]string
+		i := slices.IndexFunc(m.siblings, func(t inventory.Target) bool { return t.Service == name })
+		if i >= 0 && slices.Contains(installed, name) {
+			// The container's image id, not the installed ref: without a digest that names what was pulled just now. Gone
+			// from the host: nothing to compare with, so all of them need approval.
+			id := m.siblings[i].ImageID
+			img, _, err := m.lookUp(id)
+			if err != nil {
+				return nil, fmt.Errorf("%s: inspect: %w", id, err)
+			}
+			had = img.Config.Labels
+		}
+		for k, v := range baked {
+			if was, ok := had[k]; !ok || was != v {
+				needs = append(needs, fmt.Sprintf("service %s: image label %s", name, k))
+			}
+		}
+	}
+	return needs, nil
 }
 
 func (m *managedRun) rightsInput(step string, file []byte) (stack.Input, error) {
@@ -483,43 +629,100 @@ func (m *managedRun) approval(needs []string, revision string) error {
 	return fmt.Errorf("new rights need approval on the host: %s the last line of %s (%s)", how, m.file, first)
 }
 
-// pullMissing pulls the images file starts that the host lacks.
-func (m *managedRun) pullMissing(file []byte) error {
-	ctx, cancel := context.WithTimeout(m.r.ctx, m.r.o.PullTimeout)
-	defer cancel()
-	stdout, err := m.r.composeRun(ctx, m.t, m.out, helperName(m.d, "pull"), composeCall{
-		args: []string{"pull", "--policy", "missing", "--ignore-buildable"}, file: file, login: true,
-	})
-	m.out.write(string(stdout))
-	if err != nil {
-		return fmt.Errorf("pull: %w", err)
+// refs are the images services need on the host, each once, sorted.
+func refs(services map[string]service) []string {
+	var all []string
+	for _, s := range services {
+		all = append(all, s.refs...)
+	}
+	slices.Sort(all)
+	return slices.Compact(all)
+}
+
+// allPresent pulls the images of services the host lacks; the verified ones are here.
+func (m *managedRun) allPresent(services map[string]service) error {
+	for _, ref := range refs(services) {
+		if m.pinned[ref].digest != "" {
+			continue
+		}
+		if _, err := m.present(ref); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// pinThirdParty pulls what the draft starts beside the own images and pins it to the digest the host then has. An image
-// built on the host has none, a ref from a variable is not in the text: both stay as they are.
-func (m *managedRun) pinThirdParty(draft []byte, resolved map[string]serviceConfig) ([]byte, error) {
-	if err := m.pullMissing(draft); err != nil {
-		return nil, err
+// present is the image ref names, pulled when the host lacks it. Not by compose: its pull policy "missing" pulls a
+// present :latest all the same, and one built on the host is in no registry.
+func (m *managedRun) present(ref string) (inventory.Image, error) {
+	if img, ok := m.local[ref]; ok {
+		return img, nil
 	}
+	img, ok, err := m.lookUp(ref)
+	if err == nil && !ok {
+		if err := m.pull(ref); err != nil {
+			return inventory.Image{}, fmt.Errorf("pull %s: %w", ref, err)
+		}
+		m.pulled[ref] = true
+		img, err = m.inspect(ref)
+	}
+	if err != nil {
+		return inventory.Image{}, fmt.Errorf("%s: inspect: %w", ref, err)
+	}
+	m.local[ref] = img
+	return img, nil
+}
+
+func (m *managedRun) lookUp(ref string) (inventory.Image, bool, error) {
+	ctx, cancel := context.WithTimeout(m.r.ctx, inspectTimeout)
+	defer cancel()
+	return m.r.localImage(ctx, ref)
+}
+
+// pinThirdParty pins what the draft starts beside the own images to the digest the host has, when a registry has it
+// too. A ref from a variable is not in the text and stays as it is.
+func (m *managedRun) pinThirdParty(draft []byte, resolved map[string]service) ([]byte, error) {
 	literal := stack.Images(draft)
 	pins := map[string]string{}
-	for _, name := range slices.Sorted(maps.Keys(resolved)) {
-		ref := resolved[name].Image
-		_, own := stack.Own(ref, m.marker.Repo)
-		if own || strings.Contains(ref, "@") || pins[ref] != "" || !slices.Contains(literal, ref) {
+	for _, ref := range refs(resolved) {
+		if _, own := m.pinned[ref]; own || strings.Contains(ref, "@") || !slices.Contains(literal, ref) {
 			continue
 		}
-		img, err := m.inspect(ref)
+		digest, err := m.registryDigest(ref)
 		if err != nil {
-			return nil, fmt.Errorf("%s: inspect: %w", ref, err)
+			return nil, err
 		}
-		if digest := repoDigest(img, ref); digest != "" {
-			pins[ref] = ref + "@" + digest
+		if digest == "" {
+			m.out.write(ref + ": not pinned, no registry digest\n")
+			continue
+		}
+		pins[ref] = ref + "@" + digest
+		if m.foreign[ref] {
+			m.foreign[pins[ref]] = true
 		}
 	}
 	return stack.Pin(draft, pins), nil
+}
+
+// registryDigest is the digest the image of ref has on the host, empty when no registry is known to have it: under
+// docker's containerd image store one built on the host has a digest as well, and pinned to that a prune would lose it
+// for good.
+func (m *managedRun) registryDigest(ref string) (string, error) {
+	img, err := m.present(ref)
+	if err != nil {
+		return "", err
+	}
+	digest := repoDigest(img, ref)
+	if digest == "" || m.pulled[ref] || slices.Contains(stack.Images(m.installed), ref+"@"+digest) {
+		return digest, nil
+	}
+	if err := m.pull(docker.Repo(ref) + "@" + digest); err != nil {
+		if m.r.ctx.Err() != nil {
+			return "", fmt.Errorf("pull %s: %w", ref, err)
+		}
+		return "", nil
+	}
+	return digest, nil
 }
 
 // write puts final in the installed file's place, unless that is no longer the one read at the start.
@@ -530,8 +733,8 @@ func (m *managedRun) write(final []byte) error {
 	if err := m.r.ctx.Err(); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
-	sum := sha256.Sum256(m.installed)
-	stdin := append([]byte(hex.EncodeToString(sum[:])+"\n"), final...)
+	prev, next := sha256.Sum256(m.installed), sha256.Sum256(final)
+	stdin := append([]byte(hex.EncodeToString(prev[:])+"\n"+hex.EncodeToString(next[:])+"\n"), final...)
 	// Outlives a cancelled runner (shutdown): the file is written in place, a helper killed halfway leaves it cut off.
 	_, err := m.r.fileHelper(context.WithoutCancel(m.r.ctx), m.d, m.out, "write", stdin,
 		writeArgs(m.r.o, m.t.Project, helperName(m.d, "write"), m.file))
@@ -545,7 +748,7 @@ func (m *managedRun) write(final []byte) error {
 }
 
 // up starts the whole project from the file on disk, which must be want; services are the ones it starts.
-func (m *managedRun) up(want []byte, services []string) (Snapshot, error) {
+func (m *managedRun) up(want []byte, services map[string]service) (Snapshot, error) {
 	files, err := m.r.readFiles(m.d, m.t, m.out, "read-again")
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("compose file: %w", err)
@@ -553,14 +756,23 @@ func (m *managedRun) up(want []byte, services []string) (Snapshot, error) {
 	if files[0].Symlink || !bytes.Equal(files[0].Content, want) {
 		return Snapshot{}, errFileChanged
 	}
-	stays := slices.Contains(services, m.t.Service)
+	s, stays := services[m.t.Service]
+	expect := m.version
+	_, own := m.pinned[s.image]
+	if !own {
+		expect = "" // a third-party image has a version of its own
+	}
 	// Without the registry login, all images are here: with the socket and the login in one container a compose file
 	// could read the login.
 	after, err := m.r.up(m.d, m.t, m.out, composeCall{args: []string{
 		"up", "-d", "--wait", "--wait-timeout", m.r.waitSeconds(), "--remove-orphans", "--pull", "never",
-	}}, m.version, stays)
-	if err == nil && !stays {
+	}}, expect, stays)
+	switch {
+	case err != nil:
+	case !stays:
 		m.out.write(fmt.Sprintf("service %s is not part of release %s\n", m.t.Service, m.version))
+	case !own:
+		m.out.write(fmt.Sprintf("service %s runs %s, not an image of release %s\n", m.t.Service, s.image, m.version))
 	}
 	return after, err
 }

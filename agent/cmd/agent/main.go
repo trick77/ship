@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -95,22 +96,30 @@ func composePaths(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// composeWrite replaces the one file named by what follows stdin's first line, the hex sha256 of the content the
-// caller read before.
+// composeWrite replaces the one file named by what follows stdin's first two lines: the hex sha256 of the content the
+// caller read before, and that of the new one. A docker client that dies mid-write ends stdin as a complete one does:
+// only the hash tells the two apart.
 func composeWrite(args []string, stdin io.Reader) error {
 	if len(args) != 1 {
 		return fmt.Errorf("compose-write: %d files, want 1", len(args))
 	}
-	// One byte past what WriteFile takes: a longer input fails there instead of being cut.
-	b, err := io.ReadAll(io.LimitReader(stdin, sha256.Size*2+1+stack.MaxFile+1))
+	const header = 2 * (sha256.Size*2 + 1)
+	b, err := io.ReadAll(io.LimitReader(stdin, header+stack.MaxFile+1))
 	if err != nil {
 		return err
 	}
-	sum, next, ok := bytes.Cut(b, []byte("\n"))
-	if !ok || len(sum) != sha256.Size*2 {
+	if len(b) > header+stack.MaxFile {
+		return fmt.Errorf("compose-write: more than %d bytes to write", stack.MaxFile)
+	}
+	prev, rest, ok := bytes.Cut(b, []byte("\n"))
+	if !ok || len(prev) != sha256.Size*2 {
 		return errors.New("compose-write: stdin does not start with a sha256 line")
 	}
-	return stack.WriteFile(args[0], string(sum), next)
+	want, next, _ := bytes.Cut(rest, []byte("\n"))
+	if sum := sha256.Sum256(next); hex.EncodeToString(sum[:]) != string(want) {
+		return errors.New("input cut off")
+	}
+	return stack.WriteFile(args[0], string(prev), next)
 }
 
 // probeAddr is the address the server listens on, read as config.Load does. That alone: another setting's fault must

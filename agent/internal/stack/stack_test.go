@@ -164,11 +164,18 @@ services:
     command: x/y:1
   f:
     image: x/y:1@sha256:00
+  h:
+    pre_start:
+      - image: x/y:1
+      - command: x
+        image: x/y:1
+      - {image: x/y:1}
+      # - image: x/y:1
   g:
     image: x/y:1`
 
 func TestImages(t *testing.T) {
-	want := []string{"x/y:1", "x/y:10", "x/y:1", "x/y:1", "${IMG", "x/y:1@sha256:00", "x/y:1"}
+	want := []string{"x/y:1", "x/y:10", "x/y:1", "x/y:1", "${IMG", "x/y:1@sha256:00", "x/y:1", "x/y:1", "x/y:1", "x/y:1"}
 	if got := Images([]byte(imagesFile)); !slices.Equal(got, want) {
 		t.Errorf("Images = %q, want %q", got, want)
 	}
@@ -192,6 +199,13 @@ services:
     command: x/y:1
   f:
     image: x/y:1@sha256:00
+  h:
+    pre_start:
+      - image: x/y:2@sha256:ff
+      - command: x
+        image: x/y:2@sha256:ff
+      - {image: x/y:2@sha256:ff}
+      # - image: x/y:1
   g:
     image: x/y:2@sha256:ff`
 	if got := string(Pin([]byte(imagesFile), map[string]string{"x/y:1": "x/y:2@sha256:ff"})); got != want {
@@ -237,7 +251,11 @@ func TestDecode(t *testing.T) {
 }
 
 func TestUnsupported(t *testing.T) {
-	file := `include: [other.yaml]
+	for _, tt := range []struct {
+		name, file string
+		want       []string
+	}{
+		{"plain", `include: [other.yaml]
 x-common:
   build: not a service
 services:
@@ -252,12 +270,33 @@ services:
   c: { image: x, build: . }
   build:
     image: x # build: x
-`
-	want := []string{"line 1: include", "line 6: extends", "line 12: build", "line 13: build"}
-	if got := Unsupported([]byte(file)); !slices.Equal(got, want) {
-		t.Errorf("Unsupported = %q, want %q", got, want)
+`, []string{"include", "service a: extends", "service b: build", "service c: build"}},
+		{"none", testBody, nil},
+		{"merged from an anchor", "x-b: &b {extends: {file: data/x.yaml, service: s}}\nservices:\n  a: {<<: *b}\n",
+			[]string{"service a: extends"}},
+		{"merged from a list", "x-b: &b {build: .}\nx-c: &c {image: x}\nservices:\n  a:\n    <<: [*c, *b]\n", []string{"service a: build"}},
+		{"alias of a service", "x-b: &b {build: .}\nservices: {a: *b}\n", []string{"service a: build"}},
+		{"flow-style root", "{services: {a: {image: x}}, include: [data/x.yaml]}", []string{"include"}},
+		{"merged into the root", "x-i: &i {include: [data/x.yaml]}\n<<: *i\nservices: {}\n", []string{"include"}},
+		{"escaped key", "services: {a: {\"\\x65xtends\": {service: b}}}\n", []string{"service a: extends"}},
+		{"beside a key that is no string", "services: {1: {build: ., 2: x}}\n", []string{"service 1: build"}},
+		{"empty include", "include:\nservices: {}\n", []string{"include"}},
+		{"second document", testBody + "---\ninclude: [data/x.yaml]\n", []string{"more than one YAML document"}},
+		{"list", "- a\n", []string{"not a mapping"}},
+		{"empty", "", []string{"unreadable YAML: EOF"}},
+		{"no services", "x-a: 1\n", []string{"no services mapping"}},
+		{"services a list", "services: [a]\n", []string{"no services mapping"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Unsupported([]byte(tt.file)); !slices.Equal(got, tt.want) {
+				t.Errorf("Unsupported = %q, want %q", got, tt.want)
+			}
+		})
 	}
-	if got := Unsupported([]byte(testBody)); got != nil {
-		t.Errorf("Unsupported = %q, want none", got)
+	for _, file := range []string{"services: {a: [}", "services:\n\ta: x\n", "services: {}\nservices: {}\n", "a: *nope\n"} {
+		if got := Unsupported([]byte(file)); len(got) != 1 || !strings.HasPrefix(got[0], "unreadable YAML: yaml: ") ||
+			strings.Contains(got[0], "\n") {
+			t.Errorf("Unsupported(%q) = %q", file, got)
+		}
 	}
 }

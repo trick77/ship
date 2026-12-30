@@ -37,21 +37,27 @@ var freeKeys = map[string]bool{
 	"init": true, "stop_signal": true, "stop_grace_period": true, "working_dir": true, "profiles": true,
 }
 
-// For the keys of both lists below less in the file is less on the host, so a release that only drops from them needs
-// no approval. No other key may join unless that holds for it: a dropped ulimit, sysctl or logging is docker's default,
-// which may allow more.
-var (
-	// shrinkingLists may lose entries.
-	shrinkingLists = map[string]bool{
-		"cap_add": true, "ports": true, "expose": true, "devices": true, "device_cgroup_rules": true, "extra_hosts": true,
-		"secrets": true, "configs": true,
+// shrinkingLists may lose entries: less in the file is less on the host. No other key may join unless that holds for
+// it: a dropped ulimit, sysctl or logging is docker's default, which may allow more.
+var shrinkingLists = map[string]bool{
+	"cap_add": true, "ports": true, "expose": true, "devices": true, "device_cgroup_rules": true, "extra_hosts": true,
+	"secrets": true, "configs": true,
+}
+
+// droppable tells whether key may go as a whole: only from a value that shared something. Dropping `network_mode: none`,
+// `ipc: private` or a sandboxed runtime ends an isolation, docker's default allows more.
+func droppable(key string, was any) bool {
+	v := str(was)
+	switch key {
+	case "privileged":
+		return true
+	case "network_mode", "pid", "ipc":
+		return v == "host" || strings.HasPrefix(v, "service:") || strings.HasPrefix(v, "container:")
+	case "userns_mode":
+		return v == "host"
 	}
-	// droppable may go as a whole.
-	droppable = map[string]bool{
-		"privileged": true, "network_mode": true, "pid": true, "ipc": true, "userns_mode": true, "cgroup_parent": true,
-		"runtime": true,
-	}
-)
+	return false
+}
 
 // object is a decoded JSON object.
 type object = map[string]any
@@ -62,11 +68,20 @@ type config struct {
 	services map[string]object
 }
 
+// Stack is where a compose project stands on the host.
+type Stack struct {
+	Project     string
+	Dir         string // the working dir, absolute
+	ComposeFile string // absolute
+	// EnvFiles are the --env-file paths compose gets. They hold the stack's secrets as Dir's .env does.
+	EnvFiles []string
+}
+
 type guard struct {
 	old, next config
 	project   string
 	dir       string
-	compose   string
+	protected []string // the compose file, .env and the env files compose gets: no container may mount them, read-only neither
 	writable  []mount  // every bind mounted read-write, in both configs
 	readOnly  []string // sources old mounts read-only
 	reads     []string // files compose itself reads for next: env files, files of secrets and configs
@@ -80,13 +95,16 @@ type mount struct {
 	index   int
 }
 
-// Rights lists what next asks for beyond old. project is the compose project's name, dir the stack's working dir
-// (absolute), composeFile the compose file's path.
-func Rights(old, next Input, project, dir, composeFile string) (Report, error) {
-	if !filepath.IsAbs(dir) || !filepath.IsAbs(composeFile) {
-		return Report{}, fmt.Errorf("stack: %q and %q must be absolute", dir, composeFile)
+// Rights lists what next asks for beyond old in the stack s.
+func Rights(old, next Input, s Stack) (Report, error) {
+	if !filepath.IsAbs(s.Dir) || !filepath.IsAbs(s.ComposeFile) {
+		return Report{}, fmt.Errorf("stack: %q and %q must be absolute", s.Dir, s.ComposeFile)
 	}
-	g := &guard{project: project, dir: filepath.Clean(dir), compose: filepath.Clean(composeFile)}
+	g := &guard{project: s.Project, dir: filepath.Clean(s.Dir)}
+	g.protected = []string{filepath.Clean(s.ComposeFile), filepath.Join(g.dir, ".env")}
+	for _, f := range s.EnvFiles {
+		g.protected = append(g.protected, g.abs(f))
+	}
 	var err error
 	if g.old, err = decode(old.Config); err != nil {
 		return Report{}, fmt.Errorf("old compose config: %w", err)
@@ -116,8 +134,12 @@ func Rights(old, next Input, project, dir, composeFile string) (Report, error) {
 	return g.report, nil
 }
 
+// Unescape turns the `$$` of `docker compose config` back into `$`. Compose doubles every `$` of its output, keys
+// included, so that it can be read as a compose file again; paths and labels must be compared as docker gets them.
+func Unescape(config []byte) []byte { return bytes.ReplaceAll(config, []byte("$$"), []byte("$")) }
+
 func decode(b []byte) (config, error) {
-	d := json.NewDecoder(bytes.NewReader(b))
+	d := json.NewDecoder(bytes.NewReader(Unescape(b)))
 	d.UseNumber() // two large numbers must not become equal as float64
 	var top object
 	if err := d.Decode(&top); err != nil {
@@ -243,7 +265,7 @@ func (g *guard) service(name string, base, svc object) {
 			ok = user(was, is)
 		default:
 			ok = same(was, is) || shrinkingLists[key] && holdsAll(was, is) ||
-				droppable[key] && (is == nil || key == "privileged" && is == false)
+				(is == nil || key == "privileged" && is == false) && droppable(key, was)
 		}
 		if !ok {
 			g.need("service %s: %s", name, key)
@@ -280,13 +302,14 @@ func (g *guard) networks(name string, was, is any) {
 		return
 	}
 	defs := asObject(g.next.top["networks"])
-	for n := range joined {
+	for n, is := range joined {
 		// As with volumes, a top-level network that is merely unchanged is not enough: this service was not on it so far.
 		def, defined := defs[n]
-		if !defined && n == "default" || defined && g.plain(n, def, "bridge") {
+		if !defined && n == "default" || defined && g.plainNetwork(n, def) {
 			continue
 		}
-		if _, on := asObject(was)[n]; !on {
+		// On a network others share, an alias or an address can take another container's place.
+		if was, on := asObject(was)[n]; !on || !sameDef(was, is) {
 			g.need("service %s: network %s", name, n)
 		}
 	}
@@ -316,7 +339,7 @@ func (g *guard) volumes(name string, was, is any) {
 			// Without a source it is an anonymous volume, nothing any other container has. A top-level volume that is
 			// merely unchanged is not enough: this service did not mount it so far.
 			def, defined := asObject(g.next.top["volumes"])[source]
-			if e["source"] == nil || defined && g.plain(source, def, "local") {
+			if e["source"] == nil || defined && g.plainVolume(source, def) {
 				continue
 			}
 		case "bind":
@@ -363,15 +386,15 @@ func overlap(a, b string) bool {
 	return a == b || below(a, b) || below(b, a)
 }
 
-// ownFile: strictly below the stack's dir, and neither its .env nor the compose file, which hold the stack's secrets
-// and rights, nor a parent of them.
+// ownFile: strictly below the stack's dir, and neither one of the protected files, which hold the stack's secrets and
+// rights, nor a parent of them.
 func (g *guard) ownFile(path string) bool {
-	return below(g.dir, path) && path != filepath.Join(g.dir, ".env") && path != g.compose && !g.holdsProtected(path)
+	return below(g.dir, path) && !slices.Contains(g.protected, path) && !g.holdsProtected(path)
 }
 
-// holdsProtected: path is a parent of the compose file or of .env.
+// holdsProtected: path is a parent of a protected file.
 func (g *guard) holdsProtected(path string) bool {
-	return below(path, g.compose) || below(path, filepath.Join(g.dir, ".env"))
+	return slices.ContainsFunc(g.protected, func(f string) bool { return below(path, f) })
 }
 
 func (g *guard) envFile(was, is any) bool {
@@ -460,11 +483,17 @@ func (g *guard) topLevel() {
 }
 
 func (g *guard) freeNetwork(name string, def any) bool {
-	return g.unchanged("networks", name, def) || g.plain(name, def, "bridge")
+	if g.unchanged("networks", name, def) {
+		return true
+	}
+	internal := func(def any) bool { return asObject(def)["internal"] == true }
+	// No longer internal: its containers reach the outside, and the outside them.
+	opened := internal(asObject(g.old.top["networks"])[name]) && !internal(def)
+	return !opened && g.plainNetwork(name, def)
 }
 
 func (g *guard) freeVolume(name string, def any) bool {
-	return g.unchanged("volumes", name, def) || g.plain(name, def, "local")
+	return g.unchanged("volumes", name, def) || g.plainVolume(name, def)
 }
 
 func (g *guard) freeFile(kind string) func(string, any) bool {
@@ -485,27 +514,58 @@ func (g *guard) freeFile(kind string) func(string, any) bool {
 
 func (g *guard) unchanged(kind, name string, def any) bool {
 	was, ok := asObject(g.old.top[kind])[name]
-	if !ok {
-		return false
-	}
-	w, wok := was.(object)
-	d, dok := def.(object)
-	if wok && dok {
-		return sameFields(w, d)
-	}
-	return same(was, def)
+	return ok && sameDef(was, def)
 }
 
-// plain: a network or volume of the stack's own with docker's default driver. driver_opts can bind any host path,
-// another name can be another stack's.
-func (g *guard) plain(key string, def any, driver string) bool {
+// plainNetwork: one of the stack's own on docker's default driver. A subnet can cover addresses of the host's network.
+func (g *guard) plainNetwork(key string, def any) bool {
+	return g.plain(key, def, "bridge", func(field string, v any) bool {
+		switch field {
+		case "internal":
+			return true
+		case "ipam":
+			ipam, ok := v.(object)
+			for f, v := range ipam {
+				if !same(v, nil) && (f != "driver" || v != "" && v != "default") {
+					return false
+				}
+			}
+			return ok
+		}
+		return false
+	})
+}
+
+// plainVolume: one of the stack's own on docker's default driver.
+func (g *guard) plainVolume(key string, def any) bool {
+	return g.plain(key, def, "local", func(string, any) bool { return false })
+}
+
+// plain: a network or volume of the stack's own with docker's default driver and labels, more tells about the other
+// fields. An allowlist, a field compose adds tomorrow needs approval: driver_opts can bind any host path, another name
+// can be another stack's.
+func (g *guard) plain(key string, def any, driver string, more func(field string, v any) bool) bool {
 	e, ok := def.(object)
 	if !ok {
 		return def == nil
 	}
-	d, name := e["driver"], e["name"]
-	return !external(e) && (d == nil || d == "" || d == driver) && same(e["driver_opts"], nil) &&
-		(name == nil || name == "" || name == g.project+"_"+key)
+	for field, v := range e {
+		free := false
+		switch field {
+		case "name":
+			free = v == "" || v == g.project+"_"+key
+		case "driver":
+			free = v == "" || v == driver
+		case "labels":
+			free = true
+		default:
+			free = more(field, v)
+		}
+		if !free && !same(v, nil) {
+			return false
+		}
+	}
+	return true
 }
 
 func external(def object) bool {
@@ -545,6 +605,16 @@ func norm(v any) any {
 // sameFields compares two objects whose keys are fixed fields: one holding null or nothing equals an absent one.
 func sameFields(a, b object) bool {
 	return !slices.ContainsFunc(keys(a, b), func(k string) bool { return !same(a[k], b[k]) })
+}
+
+// sameDef compares two definitions: objects by their fields, anything else as it stands.
+func sameDef(a, b any) bool {
+	x, xok := a.(object)
+	y, yok := b.(object)
+	if (xok || a == nil) && (yok || b == nil) {
+		return sameFields(x, y)
+	}
+	return same(a, b)
 }
 
 // holdsAll tells whether list has every entry of want, both JSON lists or absent.

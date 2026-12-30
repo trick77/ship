@@ -18,6 +18,7 @@ import (
 	"github.com/trick77/ship/agent/internal/config"
 	"github.com/trick77/ship/agent/internal/deploy"
 	"github.com/trick77/ship/agent/internal/docker"
+	"github.com/trick77/ship/agent/internal/stack"
 )
 
 type fakeDocker struct {
@@ -236,16 +237,26 @@ func TestComposePaths(t *testing.T) {
 }
 
 func TestComposeWrite(t *testing.T) {
-	sum := sha256.Sum256([]byte("old\n"))
-	old := hex.EncodeToString(sum[:])
+	line := func(content string) string {
+		sum := sha256.Sum256([]byte(content))
+		return hex.EncodeToString(sum[:]) + "\n"
+	}
+	header := line("old\n") + line("new\nfile\n")
+	big := strings.Repeat("x", stack.MaxFile+1)
 	for _, tc := range []struct {
 		name, stdin, want string
 		code              int
+		stderr            string
 	}{
-		{"written", old + "\nnew\nfile\n", "new\nfile\n", 0},
-		{"changed since", strings.Repeat("0", 64) + "\nnew\n", "old\n", deploy.ExitChanged},
-		{"no hash line", "new\nfile\n", "old\n", 1},
-		{"nothing", "", "old\n", 1},
+		{"written", header + "new\nfile\n", "new\nfile\n", 0, ""},
+		{"changed since", line("other") + line("new\n") + "new\n", "old\n", deploy.ExitChanged, "compose.yaml changed\n"},
+		{"cut off", header + "new\nfi", "old\n", 1, "input cut off\n"},
+		{"cut off after the header", header, "old\n", 1, "input cut off\n"},
+		{"cut off in the header", header[:100], "old\n", 1, "input cut off\n"},
+		{"cut off after the first line", line("old\n"), "old\n", 1, "input cut off\n"},
+		{"too large", line("old\n") + line(big) + big, "old\n", 1, "compose-write: more than 1048576 bytes to write\n"},
+		{"no hash line", "new\nfile\n", "old\n", 1, "compose-write: stdin does not start with a sha256 line\n"},
+		{"nothing", "", "old\n", 1, "compose-write: stdin does not start with a sha256 line\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "compose.yaml")
@@ -256,7 +267,7 @@ func TestComposeWrite(t *testing.T) {
 			if code := exit(composeWrite([]string{file}, strings.NewReader(tc.stdin)), &stderr); code != tc.code {
 				t.Fatalf("exit %d, want %d: %s", code, tc.code, stderr.String())
 			}
-			if tc.code == deploy.ExitChanged && stderr.String() != "compose.yaml changed\n" {
+			if stderr.String() != tc.stderr {
 				t.Fatalf("stderr %q", stderr.String())
 			}
 			got, err := os.ReadFile(file) //nolint:gosec // the test's own file

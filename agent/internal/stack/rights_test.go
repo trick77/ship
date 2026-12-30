@@ -12,9 +12,11 @@ const (
 	testCompose = testDir + "/compose.yaml"
 )
 
+var testStack = Stack{Project: "p", Dir: testDir, ComposeFile: testCompose}
+
 func rights(t *testing.T, old, next Input) Report {
 	t.Helper()
-	r, err := Rights(old, next, "p", testDir, testCompose)
+	r, err := Rights(old, next, testStack)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +74,12 @@ func TestRights_service(t *testing.T) {
 			`"expose":["2"],"extra_hosts":["b=2"]`, Report{}},
 		{"network_mode host dropped", `"network_mode":"host"`, ``, Report{}},
 		{"network_mode changed", `"network_mode":"service:b"`, `"network_mode":"host"`, needs("network_mode")},
-		{"other modes dropped", `"pid":"host","ipc":"host","userns_mode":"host","cgroup_parent":"x","runtime":"nvidia"`, ``, Report{}},
+		{"network_mode none dropped", `"network_mode":"none"`, ``, needs("network_mode")},
+		{"other modes dropped", `"pid":"host","ipc":"host","userns_mode":"host"`, ``, Report{}},
+		{"another container's modes dropped", `"network_mode":"service:b","pid":"container:x","ipc":"service:b"`, ``, Report{}},
+		{"isolating modes dropped", `"ipc":"private","pid":"private","userns_mode":"service:b","cgroup_parent":"x","runtime":"runsc"`, ``,
+			needs("cgroup_parent", "ipc", "pid", "runtime", "userns_mode")},
+		{"mode to false", `"network_mode":"host"`, `"network_mode":false`, needs("network_mode")},
 		{"ulimits dropped", `"ulimits":{"nofile":1024}`, ``, needs("ulimits")},
 		{"other key gone", `"dns":["1.1.1.1"]`, ``, needs("dns")},
 		{"several keys", ``, `"pid":"host","network_mode":"host","devices":[{"source":"/dev/kvm"}]`,
@@ -151,6 +158,8 @@ func TestRights_binds(t *testing.T) {
 	}{
 		{"below dir", "", bind(data, "/d", ""), Report{Paths: []string{data}}},
 		{"below dir read-only", "", bind(data+"/", "/d", ro), Report{Paths: []string{data}}},
+		{"$ in the name", "", bind(testDir+"/data/a$$b", "/d", ""), Report{Paths: []string{testDir + "/data/a$b"}}},
+		{"inside a writable one with $", bind(data+"$$", "/d", ""), bind(data+"$$/x", "/x", ro), needs(data + "$/x:/x")},
 		{"kept", bind("/var/run/docker.sock", "/s", ""), bind("/var/run/docker.sock", "/s", ""), Report{}},
 		{"docker socket", "", bind("/var/run/docker.sock", "/s", ro), needs("/var/run/docker.sock:/s")},
 		{"sibling with dir's prefix", "", bind(testDir+"x", "/d", ro), needs(testDir + "x:/d")},
@@ -284,7 +293,37 @@ func TestRights_parentOfComposeFile(t *testing.T) {
 		{"secret", ``, `"secrets":{"s":{"file":"/srv/stacks/p/conf"}}`, Report{Needs: []string{"secret s"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Rights(oneService(``, ""), oneService(tt.body, tt.top), "p", testDir, compose)
+			got, err := Rights(oneService(``, ""), oneService(tt.body, tt.top), Stack{Project: "p", Dir: testDir, ComposeFile: compose})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, got, tt.want)
+		})
+	}
+}
+
+// The --env-file paths compose gets are protected as .env is.
+func TestRights_envFiles(t *testing.T) {
+	bind := func(source, more string) string {
+		return fmt.Sprintf(`"volumes":[{"type":"bind","source":%q,"target":"/x"%s}]`, source, more)
+	}
+	needs := func(source string) Report { return Report{Needs: []string{"service a: volume " + source + ":/x"}} }
+	const ro = `,"read_only":true`
+	for _, tt := range []struct {
+		name, body, top string
+		want            Report
+	}{
+		{"itself", bind(testDir+"/prod.env", ""), ``, needs(testDir + "/prod.env")},
+		{"itself read-only", bind(testDir+"/prod.env", ro), ``, needs(testDir + "/prod.env")},
+		{"parent", bind(testDir+"/env", ro), ``, needs(testDir + "/env")},
+		{".env still", bind(testDir+"/.env", ro), ``, needs(testDir + "/.env")},
+		{"beside", bind(testDir+"/env2", ro), ``, Report{Paths: []string{testDir + "/env2"}}},
+		{"secret", ``, `"secrets":{"s":{"file":"/srv/stacks/p/prod.env"}}`, Report{Needs: []string{"secret s"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := testStack
+			s.EnvFiles = []string{testDir + "/prod.env", testDir + "/env/more.env"}
+			got, err := Rights(oneService(``, ""), oneService(tt.body, tt.top), s)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -310,8 +349,27 @@ func TestRights_topLevel(t *testing.T) {
 		{"new external network", ``, ``, onN, `"networks":{"n":{"external":true}}`, needs("network n", "service a: network n")},
 		{"external network joined", ``, `"networks":{"n":{"external":true}}`, onN, `"networks":{"n":{"external":true}}`,
 			needs("service a: network n")},
-		{"external network kept", onN, `"networks":{"n":{"external":true}}`, `"networks":{"n":{"aliases":["x"]}}`,
-			`"networks":{"n":{"external":true,"ipam":{}}}`, Report{}},
+		{"external network kept", `"networks":{"n":{"aliases":["x"]}}`, `"networks":{"n":{"external":true}}`,
+			`"networks":{"n":{"aliases":["x"],"driver_opts":null}}`, `"networks":{"n":{"external":true,"ipam":{}}}`, Report{}},
+		{"alias on an external network", onN, `"networks":{"n":{"external":true}}`, `"networks":{"n":{"aliases":["x"]}}`,
+			`"networks":{"n":{"external":true}}`, needs("service a: network n")},
+		{"address on an external network", `"networks":{"n":{"ipv4_address":"10.0.0.2"}}`, `"networks":{"n":{"external":true}}`,
+			`"networks":{"n":{"ipv4_address":"10.0.0.3"}}`, `"networks":{"n":{"external":true}}`, needs("service a: network n")},
+		{"alias on an own network", onN, `"networks":{"n":{}}`, `"networks":{"n":{"aliases":["x"],"priority":1}}`,
+			`"networks":{"n":{}}`, Report{}},
+		{"own network, internal and labelled", ``, ``, onN,
+			`"networks":{"n":{"name":"p_n","driver":"","internal":true,"labels":{"a":"b"},"ipam":{"driver":"default","config":[]}}}`, Report{}},
+		{"network turned internal", onN, `"networks":{"n":{}}`, onN, `"networks":{"n":{"internal":true}}`, Report{}},
+		{"network internal no more", onN, `"networks":{"n":{"internal":true}}`, onN, `"networks":{"n":{}}`, needs("network n")},
+		{"network internal false", onN, `"networks":{"n":{"internal":true}}`, onN, `"networks":{"n":{"internal":false}}`, needs("network n")},
+		{"network subnet", onN, `"networks":{"n":{}}`, onN, `"networks":{"n":{"ipam":{"config":[{"subnet":"10.0.0.0/8"}]}}}`, needs("network n")},
+		{"network subnet kept", onN, `"networks":{"n":{"ipam":{"config":[{"subnet":"10.0.0.0/8"}]}}}`, onN,
+			`"networks":{"n":{"ipam":{"config":[{"subnet":"10.0.0.0/8"}]}}}`, Report{}},
+		{"network ipam driver", ``, ``, ``, `"networks":{"n":{"ipam":{"driver":"x"}}}`, needs("network n")},
+		{"network ipam options", ``, ``, ``, `"networks":{"n":{"ipam":{"options":{"a":"b"}}}}`, needs("network n")},
+		{"network unknown field", ``, ``, ``, `"networks":{"n":{"attachable":true}}`, needs("network n")},
+		{"volume labels", ``, ``, volV, `"volumes":{"v":{"labels":{"a":"b"}}}`, Report{}},
+		{"volume unknown field", ``, ``, ``, `"volumes":{"v":{"internal":true}}`, needs("volume v")},
 		{"network turned external", onN, `"networks":{"n":{}}`, onN, `"networks":{"n":{"external":true}}`, needs("network n")},
 		{"network driver", ``, ``, ``, `"networks":{"n":{"driver":"macvlan"}}`, needs("network n")},
 		{"network driver_opts", ``, ``, ``, `"networks":{"n":{"driver_opts":{"x":"y"}}}`, needs("network n")},
@@ -387,17 +445,17 @@ func TestRights_errors(t *testing.T) {
 		"volumes is a string":    {Config: []byte(`{"volumes":"x"}`)},
 		"unknown active service": {Config: []byte(`{"services":{}}`), Active: []string{"a"}},
 	} {
-		if _, err := Rights(good, bad, "p", testDir, testCompose); err == nil {
+		if _, err := Rights(good, bad, testStack); err == nil {
 			t.Errorf("next %s: no error", name)
 		}
 		if name == "unknown active service" {
 			continue // in old it only means there is no baseline
 		}
-		if _, err := Rights(bad, good, "p", testDir, testCompose); err == nil {
+		if _, err := Rights(bad, good, testStack); err == nil {
 			t.Errorf("old %s: no error", name)
 		}
 	}
-	if _, err := Rights(good, good, "p", "p", testCompose); err == nil {
+	if _, err := Rights(good, good, Stack{Project: "p", Dir: "p", ComposeFile: testCompose}); err == nil {
 		t.Error("relative dir: no error")
 	}
 }

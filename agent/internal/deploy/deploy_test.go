@@ -1211,10 +1211,46 @@ func TestStartRejects(t *testing.T) {
 		t.Fatalf("not deployable: %v", err)
 	}
 
+	// Not running and nothing else: refused without a version, and with one when the label is missing too.
+	for _, tc := range []struct {
+		only    bool
+		version string
+	}{{true, ""}, {false, "1.2.3"}} {
+		f := newFinder()
+		f.before = func(p string) inventory.Target {
+			t := target(p)
+			t.Deployable, t.Reason, t.OnlyNotRunning = false, inventory.ReasonNotRunning, tc.only
+			return t
+		}
+		_, err := newRunner(t, &fakeDocker{}, f, nil).Start(context.Background(),
+			Request{Project: "p", Service: "app", ExpectVersion: tc.version})
+		if nd, ok := errors.AsType[*NotDeployableError](err); !ok || nd.Reason != inventory.ReasonNotRunning {
+			t.Fatalf("not running, %+v: %v", tc, err)
+		}
+	}
+
 	boom := errors.New("boom")
 	_, err = newRunner(t, &fakeDocker{}, &fakeFinder{err: boom}, nil).Start(context.Background(), Request{Project: "p", Service: "app"})
 	if !errors.Is(err, boom) {
 		t.Fatalf("find error: %v", err)
+	}
+}
+
+// Only the compose file tells whether the stack is managed: the run looks, and fails an unmanaged one.
+func TestNotRunningUnmanaged(t *testing.T) {
+	f := newFinder()
+	f.before = func(p string) inventory.Target {
+		t := target(p)
+		t.Deployable, t.Reason, t.OnlyNotRunning = false, inventory.ReasonNotRunning, true
+		return t
+	}
+	d := &fakeDocker{steps: happySteps()}
+	got := run(t, newRunner(t, d, f, nil), Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"})
+	if got.State != Failed || got.Error != "deploy: service not deployable: not_running" {
+		t.Fatalf("got %+v", got)
+	}
+	if n := len(d.called("config")) + len(d.called("pull")) + len(d.called("up")); n != 0 {
+		t.Fatalf("%d helpers ran past the refusal", n)
 	}
 }
 

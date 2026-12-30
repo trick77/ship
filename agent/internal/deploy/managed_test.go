@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/trick77/ship/agent/internal/docker"
 	"github.com/trick77/ship/agent/internal/inventory"
 	"github.com/trick77/ship/agent/internal/stack"
@@ -62,29 +64,22 @@ func composeLabelOf(t *testing.T, file string) string {
 	return base64.StdEncoding.EncodeToString(b.Bytes())
 }
 
-// resolveFile is `compose config` for a file of the shape above: every line of a service is "key: <JSON value>".
+// resolveFile is `compose config` for file, whose entries must stand in compose's long form.
 func resolveFile(file []byte, allProfiles bool) (string, []string) {
-	services := map[string]map[string]json.RawMessage{}
-	name := ""
-	for line := range strings.Lines(string(file)) {
-		line = strings.ReplaceAll(strings.TrimRight(line, "\n"), "${TAG}", "latest")
-		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
-		switch {
-		case strings.HasPrefix(line, "    "):
-			services[name][key] = json.RawMessage(strings.TrimSpace(value))
-		case strings.HasPrefix(line, "  "):
-			name = key
-			services[name] = map[string]json.RawMessage{}
-		}
+	var c struct {
+		Services map[string]map[string]any `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(bytes.ReplaceAll(file, []byte("${TAG}"), []byte("latest")), &c); err != nil {
+		return "broken fixture: " + err.Error(), nil
 	}
 	if !allProfiles {
-		maps.DeleteFunc(services, func(_ string, s map[string]json.RawMessage) bool { return s["profiles"] != nil })
+		maps.DeleteFunc(c.Services, func(_ string, s map[string]any) bool { return s["profiles"] != nil })
 	}
-	b, err := json.Marshal(map[string]any{"name": "p", "services": services})
+	b, err := json.Marshal(map[string]any{"name": "p", "services": c.Services})
 	if err != nil {
 		return "broken fixture: " + err.Error(), nil
 	}
-	return string(b), slices.Sorted(maps.Keys(services))
+	return strings.ReplaceAll(string(b), "$", "$$"), slices.Sorted(maps.Keys(c.Services))
 }
 
 // host is a docker host with one managed stack, p, at release 1.0.0, and a registry holding 1.2.3.
@@ -93,10 +88,32 @@ type host struct {
 	d      *fakeDocker
 	disk   []byte
 	images map[string]inventory.Image // what docker image inspect answers, by ref
+	remote map[string]inventory.Image // what a pull brings, by ref; one of images can be pulled as well
 	list   []inventory.Target
 	after  inventory.Target
 	finds  int
 	logBuf bytes.Buffer
+}
+
+// image is an image with a digest in repo; labels are key, value, …
+func image(id, repo string, labels ...string) inventory.Image {
+	img := inventory.Image{ID: "sha256:" + id, RepoDigests: []string{repo + "@" + digestOf(repo)}}
+	img.Config.Labels = map[string]string{}
+	for kv := range slices.Chunk(labels, 2) {
+		img.Config.Labels[kv[0]] = kv[1]
+	}
+	return img
+}
+
+// pulls are the refs the run pulled, own releases left out.
+func (h *host) pulls() []string {
+	var refs []string
+	for _, args := range h.d.called("pull") {
+		if ref := args[len(args)-1]; !strings.HasSuffix(ref, ":1.2.3") {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 func (h *host) Find(context.Context, string, string) (inventory.Target, bool, error) {
@@ -120,6 +137,7 @@ func (h *host) publish(name string, labels map[string]string) {
 	maps.Copy(img.Config.Labels, labels)
 	h.images[name+":1.2.3"] = img
 	h.images[name+"@"+digestOf(name)] = img
+	h.images[pinTo("1.2.3")(name)] = img
 }
 
 // relabel sets a label of both own images.
@@ -137,7 +155,7 @@ func pinTo(version string) func(name string) string {
 
 func newHost(t *testing.T) *host {
 	t.Helper()
-	h := &host{t: t, images: map[string]inventory.Image{}}
+	h := &host{t: t, images: map[string]inventory.Image{}, remote: map[string]inventory.Image{}}
 	old := pinTo("1.0.0")
 	h.disk = stack.Append(stack.Pin([]byte(releaseFile), map[string]string{
 		appName + ":latest": old(appName), webName + ":latest": old(webName),
@@ -153,11 +171,22 @@ func newHost(t *testing.T) *host {
 	h.after = targetAfter("p")
 	h.publish(appName, nil)
 	h.publish(webName, nil)
-	h.images["postgres:17"] = inventory.Image{ID: "sha256:pg", RepoDigests: []string{"postgres@" + digestOf("postgres")}}
+	pg := image("pg", "postgres")
+	h.images["postgres:17"], h.images["postgres:17@"+digestOf("postgres")] = pg, pg
+	h.remote["postgres@"+digestOf("postgres")] = pg
 
 	h.d = &fakeDocker{steps: map[string]step{
-		"ps": reply("", nil), "up": reply("started\n", nil), "pull": reply("pulled\n", nil), "verify": reply("[{}]", nil),
+		"ps": reply("", nil), "up": reply("started\n", nil), "verify": reply("[{}]", nil),
 		"paths": reply("", nil), "rm": reply("", nil),
+		"pull": func(_ context.Context, args []string) (docker.Output, error) {
+			ref := args[len(args)-1]
+			if img, ok := h.remote[ref]; ok {
+				h.images[ref] = img
+			} else if _, ok := h.images[ref]; !ok {
+				return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "manifest unknown"}
+			}
+			return docker.Output{Stdout: []byte("pulled\n")}, nil
+		},
 		"read": func(ctx context.Context, args []string) (docker.Output, error) {
 			return reads(string(h.disk))(ctx, args)
 		},
@@ -181,7 +210,8 @@ func newHost(t *testing.T) *host {
 			return docker.Output{Stdout: b}, err
 		},
 		"write": func(ctx context.Context, _ []string) (docker.Output, error) {
-			sum, next, _ := bytes.Cut(ctx.Value(stdinKey{}).([]byte), []byte("\n"))
+			sum, rest, _ := bytes.Cut(ctx.Value(stdinKey{}).([]byte), []byte("\n"))
+			_, next, _ := bytes.Cut(rest, []byte("\n"))
 			if now := sha256.Sum256(h.disk); hex.EncodeToString(now[:]) != string(sum) {
 				return docker.Output{}, &docker.ExitError{Code: ExitChanged, Stderr: "compose.yaml changed"}
 			}
@@ -263,8 +293,8 @@ func TestManagedDeploy(t *testing.T) {
 		k := kind(c.args)
 		switch {
 		case k == "write":
-			sum := sha256.Sum256(before)
-			if string(c.stdin) != hex.EncodeToString(sum[:])+"\n"+string(want) {
+			sum, next := sha256.Sum256(before), sha256.Sum256(want)
+			if string(c.stdin) != hex.EncodeToString(sum[:])+"\n"+hex.EncodeToString(next[:])+"\n"+string(want) {
 				t.Errorf("write's stdin = %q", c.stdin)
 			}
 		case slices.Contains(c.args, "-f") && slices.Contains(c.args, "-") != (c.stdin != nil):
@@ -280,7 +310,7 @@ func TestManagedDeploy(t *testing.T) {
 		"pull", "inspect", "inspect", "verify", // web
 		"config<",                                // draft
 		"config", "config", "config<", "config<", // rights: installed, draft
-		"pull<", "inspect", // third-party
+		"inspect", "pull", // third-party: present, its digest confirmed
 		"config<", // final
 		"write", "read", "up",
 	}; !slices.Equal(order, want) {
@@ -291,7 +321,7 @@ func TestManagedDeploy(t *testing.T) {
 	if p := pulls[0]; !slices.Equal(p[len(p)-2:], []string{"pull", appName + ":1.2.3"}) || slices.Contains(p, "compose") {
 		t.Errorf("own pull = %v", p)
 	}
-	if p := pulls[2]; !slices.Equal(p[len(p)-4:], []string{"pull", "--policy", "missing", "--ignore-buildable"}) {
+	if p := pulls[2]; !slices.Equal(p[len(p)-2:], []string{"pull", "postgres@" + digestOf("postgres")}) {
 		t.Errorf("third-party pull = %v", p)
 	}
 	up := h.d.called("up")[0]
@@ -384,6 +414,9 @@ func TestManagedAlreadyInstalled(t *testing.T) {
 		{"unhealthy", Done, func(h *host) { h.list[1].Health = "unhealthy" }, true},
 		{"another image still old", Done, func(h *host) { h.list[1].Version = "1.0.0" }, true},
 		{"stopped", Done, func(h *host) { h.list[1].State = "exited" }, true},
+		{"third-party stopped", Done, func(h *host) { h.list[2].State = "exited" }, true},
+		{"third-party unhealthy", Done, func(h *host) { h.list[2].Health = "starting" }, true},
+		{"no container", Done, func(h *host) { h.list = h.list[:2] }, true},
 		{"last run failed", Failed, func(*host) {}, true},
 		{"no run known", "", func(*host) {}, true},
 	} {
@@ -405,9 +438,9 @@ func TestManagedAlreadyInstalled(t *testing.T) {
 			for _, c := range h.d.calls {
 				order = append(order, kind(c.args))
 			}
-			want := []string{"ps", "read"}
+			want := []string{"ps", "read", "config"}
 			if tc.wantUp {
-				want = append(want, "pull", "config", "read", "up")
+				want = append(want, "inspect", "inspect", "inspect", "read", "up")
 			}
 			if !slices.Equal(order, want) {
 				t.Errorf("calls = %v, want %v", order, want)
@@ -421,25 +454,19 @@ func TestManagedAlreadyInstalled(t *testing.T) {
 
 // A prune may have dropped an image of the installed file; `up` never pulls.
 func TestManagedAgainPulls(t *testing.T) {
+	gone := pinTo("1.2.3")(webName)
 	h := newHost(t)
 	h.disk = installedFile()
-	if got := h.deploy(); got.State != Done {
-		t.Fatalf("got %+v", got)
-	}
-	for _, c := range h.d.calls {
-		if kind(c.args) != "pull" {
-			continue
-		}
-		if !slices.Equal(c.args[len(c.args)-4:], []string{"pull", "--policy", "missing", "--ignore-buildable"}) ||
-			!strings.Contains(strings.Join(c.args, " "), "/root/login.json") || !bytes.Equal(c.stdin, installedFile()) {
-			t.Errorf("pull = %v, stdin %q", c.args, c.stdin)
-		}
+	h.remote[gone] = h.images[gone]
+	delete(h.images, gone)
+	if got := h.deploy(); got.State != Done || !slices.Equal(h.pulls(), []string{gone}) {
+		t.Fatalf("got %+v, pulled %v", got, h.pulls())
 	}
 
 	h = newHost(t)
 	h.disk = installedFile()
-	h.d.steps["pull"] = reply("", &docker.ExitError{Code: 1, Stderr: "manifest unknown"})
-	h.untouched(h.deploy(), "pull: exit status 1: manifest unknown")
+	delete(h.images, gone)
+	h.untouched(h.deploy(), "pull "+gone+": exit status 1: manifest unknown")
 }
 
 func TestManagedUntrustedRelease(t *testing.T) {
@@ -486,13 +513,22 @@ func TestManagedUntrustedRelease(t *testing.T) {
 		}, "carries a ship-agent line itself"},
 		{"payload with extends", func(h *host) {
 			h.carries(releaseFile + "    extends: {}\n")
-		}, "not supported in a managed stack: line 12: extends"},
+		}, "not supported in a managed stack: service debug: extends"},
 		{"own image not latest", func(h *host) {
+			h.images[webName+":1.1.0"] = image("web", webName, sourceLabel, "https://github.com/OWNER/app")
 			h.carries(strings.Replace(releaseFile, "app-web:latest", "app-web:1.1.0", 1))
 		}, "own image " + webName + ":1.1.0: want :latest"},
 		{"own image behind a variable", func(h *host) {
 			h.carries(strings.Replace(releaseFile, "app-web:latest", "app-web:${TAG}", 1))
 		}, "service web: own image " + webName + ":latest is not pinned"},
+		{"own image in a hook, out of the text's reach", func(h *host) {
+			h.carries(releaseFile + "    pre_start: [{\"image\": \"ghcr.io/owner/app-migrate:latest\"}]\n" +
+				"  tool:\n    image: \"postgres:17\"\n    pre_start: [{\"image\": \"ghcr.io/owner/app-migrate:latest\"}]\n")
+		}, "service tool: own image ghcr.io/owner/app-migrate:latest is not pinned"},
+		{"own image as a volume", func(h *host) {
+			h.carries(strings.Replace(releaseFile, "  db:\n",
+				"  db:\n    volumes: [{\"type\": \"image\", \"source\": \"ghcr.io/owner/app-web:latest\", \"target\": \"/w\"}]\n", 1))
+		}, "service db: own image " + webName + ":latest is not pinned"},
 		{"no deployable service", func(h *host) {
 			h.carries(strings.Replace(releaseFile, `"true"`, `"false"`, 1))
 		}, "ship.deploy=true on no service"},
@@ -572,7 +608,7 @@ func TestManagedDraftRefused(t *testing.T) {
 		change func(h *host)
 		want   string
 	}{
-		// Unsupported reads lines, compose resolves: what the text hides shows in the config.
+		// Rights holds build on its own, whatever Unsupported saw.
 		{"build", "", func(h *host) {
 			config := h.d.steps["config"]
 			h.d.steps["config"] = func(ctx context.Context, args []string) (docker.Output, error) {
@@ -602,13 +638,8 @@ func TestManagedDraftRefused(t *testing.T) {
 			return bytes.Contains(stdin, []byte("# ship-agent:"))
 		}), "config: exit status 1: required variable"},
 		{"third-party pull fails", "", func(h *host) {
-			h.d.steps["pull"] = do(func(_ context.Context, args []string) error {
-				if slices.Contains(args, "compose") {
-					return &docker.ExitError{Code: 1, Stderr: "manifest unknown"}
-				}
-				return nil
-			})
-		}, "pull: exit status 1: manifest unknown"},
+			delete(h.images, "postgres:17")
+		}, "pull postgres:17: exit status 1: manifest unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t)
@@ -639,7 +670,9 @@ func TestManagedThirdPartyLeftAsIs(t *testing.T) {
     image: "tool:dev"
 `)
 	h.images["tool:dev"] = inventory.Image{ID: "sha256:tool"}
-	if got := h.deploy(); got.State != Done {
+	h.images["postgres:latest"] = h.images["postgres:17"]
+	got := h.deploy()
+	if got.State != Done || !strings.Contains(got.Log, "tool:dev: not pinned, no registry digest\n") {
 		t.Fatalf("got %+v", got)
 	}
 	for _, want := range []string{`"postgres:${TAG}"`, `"tool:dev"`} {
@@ -647,6 +680,205 @@ func TestManagedThirdPartyLeftAsIs(t *testing.T) {
 			t.Errorf("no %s in\n%s", want, h.disk)
 		}
 	}
+}
+
+// Which third-party refs are pulled, and which are pinned: only to a digest a registry is known to have.
+func TestManagedThirdPartyPins(t *testing.T) {
+	const ref = "mytool:latest"
+	digest := digestOf("mytool")
+	for _, tc := range []struct {
+		name   string
+		change func(h *host)
+		pulls  []string
+		pinned bool
+	}{
+		{"missing: pulled", func(h *host) { h.remote[ref] = image("tool", "mytool") }, []string{ref}, true},
+		{"present, pinned in the installed file", func(h *host) {
+			h.images[ref] = image("tool", "mytool")
+			h.disk = []byte(releaseFile + "  tool:\n    image: \"" + ref + "@" + digest + "\"\n# ship-agent: owner/app\n")
+		}, nil, true},
+		{"present, the registry has it", func(h *host) {
+			h.images[ref] = image("tool", "mytool")
+			h.remote["mytool@"+digest] = h.images[ref]
+		}, []string{"mytool@" + digest}, true},
+		{"built on the host", func(h *host) { h.images[ref] = image("tool", "mytool") }, []string{"mytool@" + digest}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			h.carries(releaseFile + "  tool:\n    image: \"" + ref + "\"\n")
+			tc.change(h)
+			got := h.deploy()
+			if got.State != Done {
+				t.Fatalf("got %+v", got)
+			}
+			pulls := slices.DeleteFunc(h.pulls(), func(ref string) bool { return strings.HasPrefix(ref, "postgres") })
+			if !slices.Equal(pulls, tc.pulls) {
+				t.Errorf("pulled %v, want %v", pulls, tc.pulls)
+			}
+			if strings.Contains(string(h.disk), `"`+ref+"@"+digest+`"`) != tc.pinned ||
+				strings.Contains(got.Log, ref+": not pinned, no registry digest\n") == tc.pinned {
+				t.Errorf("pinned should be %v, log %q, installed\n%s", tc.pinned, got.Log, h.disk)
+			}
+			if slices.ContainsFunc(h.d.called("pull"), func(args []string) bool { return slices.Contains(args, "compose") }) {
+				t.Error("compose pulled")
+			}
+		})
+	}
+}
+
+// Traefik reads the labels an image brings along as it reads the compose file's.
+func TestManagedImageLabels(t *testing.T) {
+	const need = "service app: image label traefik.enable"
+	traefik := func(h *host, value string) { h.publish(appName, map[string]string{"traefik.enable": value}) }
+	installed := func(h *host, value string) {
+		h.images[h.list[0].ImageID] = image("old", appName, "traefik.enable", value)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(h *host)
+		want   string // "" the deploy goes through
+	}{
+		{"own image", func(h *host) { traefik(h, "true") }, need},
+		{"other value until now", func(h *host) { traefik(h, "true"); installed(h, "false") }, need},
+		{"the same until now", func(h *host) { traefik(h, "true"); installed(h, "true") }, ""},
+		{"approved", func(h *host) {
+			traefik(h, "true")
+			h.disk = append(bytes.TrimSuffix(h.disk, []byte("\n")), " allow "+revision+"\n"...)
+		}, ""},
+		{"third-party, another case", func(h *host) {
+			h.images["postgres:17"] = image("pg", "postgres", "Traefik.http.x", "1")
+			h.remote["postgres@"+digestOf("postgres")] = h.images["postgres:17"]
+		}, "service db: image label Traefik.http.x"},
+		{"third-party just pulled", func(h *host) {
+			delete(h.images, "postgres:17")
+			h.remote["postgres:17"] = image("pg", "postgres", "traefik.enable", "true")
+		}, "service db: image label traefik.enable"},
+		{"set by the compose file", func(h *host) {
+			file := strings.Replace(releaseFile, `"ship.deploy": "true"`, `"ship.deploy": "true", "traefik.enable": "false"`, 1)
+			label := composeLabelOf(h.t, file)
+			h.publish(appName, map[string]string{composeLabel: label, "traefik.enable": "true"})
+			h.publish(webName, map[string]string{composeLabel: label})
+		}, ""},
+		{"no label of Traefik's", func(h *host) { h.publish(appName, map[string]string{"traefiks": "1"}) }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			tc.change(h)
+			got := h.deploy()
+			if tc.want == "" {
+				if got.State != Done {
+					t.Fatalf("got %+v", got)
+				}
+				return
+			}
+			h.untouched(got, `append " allow `+revision+`" to the last line of `+diskFile+" ("+tc.want+")")
+			if !strings.Contains(got.Log, "\n"+tc.want+"\n") {
+				t.Errorf("log = %q", got.Log)
+			}
+		})
+	}
+}
+
+func TestManagedHookImage(t *testing.T) {
+	const name = "ghcr.io/owner/app-migrate"
+	file := strings.Replace(releaseFile, "  web:\n", "    pre_start:\n      - image: "+name+":latest\n  web:\n", 1)
+	h := newHost(t)
+	h.carries(file)
+	h.publish(name, map[string]string{composeLabel: composeLabelOf(t, file)})
+	h.disk = append(bytes.TrimSuffix(h.disk, []byte("\n")), " allow "+revision+"\n"...)
+	got := h.deploy()
+	pin := pinTo("1.2.3")(name)
+	if got.State != Done || !strings.Contains(got.Log, "verified "+pin+"\n") ||
+		!strings.Contains(string(h.disk), "      - image: "+pin+"\n") {
+		t.Fatalf("got %+v, installed\n%s", got, h.disk)
+	}
+}
+
+// Repo owner/app-tools publishes under owner/app's prefix.
+func TestManagedAnotherReposImage(t *testing.T) {
+	const ref = "ghcr.io/owner/app-tools:2.1.0"
+	h := newHost(t)
+	h.carries(releaseFile + "  tools:\n    image: \"" + ref + "\"\n")
+	h.remote[ref] = image("tools", "ghcr.io/owner/app-tools", sourceLabel, "https://github.com/owner/app-tools")
+	if got := h.deploy(); got.State != Done || len(h.d.called("verify")) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	if want := `"` + ref + "@" + digestOf("ghcr.io/owner/app-tools") + `"`; !strings.Contains(string(h.disk), want) {
+		t.Errorf("no %s in\n%s", want, h.disk)
+	}
+
+	// The next deploy of the version finds it running at a version of its own.
+	h.list[0].Version, h.list[1].Version = "1.2.3", "1.2.3"
+	tools := h.list[2]
+	tools.Service, tools.Image, tools.Version = "tools", ref, "2.1.0"
+	h.list = append(h.list, tools)
+	h.finds = 0
+	r := h.runner(t.Context())
+	r.add(&Deploy{ID: "before", Project: "p", State: Done})
+	got := run(t, r, Request{Project: "p", Service: "app", ExpectVersion: "1.2.3"})
+	if got.State != Done || got.Log != "release 1.2.3 already installed\n" {
+		t.Errorf("again: %+v", got)
+	}
+}
+
+// The named service runs a third-party image in the new release: that has a version of its own.
+func TestManagedServiceTurnsThirdParty(t *testing.T) {
+	h := newHost(t)
+	h.carries(`services:
+  app:
+    image: "postgres:17"
+  web:
+    image: "ghcr.io/owner/app-web:latest"
+    labels: {"ship.deploy": "true"}
+`)
+	h.after.Version = "17.4"
+	got := h.deploy()
+	if got.State != Done || got.After.Version != "17.4" ||
+		!strings.Contains(got.Log, "service app runs postgres:17@"+digestOf("postgres")+", not an image of release 1.2.3\n") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// A release that crashed at start left the service down: a rollback, or the next release, must get through.
+func TestManagedNotRunning(t *testing.T) {
+	stop := func(h *host) {
+		h.list[0].State, h.list[0].Deployable = "restarting", false
+		h.list[0].Reason, h.list[0].OnlyNotRunning = inventory.ReasonNotRunning, true
+	}
+	h := newHost(t)
+	stop(h)
+	if got := h.deploy(); got.State != Done || len(h.d.called("up")) != 1 || !bytes.Equal(h.disk, installedFile()) {
+		t.Fatalf("got %+v", got)
+	}
+
+	h = newHost(t)
+	stop(h)
+	h.disk = installedFile()
+	if got := h.deploy(); got.State != Done || len(h.d.called("up")) != 1 {
+		t.Fatalf("the same version again: %+v", got)
+	}
+}
+
+// Compose prints a literal $ doubled; the symlink check must get the path docker mounts.
+func TestManagedDollarInPath(t *testing.T) {
+	h := newHost(t)
+	h.carries(strings.Replace(releaseFile, "  web:\n", `    volumes: [{"type": "bind", "source": "`+stackDir+
+		`/a$b", "target": "/a", "read_only": true}]`+"\n  web:\n", 1))
+	if got := h.deploy(); got.State != Done {
+		t.Fatalf("got %+v", got)
+	}
+	if p := h.d.called("paths"); len(p) != 1 || p[0][len(p[0])-1] != stackDir+"/a$b" {
+		t.Fatalf("paths = %v", p)
+	}
+}
+
+// The env files compose gets hold secrets like .env.
+func TestManagedEnvFileProtected(t *testing.T) {
+	h := newHost(t)
+	h.list[0].EnvFiles = []string{stackDir + "/prod.env"}
+	h.carries(strings.Replace(releaseFile, "  web:\n", `    volumes: [{"type": "bind", "source": "`+stackDir+
+		`/prod.env", "target": "/x", "read_only": true}]`+"\n  web:\n", 1))
+	h.untouched(h.deploy(), "service app: volume "+stackDir+"/prod.env:/x")
 }
 
 func TestManagedFileChanges(t *testing.T) {
@@ -719,7 +951,7 @@ func TestManagedCancelled(t *testing.T) {
 	}{
 		{"verify", 1, false, "signature: context canceled"},
 		{"config", 1, false, "config: context canceled"},
-		{"pull", 3, false, "pull: context canceled"},
+		{"pull", 3, false, "pull postgres:17: context canceled"},
 		// Written in place: a helper killed halfway would leave the file cut off.
 		{"write", 1, true, "compose file: context canceled"},
 		{"read", 2, true, "compose file: context canceled"},
