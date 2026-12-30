@@ -159,7 +159,9 @@ func (r *Runner) Start(ctx context.Context, req Request) (Deploy, error) {
 	if !ok {
 		return Deploy{}, ErrUnknown
 	}
-	if !t.Deployable {
+	// A release that crashes at start leaves its service not running: refused, a managed stack could be neither retried
+	// nor rolled back. Only the compose file tells whether it is one, the run looks.
+	if !t.Deployable && (!t.OnlyNotRunning || req.ExpectVersion == "") {
 		return Deploy{}, &NotDeployableError{Reason: t.Reason}
 	}
 	r.mu.Lock()
@@ -293,6 +295,9 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	}
 	if isManaged(files) {
 		return r.managed(d, t, req, out, files)
+	}
+	if !t.Deployable {
+		return "", Snapshot{}, &NotDeployableError{Reason: t.Reason}
 	}
 	// The ref compose pulls and starts is what the compose file names now, not what the running container was
 	// created from: `image: app:${TAG}` follows a changed .env.
@@ -531,13 +536,19 @@ func (r *Runner) imageID(ref string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, inspectTimeout)
 	defer cancel()
 	o, err := r.o.Docker.Run(ctx, docker.Env(), "image", "inspect", "--format", "{{.Id}}", ref)
-	if e, ok := errors.AsType[*docker.ExitError](err); ok && strings.Contains(strings.ToLower(e.Stderr), "no such image") {
+	if noSuchImage(err) {
 		return "", nil
 	}
 	if err != nil {
 		return "", short(ctx, err)
 	}
 	return strings.TrimSpace(string(o.Stdout)), nil
+}
+
+// noSuchImage tells an image the host does not have from any other failure of docker's.
+func noSuchImage(err error) bool {
+	e, ok := errors.AsType[*docker.ExitError](err)
+	return ok && strings.Contains(strings.ToLower(e.Stderr), "no such image")
 }
 
 // inspectImage reads id and version label (empty without one) of the image that ref, a ref or an image id, names now.
@@ -548,12 +559,27 @@ func (r *Runner) inspectImage(ctx context.Context, ref string) (id, version stri
 
 // image is what docker knows about the image that ref, a ref or an image id, names now.
 func (r *Runner) image(ctx context.Context, ref string) (inventory.Image, error) {
+	img, err := r.rawImage(ctx, ref)
+	return img, short(ctx, err)
+}
+
+// localImage is image, ok false when the host does not have it.
+func (r *Runner) localImage(ctx context.Context, ref string) (img inventory.Image, ok bool, err error) {
+	img, err = r.rawImage(ctx, ref)
+	if noSuchImage(err) {
+		return inventory.Image{}, false, nil
+	}
+	return img, err == nil, short(ctx, err)
+}
+
+// rawImage is image with docker's own error.
+func (r *Runner) rawImage(ctx context.Context, ref string) (inventory.Image, error) {
 	if ref == "" {
 		return inventory.Image{}, errors.New("no image id")
 	}
 	o, err := r.o.Docker.Run(ctx, docker.Env(), "image", "inspect", ref)
 	if err != nil {
-		return inventory.Image{}, short(ctx, err)
+		return inventory.Image{}, err
 	}
 	var imgs []inventory.Image
 	if err := json.Unmarshal(o.Stdout, &imgs); err != nil {

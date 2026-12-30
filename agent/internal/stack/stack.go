@@ -12,7 +12,10 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/trick77/ship/agent/internal/docker"
 )
@@ -105,9 +108,10 @@ func Own(ref, repo string) (name string, ok bool) {
 	return name, name == own || strings.HasPrefix(name, own+"-")
 }
 
-// composeImg matches an image: line, or the key inside a flow mapping (db: { image: postgres:17 }). Lines, not a
-// parse: the file is edited in place and every other byte stays. Same idea as composeImg in ship's conform.
-var composeImg = regexp.MustCompile(`(?m)^\s*(?:[^#\n]*[{,]\s*)?image:[ \t]+["']?([^\s"'#,}]+)`)
+// composeImg matches an image: line, a list item's too (a hook's), or the key inside a flow mapping
+// (db: { image: postgres:17 }). Lines, not a parse: the file is edited in place and every other byte stays. Same idea
+// as composeImg in ship's conform.
+var composeImg = regexp.MustCompile(`(?m)^\s*(?:-[ \t]+)*(?:[^#\n]*[{,]\s*)?image:[ \t]+["']?([^\s"'#,}]+)`)
 
 // Images are the refs of the file's image: lines, in order, duplicates kept.
 func Images(b []byte) []string {
@@ -154,56 +158,54 @@ func Decode(label string) ([]byte, error) {
 	return b, nil
 }
 
-var (
-	topKey     = regexp.MustCompile(`^["']?([^\s"':#]+)["']?\s*:`)
-	blockedKey = regexp.MustCompile(`^["']?(extends|build)["']?\s*:`)
-	blockedIn  = regexp.MustCompile(`[{,]\s*["']?(extends|build)["']?\s*:`)
-)
-
-// Unsupported finds what a managed file may not use, one "line 12: extends" each. Only a courtesy message, best effort
-// on the text: Rights works on compose's resolved config and is what holds.
+// Unsupported finds what a managed file may not use, one "service app: extends" each, sorted. It parses the YAML,
+// anchors and merges resolved: compose's resolved config no longer shows extends and include, so nothing after this
+// holds them, and the file they point to can change once the checks are done.
 func Unsupported(b []byte) []string {
+	d := yaml.NewDecoder(bytes.NewReader(b))
+	var doc, more any
+	if err := d.Decode(&doc); err != nil {
+		return []string{"unreadable YAML: " + strings.Join(strings.Fields(err.Error()), " ")}
+	}
+	// Compose merges every document of a file.
+	if err := d.Decode(&more); !errors.Is(err, io.EOF) {
+		return []string{"more than one YAML document"}
+	}
+	top, ok := mapping(doc)
+	if !ok {
+		return []string{"not a mapping"}
+	}
 	var found []string
-	top := ""
-	service, key := -1, -1 // indents of the service names and of the current service's keys, -1 not seen yet
-	for i, line := range strings.Split(string(b), "\n") {
-		text := strings.TrimLeft(line, " ")
-		if strings.TrimSpace(text) == "" || text[0] == '#' {
-			continue
-		}
-		text, _, _ = strings.Cut(text, " #")
-		add := func(what string) { found = append(found, fmt.Sprintf("line %d: %s", i+1, what)) }
-		indent := len(line) - len(strings.TrimLeft(line, " "))
-		if indent == 0 {
-			top, service, key = "", -1, -1
-			if m := topKey.FindStringSubmatch(text); m != nil {
-				top = m[1]
+	if _, ok := top["include"]; ok {
+		found = append(found, "include")
+	}
+	services, ok := mapping(top["services"])
+	if !ok {
+		return append(found, "no services mapping")
+	}
+	for name, v := range services {
+		service, _ := mapping(v)
+		for _, key := range []string{"build", "extends"} {
+			if _, ok := service[key]; ok {
+				found = append(found, fmt.Sprintf("service %s: %s", name, key))
 			}
-			if top == "include" {
-				add("include")
-			}
-			continue
-		}
-		if top != "services" {
-			continue
-		}
-		if service < 0 {
-			service = indent
-		}
-		if indent <= service {
-			key = -1
-			for _, m := range blockedIn.FindAllStringSubmatch(text, -1) {
-				add(m[1])
-			}
-			continue
-		}
-		if key < 0 {
-			key = indent
-		}
-		// Deeper is not a service's key: an environment variable may be called build.
-		if m := blockedKey.FindStringSubmatch(text); m != nil && indent == key {
-			add(m[1])
 		}
 	}
+	slices.Sort(found)
 	return found
+}
+
+// mapping is v as a map by string. yaml decodes a mapping to map[any]any as soon as one key is no string.
+func mapping(v any) (map[string]any, bool) {
+	switch t := v.(type) {
+	case map[string]any:
+		return t, true
+	case map[any]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[fmt.Sprint(k)] = e
+		}
+		return out, true
+	}
+	return nil, false
 }

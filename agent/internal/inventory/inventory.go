@@ -60,6 +60,8 @@ type Target struct {
 	StartedAt  time.Time `json:"started_at"`
 	Deployable bool      `json:"deployable"`
 	Reason     string    `json:"reason,omitempty"`
+	// OnlyNotRunning: Reason is ReasonNotRunning, and running it would be deployable.
+	OnlyNotRunning bool `json:"-"`
 
 	// Host paths from the compose labels, cleaned. The agent cannot see them, it only compares them.
 	WorkingDir  string   `json:"-"`
@@ -269,7 +271,15 @@ func (r Reader) target(g []container, images map[string]Image) Target {
 		t.Version = img.Config.Labels[labelVersion]
 		t.Revision = img.Config.Labels[labelRevision]
 	}
-	t.Reason = r.reason(t, g, labelReason(l, img, inspected))
+	config := cmp.Or(labelReason(l, img, inspected), r.placeReason(t))
+	switch {
+	case r.Hostname != "" && slices.ContainsFunc(g, func(c container) bool { return c.Config.Hostname == r.Hostname }):
+		t.Reason = ReasonSelf
+	case t.State != "running":
+		t.Reason, t.OnlyNotRunning = ReasonNotRunning, config == ""
+	default:
+		t.Reason = config
+	}
 	t.Deployable = t.Reason == ""
 	return t
 }
@@ -289,14 +299,9 @@ func labelReason(labels map[string]string, img Image, inspected bool) string {
 	return ""
 }
 
-func (r Reader) reason(t Target, g []container, label string) string {
+// placeReason is empty when the stack and its files lie where the agent may deploy.
+func (r Reader) placeReason(t Target) string {
 	switch {
-	case r.Hostname != "" && slices.ContainsFunc(g, func(c container) bool { return c.Config.Hostname == r.Hostname }):
-		return ReasonSelf
-	case t.State != "running":
-		return ReasonNotRunning
-	case label != "":
-		return label
 	case r.StacksDir == "" || !below(t.WorkingDir, filepath.Clean(r.StacksDir)):
 		return ReasonOutside
 	case len(t.ConfigFiles) == 0 || !allBelow(t.ConfigFiles, t.WorkingDir) || !allBelow(t.EnvFiles, t.WorkingDir):

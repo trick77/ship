@@ -124,7 +124,20 @@ Waits for `check`, not `release`: an agent image finding kept ship's release red
 - compose.yaml is written in place, not temp file + rename: a rename needs the directory mounted read-write, and `.env`
   is in it. Hence the write outlives an agent shutdown: killed halfway it would leave the file cut off.
 - An approval of new rights names the commit, not the version: a version's tag can be built again from something else.
+- `extends`, `include` and `build` are looked up in the parsed YAML, hence go.yaml.in/yaml/v3 in the agent: a text scan was
+  bypassed through anchors and flow style, and compose's resolved config no longer shows the first two. Compose merges
+  every `---` document of a file, so a second one is refused.
+- Networks, volumes and dropped keys go by allowlists: `network_mode: none`, `internal` or a sandboxed runtime dropped is
+  more on the host, not less.
+- Traefik labels in an image count like the compose file's: docker merges them into the container's, where Traefik reads
+  them. Compared with the image the container runs, an unpinned ref may name a newer one already.
 - Third-party images may change without approval: else every Dependabot bump needs a hand on the host. They are pinned
-  to the digest found at install.
+  to the digest found at install, if a registry is known to have it: under docker's containerd image store one built on
+  the host has a digest too, and pinned to that a prune would lose it for good.
+- Images are pulled one by one, not by `compose pull --policy missing`: that pulls a present `:latest` all the same, and
+  one built on the host is in no registry.
+- The write helper gets the new content's hash: stdin of a docker client that died ends like a complete one.
+- A not running service is accepted with `expect_version`, checked in the run: refused at the start, a release that
+  crashes at start could be neither retried nor rolled back, and only the compose file tells whether a stack is managed.
 - `up` gets no registry login: with the socket in the same container a compose file could read it. All images are pulled
   before.

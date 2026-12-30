@@ -45,7 +45,12 @@ fails (`earlier up …`). Deploys are kept in memory only.
 
 A managed stack (see there) differs: `expect_version` is required and exact (`1.2.3`, a leading `v` ignored), the whole
 project is updated whatever service was named, nothing is re-tagged. `done` with an empty `after` when the named service
-is not part of the release (the log says so).
+is not part of the release, and with a version other than the release's when it runs a third-party image there (the log
+says so).
+
+A service that is `not_running` and otherwise deployable is accepted with an `expect_version`: a release that crashes at
+start must not block its own retry or rollback. Only the run sees whether the stack is managed; an unmanaged one fails
+(`deploy: service not deployable: not_running`). Without `expect_version` it is a 422.
 
 `/healthz` and `/readyz` (the docker daemon answers) need no token and answer only a loopback caller without
 forwarding headers (`/agent -healthcheck` inside the container, the image's `HEALTHCHECK`); anyone else gets 404.
@@ -55,7 +60,7 @@ forwarding headers (`/agent -healthcheck` inside the container, the image's `HEA
 A service is deployable when, checked in this order (`reason` otherwise):
 
 1. it is not the agent itself (`self`);
-2. it runs (`not_running`);
+2. it runs (`not_running`; see "API" for a managed stack);
 3. it carries compose's labels and `ship.deploy=true` (`no_label`); `image_unread` when it does, but docker could not
    inspect its image, so the label may be the image's: usually passing, the agent's log has the cause;
 4. its working dir is below `BACKEND_STACKS_DIR` (`outside_stacks`);
@@ -103,18 +108,21 @@ A deploy:
 
 1. pulls `<image>:<version>` of the service's own image (`ghcr.io/<owner>/<repo>` or `…/<repo>-<suffix>`), checks its
    signature and labels, takes the compose file out of its label;
-2. does the same for every other own image the file names; own images must stand there as `:latest`, all must come from
-   one commit and carry the same file;
+2. does the same for every other own image the file names, a hook's too; own images must stand there as `:latest`, all
+   must come from one commit and carry the same file. `…/<repo>-<suffix>` written any other way is refused, unless its
+   source label does not name this repo: then it is another repo's and third-party;
 3. resolves the new file with the stack's `.env`: a missing required variable fails here;
-4. checks what it may do on the host (below);
-5. pulls the third-party images missing on the host and pins them to their digest. One built on the host, or named
-   through a variable, stays as it is;
+4. pulls the third-party images missing on the host, one by one (one that is there stays, `:latest` too), and checks what
+   the release may do on the host (below);
+5. pins third-party images to their digest when a registry has it: just pulled, pinned so in the installed file, or a
+   pull by digest works. Any other (built on the host) stays as it is, the log says so; so does one named through a
+   variable;
 6. writes `compose.yaml`, unless it changed since the deploy began;
 7. runs `up -d --wait --remove-orphans --pull never` for the whole project.
 
 A failure before 6 leaves file and containers as they were. After 6 the new file stays: deploy the same version again
-(pulls what is missing, brings the installed file up once more), or another one. A version that is installed, running
-and healthy, its last deploy `done`, is `done` at once.
+(pulls what is missing, brings the installed file up once more), or another one, even when the release crashed at start.
+A version that is installed, every service of the file running and healthy, its last deploy `done`, is `done` at once.
 
 ### Checks
 
@@ -123,12 +131,15 @@ and healthy, its last deploy `done`, is `done` at once.
 - Digest: what was verified is what the file names, a tag moved later changes nothing.
 - Labels, trusted only once the signature holds: version, image name, source repo, commit, compose file.
 - Rights: only what the new file asks for beyond the installed one needs approval. Free: images, commands, environment,
-  healthchecks, limits, the stack's own networks and volumes, read-only and other mounts of the stack's own files that
-  no container can write to; dropping capabilities, ports, devices, `privileged`, `network_mode` and the like. Needs
-  approval: anything else, e.g. new `ports`, `cap_add`, `privileged`, `devices`, a mount from elsewhere or of the docker
-  socket, an external network, Traefik labels added, changed or removed, hardening dropped, `ulimits`, `sysctls`,
-  `logging` or `dns` changed or removed. Never: `build`, `extends`, `include`, a symlink in a path of the stack it newly
-  uses.
+  healthchecks, limits, the stack's own plain networks (at most `internal` and `labels` set) and volumes (at most
+  `labels`), read-only and other mounts of the stack's own files that no container can write to; dropping capabilities,
+  ports, devices, `privileged`, and `network_mode`, `pid`, `ipc` or `userns_mode` that shared the host's (the first three
+  also another container's). Needs approval: anything else, e.g. new `ports`, `cap_add`, `privileged`, `devices`, a mount
+  from elsewhere, of the docker socket, of `.env` or another env file compose gets, an external network or another alias or
+  address on one, a subnet, `internal` dropped, Traefik labels added, changed or removed, Traefik labels a new image
+  brings along itself, hardening or isolation dropped (`network_mode: none`, `ipc: private`, `runtime`), `ulimits`,
+  `sysctls`, `logging` or `dns` changed or removed. Never: `build`, `extends`, `include` (looked up in the parsed YAML,
+  one document per file), a symlink in a path of the stack it newly uses.
 
 New rights fail the deploy; the error names the commit, the log lists them all. Approve by appending it to the marker,
 then deploy again:
@@ -146,7 +157,7 @@ version with fewer does not.
   not off the stack's own data and secrets.
 - trick77/ship's master and the agent's image: the trust anchor.
 - The deploy token starting an older genuine version.
-- Third-party images: unsigned, pinned to the digest found at install time.
+- Third-party images: unsigned, pinned to the digest found at install time, not at all when no registry has it.
 - root on the host: the hash catches accidental edits, no attacker.
 
 ## Environment
@@ -300,6 +311,9 @@ Managed stacks:
 - A rollback reaches as far as the registry keeps versions (ship's cleanup: 10).
 - Old images keep their tags on the host, `docker image prune` leaves them: `docker image prune -a` removes them.
 - One-shot services do not get along with `up --wait`: it fails once one exits.
+- An own image named anywhere but in an `image:` line (an environment value, an image volume) fails the deploy: it would
+  not be pinned.
+- A third-party image is pulled for the host's platform, a service's `platform:` does not count.
 - Private images need `BACKEND_DOCKER_CONFIG_FILE`, for the signature check too.
 - A custom `BACKEND_HELPER_IMAGE` must carry cosign, its trusted root and the agent binary (`/agent`); the binary for
   unmanaged stacks too.

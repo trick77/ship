@@ -1,2 +1,4 @@
 github.com/trick77/ship/kit v0.28.3 h1:DTjNiQJnxHQt57a9srU/WSok5oVYwtSkgf/oB57dqfs=
 github.com/trick77/ship/kit v0.28.3/go.mod h1:cE+kQhN2nb5j2ML174YKdGrC41M2GxnILzQLqFupsHE=
+go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
