@@ -1,0 +1,571 @@
+package stack
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Input is one side of the comparison.
+type Input struct {
+	Config []byte   // the resolved config, all profiles
+	Active []string // names of the services compose would start (config without --profile '*')
+}
+
+// Report is what a new compose file asks for.
+type Report struct {
+	Needs   []string // what the new file asks for beyond the old one, one line each: "service loom: cap_add"; sorted
+	Refused []string // what a managed stack never may: "service x: build"; sorted
+	// Paths are the host paths compose newly reads or mounts that passed the path rules: sources of binds, env files,
+	// files of secrets and configs. The caller must still prove they hold no symlink component. Absolute, sorted, unique.
+	Paths []string
+}
+
+// freeKeys of a service may hold anything: they change what runs in the container, not what the container may do to
+// the host. An allowlist: a key compose adds tomorrow needs approval.
+var freeKeys = map[string]bool{
+	"image": true, "command": true, "entrypoint": true, "environment": true, "healthcheck": true, "depends_on": true,
+	"restart": true, "mem_limit": true, "mem_reservation": true, "memswap_limit": true, "cpus": true,
+	"cpu_shares": true, "cpu_quota": true, "cpu_period": true, "pids_limit": true, "tmpfs": true, "shm_size": true,
+	"init": true, "stop_signal": true, "stop_grace_period": true, "working_dir": true, "profiles": true,
+}
+
+// object is a decoded JSON object.
+type object = map[string]any
+
+// config is a resolved compose config. services holds all of them, whatever their profile.
+type config struct {
+	top      object
+	services map[string]object
+}
+
+type guard struct {
+	old, next config
+	project   string
+	dir       string
+	compose   string
+	writable  []mount  // every bind mounted read-write, in both configs
+	readOnly  []string // sources old mounts read-only
+	reads     []string // files compose itself reads for next: env files, files of secrets and configs
+	report    Report
+}
+
+// mount is one read-write bind; service and index name its entry in next, service is "" for one of old's.
+type mount struct {
+	source  string
+	service string
+	index   int
+}
+
+// Rights lists what next asks for beyond old. project is the compose project's name, dir the stack's working dir
+// (absolute), composeFile the compose file's path.
+func Rights(old, next Input, project, dir, composeFile string) (Report, error) {
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(composeFile) {
+		return Report{}, fmt.Errorf("stack: %q and %q must be absolute", dir, composeFile)
+	}
+	g := &guard{project: project, dir: filepath.Clean(dir), compose: filepath.Clean(composeFile)}
+	var err error
+	if g.old, err = decode(old.Config); err != nil {
+		return Report{}, fmt.Errorf("old compose config: %w", err)
+	}
+	if g.next, err = decode(next.Config); err != nil {
+		return Report{}, fmt.Errorf("new compose config: %w", err)
+	}
+	g.collectBinds()
+	g.collectReads()
+	for _, name := range next.Active {
+		svc, ok := g.next.services[name]
+		if !ok {
+			return Report{}, fmt.Errorf("new compose config: no service %q", name)
+		}
+		// One a profile kept off did not run: what its text asks for was never granted.
+		var base object
+		if slices.Contains(old.Active, name) {
+			base = g.old.services[name]
+		}
+		g.service(name, base, svc)
+	}
+	g.topLevel()
+	for _, l := range []*[]string{&g.report.Needs, &g.report.Refused, &g.report.Paths} {
+		slices.Sort(*l)
+		*l = slices.Compact(*l)
+	}
+	return g.report, nil
+}
+
+func decode(b []byte) (config, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber() // two large numbers must not become equal as float64
+	var top object
+	if err := d.Decode(&top); err != nil {
+		return config{}, err
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return config{}, errors.New("text after the config")
+	}
+	if top == nil {
+		return config{}, errors.New("not an object")
+	}
+	c := config{top: top, services: map[string]object{}}
+	for _, k := range []string{"services", "networks", "volumes", "secrets", "configs"} {
+		if _, ok := top[k].(object); !ok && top[k] != nil {
+			return config{}, fmt.Errorf("%s: not an object", k)
+		}
+	}
+	for name, v := range asObject(top["services"]) {
+		svc, ok := v.(object)
+		if !ok {
+			return config{}, fmt.Errorf("service %s: not an object", name)
+		}
+		c.services[name] = svc
+	}
+	return c, nil
+}
+
+func (g *guard) need(format string, args ...any) {
+	g.report.Needs = append(g.report.Needs, fmt.Sprintf(format, args...))
+}
+
+// collectBinds takes in switched-off services too: one may have run before, or be started by hand.
+func (g *guard) collectBinds() {
+	add := func(c config, isNext bool) {
+		for name, svc := range c.services {
+			for i, v := range asList(svc["volumes"]) {
+				e := asObject(v)
+				if e["type"] != "bind" {
+					continue
+				}
+				source := filepath.Clean(str(e["source"]))
+				if e["read_only"] == true {
+					if !isNext {
+						g.readOnly = append(g.readOnly, source)
+					}
+					continue
+				}
+				m := mount{source: source}
+				if isNext {
+					m.service, m.index = name, i
+				}
+				g.writable = append(g.writable, m)
+			}
+		}
+	}
+	add(g.old, false)
+	add(g.next, true)
+}
+
+// collectReads takes in switched-off services too: compose reads their env files once they are switched on.
+func (g *guard) collectReads() {
+	add := func(path string) {
+		if path != "" {
+			g.reads = append(g.reads, g.abs(path))
+		}
+	}
+	for _, svc := range g.next.services {
+		for _, v := range asList(svc["env_file"]) {
+			add(envPath(v))
+		}
+	}
+	for _, kind := range []string{"secrets", "configs"} {
+		for _, def := range asObject(g.next.top[kind]) {
+			add(str(asObject(def)["file"]))
+		}
+	}
+}
+
+// abs is path cleaned, a relative one below the stack's dir.
+func (g *guard) abs(path string) string {
+	if path != "" && !filepath.IsAbs(path) {
+		path = filepath.Join(g.dir, path)
+	}
+	return filepath.Clean(path)
+}
+
+// envPath is the path of one env_file entry, an object or a plain string.
+func envPath(entry any) string {
+	if e, ok := entry.(object); ok {
+		return str(e["path"])
+	}
+	return str(entry)
+}
+
+// service checks one service; base is nil for a new one.
+func (g *guard) service(name string, base, svc object) {
+	for _, key := range keys(base, svc) {
+		was, is := base[key], svc[key]
+		if freeKeys[key] {
+			continue
+		}
+		ok := true
+		switch key {
+		case "build":
+			if is != nil {
+				g.report.Refused = append(g.report.Refused, fmt.Sprintf("service %s: build", name))
+			}
+		case "labels":
+			g.labels(name, was, is)
+		case "networks":
+			g.networks(name, was, is)
+		case "volumes":
+			g.volumes(name, was, is)
+		case "env_file":
+			ok = g.envFile(was, is)
+		case "read_only":
+			ok = is == true || was != true
+		case "cap_drop":
+			ok = same(was, is) || holdsAll(is, was)
+		case "security_opt":
+			ok = securityOpt(was, is)
+		case "user":
+			ok = user(was, is)
+		default:
+			ok = same(was, is)
+		}
+		if !ok {
+			g.need("service %s: %s", name, key)
+		}
+	}
+}
+
+// labels: Traefik's route traffic and hold its access rules, so one gone counts like one changed. Traefik reads them
+// in any case.
+func (g *guard) labels(name string, was, is any) {
+	w, wok := was.(object)
+	i, iok := is.(object)
+	if was != nil && !wok || is != nil && !iok {
+		if !same(was, is) {
+			g.need("service %s: labels", name)
+		}
+		return
+	}
+	for _, k := range keys(w, i) {
+		lower := strings.ToLower(k)
+		if !strings.HasPrefix(lower, "traefik.") || lower == "traefik.enable" && i[k] == "false" {
+			continue
+		}
+		if !same(w[k], i[k]) {
+			g.need("service %s: label %s", name, k)
+		}
+	}
+}
+
+func (g *guard) networks(name string, was, is any) {
+	joined, ok := is.(object)
+	if !ok && is != nil {
+		g.need("service %s: networks", name)
+		return
+	}
+	defs := asObject(g.next.top["networks"])
+	for n := range joined {
+		// As with volumes, a top-level network that is merely unchanged is not enough: this service was not on it so far.
+		def, defined := defs[n]
+		if !defined && n == "default" || defined && g.plain(n, def, "bridge") {
+			continue
+		}
+		if _, on := asObject(was)[n]; !on {
+			g.need("service %s: network %s", name, n)
+		}
+	}
+}
+
+func (g *guard) volumes(name string, was, is any) {
+	list, ok := is.([]any)
+	if !ok && !same(is, nil) {
+		g.need("service %s: volumes", name)
+		return
+	}
+	base := asList(was)
+	for i, v := range list {
+		e, ok := v.(object)
+		if !ok {
+			g.need("service %s: volumes", name)
+			continue
+		}
+		if slices.ContainsFunc(base, func(b any) bool { return sameFields(asObject(b), e) }) {
+			continue
+		}
+		source, target := str(e["source"]), str(e["target"])
+		switch e["type"] {
+		case "tmpfs":
+			continue
+		case "volume":
+			// Without a source it is an anonymous volume, nothing any other container has. A top-level volume that is
+			// merely unchanged is not enough: this service did not mount it so far.
+			def, defined := asObject(g.next.top["volumes"])[source]
+			if e["source"] == nil || defined && g.plain(source, def, "local") {
+				continue
+			}
+		case "bind":
+			if g.freeBind(name, i, e) {
+				g.report.Paths = append(g.report.Paths, filepath.Clean(source))
+				continue
+			}
+		}
+		if source != "" {
+			target = source + ":" + target
+		}
+		g.need("service %s: volume %s", name, target)
+	}
+}
+
+// freeBind: a bind that reaches nothing but the stack's own files.
+func (g *guard) freeBind(service string, index int, entry object) bool {
+	source := filepath.Clean(str(entry["source"]))
+	if !g.ownFile(source) || g.containerWrites(source, service, index) {
+		return false
+	}
+	if entry["read_only"] == true {
+		return true
+	}
+	// The container could swap a file compose reads for a symlink, which compose follows at the next deploy.
+	if slices.ContainsFunc(g.reads, func(f string) bool { return f == source || below(source, f) }) {
+		return false
+	}
+	// What was mounted read-only was meant to stay unwritten. A source the service already had read-write cannot get
+	// here, containerWrites has it.
+	return !slices.ContainsFunc(g.readOnly, func(ro string) bool { return overlap(ro, source) })
+}
+
+// containerWrites: a container can write to path, or to a parent or child of it. It could put a symlink there, and
+// docker and compose follow it. The mount that is entry index of service in next is left out; index -1 is none.
+func (g *guard) containerWrites(path, service string, index int) bool {
+	return slices.ContainsFunc(g.writable, func(m mount) bool {
+		return (m.service != service || m.index != index) && overlap(m.source, path)
+	})
+}
+
+// overlap: the same path, or one inside the other.
+func overlap(a, b string) bool {
+	return a == b || below(a, b) || below(b, a)
+}
+
+// ownFile: strictly below the stack's dir, and neither its .env nor the compose file, which hold the stack's secrets
+// and rights, nor a parent of them.
+func (g *guard) ownFile(path string) bool {
+	return below(g.dir, path) && path != filepath.Join(g.dir, ".env") && path != g.compose && !g.holdsProtected(path)
+}
+
+// holdsProtected: path is a parent of the compose file or of .env.
+func (g *guard) holdsProtected(path string) bool {
+	return below(path, g.compose) || below(path, filepath.Join(g.dir, ".env"))
+}
+
+func (g *guard) envFile(was, is any) bool {
+	if same(is, nil) || holdsAll(was, is) {
+		return true
+	}
+	list, ok := is.([]any)
+	if !ok {
+		return same(was, is)
+	}
+	free := true
+	for _, v := range list {
+		p := g.abs(envPath(v))
+		switch {
+		case !below(g.dir, p):
+			free = false
+		case holdsAll(was, []any{v}):
+		case g.holdsProtected(p) || g.containerWrites(p, "", -1):
+			free = false
+		default:
+			g.report.Paths = append(g.report.Paths, p)
+		}
+	}
+	return free
+}
+
+// securityOpt: no-new-privileges may come, not go; its spelling is free. Everything else stays as it was.
+func securityOpt(was, is any) bool {
+	split := func(v any) (rest []any, noNew, ok bool) {
+		list, isList := v.([]any)
+		for _, e := range list {
+			switch e {
+			case "no-new-privileges", "no-new-privileges=true", "no-new-privileges:true":
+				noNew = true
+			default:
+				rest = append(rest, e)
+			}
+		}
+		return rest, noNew, isList || v == nil
+	}
+	wasRest, wasNoNew, wok := split(was)
+	isRest, isNoNew, iok := split(is)
+	if !wok || !iok {
+		return same(was, is)
+	}
+	return same(wasRest, isRest) && (isNoNew || !wasNoNew)
+}
+
+// user: absent means the image's own user, unknown here. So an explicit root is more than absent, and absent is more
+// than an explicit non-root.
+func user(was, is any) bool {
+	absent := func(v any) bool { return v == nil || v == "" }
+	root := func(v any) bool {
+		name, _, _ := strings.Cut(str(v), ":")
+		n, err := strconv.Atoi(name) // as docker reads it: 00 is root too
+		return name == "" || name == "root" || err == nil && n == 0
+	}
+	switch {
+	case absent(is):
+		return absent(was) || root(was)
+	case !root(is):
+		return true
+	default:
+		return !absent(was) && root(was)
+	}
+}
+
+func (g *guard) topLevel() {
+	for _, key := range keys(g.old.top, g.next.top) {
+		was, is := g.old.top[key], g.next.top[key]
+		free := map[string]func(string, any) bool{
+			"networks": g.freeNetwork, "volumes": g.freeVolume, "secrets": g.freeFile("secrets"), "configs": g.freeFile("configs"),
+		}[key]
+		switch {
+		case key == "name" || key == "services" || strings.HasPrefix(key, "x-"):
+		case free != nil:
+			for name, def := range asObject(is) {
+				if !free(name, def) {
+					g.need("%s %s", strings.TrimSuffix(key, "s"), name)
+				}
+			}
+		case !same(was, is):
+			g.need("top-level key %s", key)
+		}
+	}
+}
+
+func (g *guard) freeNetwork(name string, def any) bool {
+	return g.unchanged("networks", name, def) || g.plain(name, def, "bridge")
+}
+
+func (g *guard) freeVolume(name string, def any) bool {
+	return g.unchanged("volumes", name, def) || g.plain(name, def, "local")
+}
+
+func (g *guard) freeFile(kind string) func(string, any) bool {
+	return func(name string, def any) bool {
+		if g.unchanged(kind, name, def) {
+			return true
+		}
+		e := asObject(def)
+		file := str(e["file"])
+		path := filepath.Clean(file)
+		if external(e) || !filepath.IsAbs(file) || !g.ownFile(path) || g.containerWrites(path, "", -1) {
+			return false
+		}
+		g.report.Paths = append(g.report.Paths, path)
+		return true
+	}
+}
+
+func (g *guard) unchanged(kind, name string, def any) bool {
+	was, ok := asObject(g.old.top[kind])[name]
+	if !ok {
+		return false
+	}
+	w, wok := was.(object)
+	d, dok := def.(object)
+	if wok && dok {
+		return sameFields(w, d)
+	}
+	return same(was, def)
+}
+
+// plain: a network or volume of the stack's own with docker's default driver. driver_opts can bind any host path,
+// another name can be another stack's.
+func (g *guard) plain(key string, def any, driver string) bool {
+	e, ok := def.(object)
+	if !ok {
+		return def == nil
+	}
+	d, name := e["driver"], e["name"]
+	return !external(e) && (d == nil || d == "" || d == driver) && same(e["driver_opts"], nil) &&
+		(name == nil || name == "" || name == g.project+"_"+key)
+}
+
+func external(def object) bool {
+	return def["external"] != nil && def["external"] != false
+}
+
+// same compares two JSON values; null, an empty list and an empty object are one, and equal to absent. A key inside
+// an object counts even when it holds null: in one keyed by name (models: {llm: null}) the key is the grant.
+func same(a, b any) bool {
+	return reflect.DeepEqual(norm(a), norm(b))
+}
+
+func norm(v any) any {
+	switch t := v.(type) {
+	case []any:
+		if len(t) == 0 {
+			return nil
+		}
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = norm(e)
+		}
+		return out
+	case object:
+		if len(t) == 0 {
+			return nil
+		}
+		out := make(object, len(t))
+		for k, e := range t {
+			out[k] = norm(e)
+		}
+		return out
+	}
+	return v
+}
+
+// sameFields compares two objects whose keys are fixed fields: one holding null or nothing equals an absent one.
+func sameFields(a, b object) bool {
+	return !slices.ContainsFunc(keys(a, b), func(k string) bool { return !same(a[k], b[k]) })
+}
+
+// holdsAll tells whether list has every entry of want, both JSON lists or absent.
+func holdsAll(list, want any) bool {
+	l, lok := list.([]any)
+	w, wok := want.([]any)
+	if list != nil && !lok || want != nil && !wok {
+		return false
+	}
+	return !slices.ContainsFunc(w, func(e any) bool {
+		return !slices.ContainsFunc(l, func(h any) bool { return same(e, h) })
+	})
+}
+
+// keys are the keys of both objects, each once, sorted.
+func keys(a, b object) []string {
+	var ks []string
+	for k := range a {
+		ks = append(ks, k)
+	}
+	for k := range b {
+		ks = append(ks, k)
+	}
+	slices.Sort(ks)
+	return slices.Compact(ks)
+}
+
+func asObject(v any) object {
+	o, _ := v.(object)
+	return o
+}
+
+func asList(v any) []any {
+	l, _ := v.([]any)
+	return l
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
