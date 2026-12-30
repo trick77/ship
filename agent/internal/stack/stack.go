@@ -91,6 +91,9 @@ func Append(body []byte, repo, version string) []byte {
 	return fmt.Appendf(out, "# ship-agent: %s %s sha256:%s\n", strings.ToLower(repo), version, Hash(out, repo, version))
 }
 
+// registry holds the repos' own images. A var for the trial build alone (trial.go).
+var registry = "ghcr.io"
+
 // Own tells whether the compose image ref is one of repo's own images on ghcr.io (<repo> or <repo>-<suffix>), and its
 // name without tag and digest, lowercased. A ref with a variable is never own: nobody knows what it names.
 func Own(ref, repo string) (name string, ok bool) {
@@ -98,7 +101,7 @@ func Own(ref, repo string) (name string, ok bool) {
 		return "", false
 	}
 	name = strings.ToLower(docker.Repo(ref))
-	own := "ghcr.io/" + strings.ToLower(repo)
+	own := registry + "/" + strings.ToLower(repo)
 	return name, name == own || strings.HasPrefix(name, own+"-")
 }
 

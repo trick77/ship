@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,9 +25,11 @@ const imageJSON = `[{"Id":"sha256:new","Config":{"Labels":{"org.opencontainers.i
 
 type call struct {
 	env, args []string
+	stdin     []byte
 }
 
-// step answers one kind of docker call: "ps", "wait", "config", "id", "pull", "inspect", "tag", "up", "rm".
+// step answers one kind of docker call: "ps", "wait", "config", "id", "pull", "inspect", "tag", "up", "rm", and the
+// helpers that run no docker: "read", "paths", "write", "verify".
 type step func(ctx context.Context, args []string) (docker.Output, error)
 
 type fakeDocker struct {
@@ -38,6 +41,13 @@ type fakeDocker struct {
 func kind(args []string) string {
 	switch args[0] {
 	case "run":
+		for flag, k := range map[string]string{
+			"-compose-read": "read", "-compose-paths": "paths", "-compose-write": "write", "/usr/local/bin/cosign": "verify",
+		} {
+			if slices.Contains(args, flag) {
+				return k
+			}
+		}
 		switch {
 		case slices.Contains(args, "up"):
 			return "up"
@@ -54,9 +64,17 @@ func kind(args []string) string {
 	return args[0]
 }
 
+// stdinKey is where a step finds the stdin of its call in ctx.
+type stdinKey struct{}
+
 func (f *fakeDocker) Run(ctx context.Context, env []string, args ...string) (docker.Output, error) {
+	return f.RunInput(ctx, env, nil, args...)
+}
+
+func (f *fakeDocker) RunInput(ctx context.Context, env []string, stdin []byte, args ...string) (docker.Output, error) {
+	ctx = context.WithValue(ctx, stdinKey{}, stdin)
 	f.mu.Lock()
-	f.calls = append(f.calls, call{env: env, args: args})
+	f.calls = append(f.calls, call{env: env, args: args, stdin: stdin})
 	s := f.steps[kind(args)]
 	f.mu.Unlock()
 	if s == nil {
@@ -104,8 +122,28 @@ func configures(ref string) step {
 	return reply(fmt.Sprintf(`{"name":"p","services":{"app":{"image":%q}}}`, ref), nil)
 }
 
+// reads answers the read helper: every compose file asked for holds content.
+func reads(content string) step {
+	return func(_ context.Context, args []string) (docker.Output, error) {
+		var files []File
+		for _, p := range args[slices.Index(args, "-compose-read")+1:] {
+			files = append(files, File{Path: p, Content: []byte(content)})
+		}
+		b, err := json.Marshal(files)
+		return docker.Output{Stdout: b}, err
+	}
+}
+
+// noList is the List of a finder whose test deploys no managed stack.
+type noList struct{}
+
+func (noList) List(context.Context) ([]inventory.Target, error) {
+	return nil, errors.New("unexpected list")
+}
+
 // fakeFinder answers the first Find per project with before, every later one with after.
 type fakeFinder struct {
+	noList
 	mu     sync.Mutex
 	seen   map[string]int
 	before func(project string) inventory.Target
@@ -152,6 +190,7 @@ func happySteps() map[string]step {
 	return map[string]step{
 		"ps": reply("", nil), "config": configures("reg.local/app:latest"), "id": reply("sha256:old\n", nil),
 		"pull": reply("pulled\n", nil), "inspect": version("1.2.3"), "up": reply("started\n", nil),
+		"read": reads("services:\n  app:\n    image: reg.local/app:latest\n"),
 	}
 }
 
@@ -716,7 +755,7 @@ func TestChangedRef(t *testing.T) {
 	for _, c := range d.calls {
 		order = append(order, kind(c.args))
 	}
-	if want := []string{"ps", "config", "id", "pull", "inspect", "up"}; !slices.Equal(order, want) {
+	if want := []string{"ps", "read", "config", "id", "pull", "inspect", "up"}; !slices.Equal(order, want) {
 		t.Fatalf("calls = %v, want %v", order, want)
 	}
 }
@@ -793,6 +832,7 @@ func TestConfigFails(t *testing.T) {
 
 // laterFinder finds the target once, then answers with found and err.
 type laterFinder struct {
+	noList
 	n     int
 	found bool
 	err   error
@@ -1104,6 +1144,7 @@ func TestImageInspectsHaveDeadline(t *testing.T) {
 
 // gateFinder holds every Find until release closes, after announcing itself on arrived.
 type gateFinder struct {
+	noList
 	arrived chan struct{}
 	release chan struct{}
 }
@@ -1410,7 +1451,7 @@ func TestNoAgentEnvLeaks(t *testing.T) {
 			}
 		}
 	}
-	if len(kinds) != 7 {
+	if len(kinds) != 8 {
 		t.Fatalf("kinds covered = %v", kinds)
 	}
 }

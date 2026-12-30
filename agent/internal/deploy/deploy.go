@@ -1,5 +1,6 @@
-// Package deploy updates one running compose service to the image its compose file names. Every compose call runs
-// in a short-lived helper container: the agent itself cannot read the stack directory.
+// Package deploy updates one running compose service to the image its compose file names, or a managed stack (its
+// compose.yaml ends in the agent's marker line) to a release. Every compose call runs in a short-lived helper
+// container: the agent itself cannot read the stack directory.
 package deploy
 
 import (
@@ -81,14 +82,15 @@ type NotDeployableError struct{ Reason string } // Reason is an inventory.Reason
 
 func (e *NotDeployableError) Error() string { return "deploy: service not deployable: " + e.Reason }
 
-// Finder looks up one compose service; inventory.Reader implements it.
+// Finder looks up compose services; inventory.Reader implements it.
 type Finder interface {
+	List(ctx context.Context) ([]inventory.Target, error)
 	Find(ctx context.Context, project, service string) (inventory.Target, bool, error)
 }
 
 // Options configure a Runner.
 type Options struct {
-	Docker      docker.Runner
+	Docker      docker.InputRunner
 	Inventory   Finder
 	HelperImage string        // a pullable ref of the agent's own image (repo@digest); pulled when gone
 	Socket      string        // host path of the docker socket
@@ -285,6 +287,13 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 	if err := r.helperPresent(out); err != nil {
 		return "", Snapshot{}, fmt.Errorf("helper image: %w", err)
 	}
+	files, err := r.readFiles(d, t, out, "read")
+	if err != nil {
+		return "", Snapshot{}, fmt.Errorf("compose file: %w", err)
+	}
+	if isManaged(files) {
+		return r.managed(d, t, req, out, files)
+	}
 	// The ref compose pulls and starts is what the compose file names now, not what the running container was
 	// created from: `image: app:${TAG}` follows a changed .env.
 	ref, err := r.resolve(d, t, out)
@@ -330,43 +339,58 @@ func (r *Runner) steps(d *Deploy, t inventory.Target, req Request, out *tail) (s
 			return ref, Snapshot{}, errors.New(msg)
 		}
 	}
+	after, err := r.up(d, t, out, composeCall{
+		args: []string{"up", "-d", "--no-deps", "--wait", "--wait-timeout", r.waitSeconds(), t.Service}, login: true,
+	}, req.ExpectVersion, true)
+	return ref, after, err
+}
+
+// waitSeconds is WaitTimeout for compose's --wait-timeout.
+func (r *Runner) waitSeconds() string { return fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1)) }
+
+// up runs call, a compose `up`, and returns what t's service runs afterwards; expect, when set, is the version that
+// must be. Without check nobody asks: the service may be gone.
+func (r *Runner) up(d *Deploy, t inventory.Target, out *tail, call composeCall, expect string, check bool) (Snapshot, error) {
 	if err := r.ctx.Err(); err != nil {
-		return ref, Snapshot{}, fmt.Errorf("up: %w", err)
+		return Snapshot{}, fmt.Errorf("up: %w", err)
 	}
 	r.set(d, func(d *Deploy) { d.State = Starting })
 	// Outlives a cancelled runner (shutdown): compose killed mid-recreate can leave the service stopped.
 	upTimeout := r.o.WaitTimeout + r.upGrace
 	upCtx, upCancel := context.WithTimeout(context.WithoutCancel(r.ctx), upTimeout)
 	defer upCancel()
-	wait := fmt.Sprint(max(int(r.o.WaitTimeout/time.Second), 1))
-	if err := r.helper(upCtx, t, out, helperName(d, "up"),
-		"up", "-d", "--no-deps", "--wait", "--wait-timeout", wait, t.Service); err != nil {
+	stdout, err := r.composeRun(upCtx, t, out, helperName(d, "up"), call)
+	out.write(string(stdout))
+	if err != nil {
 		if upCtx.Err() != nil {
-			return ref, Snapshot{}, fmt.Errorf("up: still running after %s, left to finish: %w", upTimeout, err)
+			return Snapshot{}, fmt.Errorf("up: still running after %s, left to finish: %w", upTimeout, err)
 		}
-		return ref, Snapshot{}, fmt.Errorf("up: %w", err)
+		return Snapshot{}, fmt.Errorf("up: %w", err)
+	}
+	if !check {
+		return Snapshot{}, nil
 	}
 	now, ok, err := r.o.Inventory.Find(upCtx, t.Project, t.Service)
 	switch {
 	case err != nil:
-		return ref, Snapshot{}, fmt.Errorf("after: %w", err)
+		return Snapshot{}, fmt.Errorf("after: %w", err)
 	case !ok:
-		return ref, Snapshot{}, errors.New("after: service gone")
+		return Snapshot{}, errors.New("after: service gone")
 	}
 	after := snapshot(now)
-	if req.ExpectVersion != "" {
+	if expect != "" {
 		// The inventory leaves the version empty both for an image without the label and for a failed inspect.
 		if after.Version == "" {
 			if _, after.Version, err = r.inspectImage(upCtx, after.ImageID); err != nil {
-				return ref, Snapshot{}, fmt.Errorf("after: inspect: %w", err)
+				return Snapshot{}, fmt.Errorf("after: inspect: %w", err)
 			}
 		}
 		// Under `pull_policy: always` up pulled again: the tag may have moved since the check above.
-		if !sameVersion(after.Version, req.ExpectVersion) {
-			return ref, Snapshot{}, fmt.Errorf("started version %q, expected %q", after.Version, req.ExpectVersion)
+		if !sameVersion(after.Version, expect) {
+			return Snapshot{}, fmt.Errorf("started version %q, expected %q", after.Version, expect)
 		}
 	}
-	return ref, after, nil
+	return after, nil
 }
 
 // sameVersion compares ignoring a leading v; an image without a version label (got empty) never matches.
@@ -518,21 +542,27 @@ func (r *Runner) imageID(ref string) (string, error) {
 
 // inspectImage reads id and version label (empty without one) of the image that ref, a ref or an image id, names now.
 func (r *Runner) inspectImage(ctx context.Context, ref string) (id, version string, err error) {
+	img, err := r.image(ctx, ref)
+	return img.ID, img.Config.Labels[versionLabel], err
+}
+
+// image is what docker knows about the image that ref, a ref or an image id, names now.
+func (r *Runner) image(ctx context.Context, ref string) (inventory.Image, error) {
 	if ref == "" {
-		return "", "", errors.New("no image id")
+		return inventory.Image{}, errors.New("no image id")
 	}
 	o, err := r.o.Docker.Run(ctx, docker.Env(), "image", "inspect", ref)
 	if err != nil {
-		return "", "", short(ctx, err)
+		return inventory.Image{}, short(ctx, err)
 	}
 	var imgs []inventory.Image
 	if err := json.Unmarshal(o.Stdout, &imgs); err != nil {
-		return "", "", err
+		return inventory.Image{}, err
 	}
 	if len(imgs) == 0 {
-		return "", "", errors.New("no image")
+		return inventory.Image{}, errors.New("no image")
 	}
-	return imgs[0].ID, imgs[0].Config.Labels[versionLabel], nil
+	return imgs[0], nil
 }
 
 // movedElsewhere tells whether ref names neither prev nor an image of version want now; true when docker cannot tell.
@@ -565,17 +595,35 @@ func (r *Runner) helper(ctx context.Context, t inventory.Target, out *tail, name
 	return err
 }
 
-// compose runs `compose <compose...>` in a helper container under ctx, appends its stderr to out, success or not,
-// and returns its stdout. When ctx ended, the helper is removed, except for `up`: removed between the old container's
-// stop and the new one's create, it would leave the service down.
+// compose runs `compose <compose...>` on the stack's files in a helper container; see composeRun.
 func (r *Runner) compose(ctx context.Context, t inventory.Target, out *tail, name string, compose ...string) ([]byte, error) {
-	o, err := r.o.Docker.Run(ctx, docker.Env(), helperArgs(r.o, t, name, compose...)...)
-	if ctx.Err() != nil && compose[0] != "up" {
+	return r.composeRun(ctx, t, out, name, defaultCall(compose))
+}
+
+// composeRun runs call in a helper container under ctx, appends its stderr to out, success or not, and returns its
+// stdout.
+func (r *Runner) composeRun(ctx context.Context, t inventory.Target, out *tail, name string, call composeCall) ([]byte, error) {
+	stdout, err := r.runHelper(ctx, out, name, call.args[0], call.file, composeArgs(r.o, t, name, call))
+	return stdout, short(ctx, err)
+}
+
+// runHelper runs the helper container that args start, with stdin when it is not nil. When ctx ended, the helper is
+// removed, except for `up`: removed between the old container's stop and the new one's create, it would leave the
+// service down. The error is docker's own, not shortened: a caller may need the exit code.
+func (r *Runner) runHelper(ctx context.Context, out *tail, name, step string, stdin []byte, args []string) ([]byte, error) {
+	var o docker.Output
+	var err error
+	if stdin != nil {
+		o, err = r.o.Docker.RunInput(ctx, docker.Env(), stdin, args...)
+	} else {
+		o, err = r.o.Docker.Run(ctx, docker.Env(), args...)
+	}
+	if ctx.Err() != nil && step != "up" {
 		// Killing the docker client leaves the helper running: --rm only fires when the container exits.
 		_ = r.remove(name)
 	}
 	out.write(string(o.Stderr))
-	return o.Stdout, short(ctx, err)
+	return o.Stdout, err
 }
 
 // helperName is unique per run and step, so a helper left behind by a cancel can be removed by name.
@@ -601,12 +649,62 @@ func short(ctx context.Context, err error) error {
 	return err
 }
 
-// helperArgs builds `docker run` for a helper that runs `docker compose <compose...>` on t's stack. Its env is set
-// here and nowhere else: compose interpolates ${VAR} from its process env ahead of .env.
+// composeCall is one `docker compose` run on a stack.
+type composeCall struct {
+	global []string // compose's own flags, before the subcommand
+	args   []string // subcommand and its arguments
+	file   []byte   // the compose file, handed over on stdin; nil → the stack's files on disk
+	login  bool     // mount the registry login
+}
+
+// defaultCall runs compose on the stack's files on disk. up pulls too, under `pull_policy: always`; config never does.
+func defaultCall(compose []string) composeCall {
+	return composeCall{args: compose, login: compose[0] == "pull" || compose[0] == "up"}
+}
+
+// helperArgs builds `docker run` for a helper that runs `docker compose <compose...>` on t's stack.
 func helperArgs(o Options, t inventory.Target, name string, compose ...string) []string {
-	args := []string{
+	return composeArgs(o, t, name, defaultCall(compose))
+}
+
+// composeArgs builds `docker run` for a helper that runs call on t's stack.
+func composeArgs(o Options, t inventory.Target, name string, call composeCall) []string {
+	args := cliArgs(o, t.Project, name, call.args[0])
+	args = append(args, "-v", t.WorkingDir+":"+t.WorkingDir+":ro")
+	if call.login {
+		args = append(args, cliLogin(o)...)
+	}
+	files := t.ConfigFiles
+	if call.file != nil {
+		args = append(args, "-i")
+		files = []string{"-"}
+	}
+	args = append(args, "--workdir", t.WorkingDir)
+	args = append(args, cliImage(o)...)
+	args = append(args, "compose", "-p", t.Project, "--project-directory", t.WorkingDir)
+	for _, f := range files {
+		args = append(args, "-f", f)
+	}
+	for _, f := range t.EnvFiles {
+		args = append(args, "--env-file", f)
+	}
+	args = append(args, call.global...)
+	return append(args, call.args...)
+}
+
+// pullArgs builds `docker run` for a helper that pulls ref with the host's registry login, which the agent itself
+// cannot read.
+func pullArgs(o Options, project, name, ref string) []string {
+	args := append(cliArgs(o, project, name, "pull"), cliLogin(o)...)
+	return append(append(args, cliImage(o)...), "pull", ref)
+}
+
+// cliArgs opens `docker run` for a helper that runs the docker CLI against the host's daemon. Its env is set here and
+// nowhere else: compose interpolates ${VAR} from its process env ahead of .env.
+func cliArgs(o Options, project, name, step string) []string {
+	return []string{
 		"run", "--rm", "--name", name,
-		"--label", helperProjectLabel + "=" + t.Project, "--label", helperStepLabel + "=" + compose[0],
+		"--label", helperProjectLabel + "=" + project, "--label", helperStepLabel + "=" + step,
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
 		"--read-only", "--security-opt", "no-new-privileges", "--network", "none",
 		// The agent's image probes its own server; a helper runs none and would turn unhealthy mid-deploy.
@@ -616,29 +714,30 @@ func helperArgs(o Options, t inventory.Target, name string, compose ...string) [
 		"--log-driver", "none",
 		"--tmpfs", "/tmp", "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/tmp/.docker",
 		"-v", o.Socket + ":/var/run/docker.sock",
-		"-v", t.WorkingDir + ":" + t.WorkingDir + ":ro",
 	}
-	// up pulls too, under `pull_policy: always`; config never does. --mount, not -v: -v would create a missing file as
-	// a directory on the host. DOCKER_HOST: the file may name a currentContext the helper does not have.
-	if o.DockerLogin != "" && (compose[0] == "pull" || compose[0] == "up") {
-		args = append(args, "-e", "DOCKER_HOST=unix:///var/run/docker.sock",
-			"--mount", "type=bind,source="+o.DockerLogin+",target=/tmp/.docker/config.json,readonly")
+}
+
+// cliLogin hands a CLI helper the registry login, when there is one. DOCKER_HOST: the file may name a currentContext
+// the helper does not have.
+func cliLogin(o Options) []string {
+	if o.DockerLogin == "" {
+		return nil
 	}
-	args = append(args,
-		"--workdir", t.WorkingDir,
-		"--entrypoint", "/usr/local/bin/docker",
-		// Nothing keeps the helper's image on the host between deploys: the daemon pulls it back.
-		"--pull", "missing",
-		o.HelperImage,
-		"compose", "-p", t.Project, "--project-directory", t.WorkingDir,
-	)
-	for _, f := range t.ConfigFiles {
-		args = append(args, "-f", f)
+	return append([]string{"-e", "DOCKER_HOST=unix:///var/run/docker.sock"}, loginMount(o)...)
+}
+
+// loginMount: --mount, not -v: -v would create a missing file as a directory on the host.
+func loginMount(o Options) []string {
+	if o.DockerLogin == "" {
+		return nil
 	}
-	for _, f := range t.EnvFiles {
-		args = append(args, "--env-file", f)
-	}
-	return append(args, compose...)
+	return []string{"--mount", "type=bind,source=" + o.DockerLogin + ",target=/tmp/.docker/config.json,readonly"}
+}
+
+// cliImage ends docker run's own arguments: what follows is the docker CLI's. Nothing keeps the helper's image on the
+// host between deploys: the daemon pulls it back.
+func cliImage(o Options) []string {
+	return []string{"--entrypoint", "/usr/local/bin/docker", "--pull", "missing", o.HelperImage}
 }
 
 func snapshot(t inventory.Target) Snapshot {

@@ -106,3 +106,25 @@ Waits for `check`, not `release`: an agent image finding kept ship's release red
 - The version variable is fixed (kit/version), no ship.yaml key: the linker ignores `-X` on a missing symbol silently, so
   check requires the import.
 - Reproducible: every entry's mtime is HEAD's commit time, the gzip header has no timestamp.
+
+## Deploy agent: managed stacks
+
+- compose.yaml travels in an image label, not fetched from GitHub: private repos would need a token on the host, GitHub
+  down would stop deploys, and one signed artifact covers image and file alike.
+- State in the file itself, a marker line. Not in `.env`: it holds secrets, and loom loads `.env` whole into its
+  container. Not an override file: the owner wants no extra file.
+- The marker is the opt-in. Rejected: taking over every stack whose image carries the label, it would replace every
+  existing file unasked.
+- cosign as a binary in the agent's image, ~148 MB. Rejected: sigstore-go, 100 stars, under the bar (cosign: 6581).
+- Sigstore's trusted root is baked in per agent version: verification needs the registry alone (proven: TUF, Rekor and
+  Fulcio hosts blackholed, exit 0). Price: a key rotation needs a new agent image, until then it fails closed.
+- The certificate's identity is ship's reusable release workflow for every consumer; the consumer shows in the
+  workflow-repository claim only (decoded from ghcr.io/trick77/loom:0.19.7). Pinning the identity alone would accept any
+  consumer's image.
+- compose.yaml is written in place, not temp file + rename: a rename needs the directory mounted read-write, and `.env`
+  is in it. Hence the write outlives an agent shutdown: killed halfway it would leave the file cut off.
+- An approval of new rights names the commit, not the version: a version's tag can be built again from something else.
+- Third-party images may change without approval: else every Dependabot bump needs a hand on the host. They are pinned
+  to the digest found at install.
+- `up` gets no registry login: with the socket in the same container a compose file could read it. All images are pulled
+  before.

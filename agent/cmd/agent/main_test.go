@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -13,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/trick77/ship/agent/internal/config"
+	"github.com/trick77/ship/agent/internal/deploy"
 	"github.com/trick77/ship/agent/internal/docker"
 )
 
@@ -178,5 +182,90 @@ func TestDaemonName(t *testing.T) {
 				t.Fatalf("log = %q, want a warning: %v", buf.String(), tc.warn)
 			}
 		})
+	}
+}
+
+func TestComposeRead(t *testing.T) {
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "compose.yaml"), filepath.Join(dir, "link.yaml")
+	if err := os.WriteFile(file, []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := composeRead([]string{file, link}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var files []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &files); err != nil {
+		t.Fatal(err)
+	}
+	const content = "c2VydmljZXM6IHt9Cg=="
+	if len(files) != 2 || files[0]["path"] != file || files[0]["symlink"] != false || files[0]["content"] != content ||
+		files[1]["path"] != link || files[1]["symlink"] != true || files[1]["content"] != content {
+		t.Fatalf("printed %s", out.String())
+	}
+	out.Reset()
+	if err := composeRead([]string{file, filepath.Join(dir, "gone")}, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("a missing file: %v, printed %s", err, out.String())
+	}
+}
+
+func TestComposePaths(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(dir, "conf")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := composePaths([]string{dir, dir + "/data", dir + "/conf/passwd"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != dir+"/conf/passwd\n" {
+		t.Fatalf("printed %q", out.String())
+	}
+	for _, args := range [][]string{nil, {dir, "/etc/passwd"}} {
+		if err := composePaths(args, &out); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+}
+
+func TestComposeWrite(t *testing.T) {
+	sum := sha256.Sum256([]byte("old\n"))
+	old := hex.EncodeToString(sum[:])
+	for _, tc := range []struct {
+		name, stdin, want string
+		code              int
+	}{
+		{"written", old + "\nnew\nfile\n", "new\nfile\n", 0},
+		{"changed since", strings.Repeat("0", 64) + "\nnew\n", "old\n", deploy.ExitChanged},
+		{"no hash line", "new\nfile\n", "old\n", 1},
+		{"nothing", "", "old\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "compose.yaml")
+			if err := os.WriteFile(file, []byte("old\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			if code := exit(composeWrite([]string{file}, strings.NewReader(tc.stdin)), &stderr); code != tc.code {
+				t.Fatalf("exit %d, want %d: %s", code, tc.code, stderr.String())
+			}
+			if tc.code == deploy.ExitChanged && stderr.String() != "compose.yaml changed\n" {
+				t.Fatalf("stderr %q", stderr.String())
+			}
+			got, err := os.ReadFile(file) //nolint:gosec // the test's own file
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("file %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+	if code := exit(composeWrite(nil, strings.NewReader("")), &bytes.Buffer{}); code != 1 {
+		t.Fatalf("no file named: exit %d", code)
 	}
 }
