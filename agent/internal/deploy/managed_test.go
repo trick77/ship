@@ -162,7 +162,7 @@ func newHost(t *testing.T) *host {
 	}), "owner/app", "1.0.0")
 	service := func(name, image, version string) inventory.Target {
 		tg := target("p")
-		tg.Service, tg.Image, tg.Version, tg.State = name, image, version, "running"
+		tg.Service, tg.Image, tg.Version, tg.State, tg.ConfigHash = name, image, version, "running", "hash-"+name
 		return tg
 	}
 	h.list = []inventory.Target{
@@ -196,8 +196,14 @@ func newHost(t *testing.T) *host {
 				file = h.disk
 			}
 			config, services := resolveFile(file, slices.Contains(args, "--profile"))
-			if slices.Contains(args, "--services") {
+			switch {
+			case slices.Contains(args, "--services"):
 				config = strings.Join(services, "\n")
+			case slices.Contains(args, "--hash"):
+				config = ""
+				for _, s := range services {
+					config += s + " hash-" + s + "\n"
+				}
 			}
 			return docker.Output{Stdout: []byte(config)}, nil
 		},
@@ -407,18 +413,22 @@ func TestManagedAlreadyInstalled(t *testing.T) {
 		name   string
 		last   State // of the project's previous run, "" none
 		change func(h *host)
+		hashed bool // all else is fine: compose's hashes decide
 		wantUp bool
 	}{
-		{"runs", Done, func(*host) {}, false},
-		{"healthy", Done, func(h *host) { h.list[1].Health = "healthy" }, false},
-		{"unhealthy", Done, func(h *host) { h.list[1].Health = "unhealthy" }, true},
-		{"another image still old", Done, func(h *host) { h.list[1].Version = "1.0.0" }, true},
-		{"stopped", Done, func(h *host) { h.list[1].State = "exited" }, true},
-		{"third-party stopped", Done, func(h *host) { h.list[2].State = "exited" }, true},
-		{"third-party unhealthy", Done, func(h *host) { h.list[2].Health = "starting" }, true},
-		{"no container", Done, func(h *host) { h.list = h.list[:2] }, true},
-		{"last run failed", Failed, func(*host) {}, true},
-		{"no run known", "", func(*host) {}, true},
+		{"runs", Done, func(*host) {}, true, false},
+		{"healthy", Done, func(h *host) { h.list[1].Health = "healthy" }, true, false},
+		// An edited .env changes what the file resolves to, not the file.
+		{"config changed", Done, func(h *host) { h.list[2].ConfigHash = "hash-before" }, true, true},
+		{"no config hash", Done, func(h *host) { h.list[1].ConfigHash = "" }, true, true},
+		{"unhealthy", Done, func(h *host) { h.list[1].Health = "unhealthy" }, false, true},
+		{"another image still old", Done, func(h *host) { h.list[1].Version = "1.0.0" }, false, true},
+		{"stopped", Done, func(h *host) { h.list[1].State = "exited" }, false, true},
+		{"third-party stopped", Done, func(h *host) { h.list[2].State = "exited" }, false, true},
+		{"third-party unhealthy", Done, func(h *host) { h.list[2].Health = "starting" }, false, true},
+		{"no container", Done, func(h *host) { h.list = h.list[:2] }, false, true},
+		{"last run failed", Failed, func(*host) {}, false, true},
+		{"no run known", "", func(*host) {}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t)
@@ -439,6 +449,9 @@ func TestManagedAlreadyInstalled(t *testing.T) {
 				order = append(order, kind(c.args))
 			}
 			want := []string{"ps", "read", "config"}
+			if tc.hashed {
+				want = append(want, "config")
+			}
 			if tc.wantUp {
 				want = append(want, "inspect", "inspect", "inspect", "read", "up")
 			}
@@ -575,6 +588,79 @@ func TestManagedRightsNeedApproval(t *testing.T) {
 		}
 		if !strings.Contains(string(h.disk), "NET_ADMIN") {
 			t.Fatalf("installed\n%s", h.disk)
+		}
+	})
+}
+
+// The owner approves a path, not where a container has pointed it to since.
+func TestManagedApprovedPathIsSymlink(t *testing.T) {
+	const sub = stackDir + "/data/sub"
+	mount := func(more string) string {
+		return strings.Replace(releaseFile, "  web:\n", `    volumes: [{"type": "bind", "source": "`+stackDir+
+			`/data", "target": "/data"}`+more+"]\n  web:\n", 1)
+	}
+	old := pinTo("1.0.0")
+	h := newHost(t)
+	h.disk = stack.Append(stack.Pin([]byte(mount("")), map[string]string{
+		appName + ":latest": old(appName), webName + ":latest": old(webName),
+	}), "owner/app", "1.0.0")
+	h.disk = append(bytes.TrimSuffix(h.disk, []byte("\n")), " allow "+revision+"\n"...)
+	h.carries(mount(`, {"type": "bind", "source": "` + sub + `", "target": "/x"}`))
+	h.d.steps["paths"] = reply(sub+"\n", nil)
+	h.untouched(h.deploy(), "symlink in a path the new compose.yaml uses: "+sub)
+	if p := h.d.called("paths"); len(p) != 1 || !slices.Equal(p[0][len(p[0])-3:], []string{"-compose-paths", stackDir, sub}) {
+		t.Errorf("paths = %v", p)
+	}
+}
+
+// A release run again leaves an unsigned digest of the same image beside the signed one.
+func TestManagedSeveralDigests(t *testing.T) {
+	setup := func(t *testing.T, digests ...string) (*host, *[]string) {
+		h := newHost(t)
+		img := h.images[appName+":1.2.3"]
+		img.RepoDigests = nil
+		for _, d := range digests {
+			img.RepoDigests = append(img.RepoDigests, appName+"@"+d)
+		}
+		h.images[appName+":1.2.3"] = img
+		for _, d := range digests {
+			h.images[appName+"@"+d] = img
+		}
+		var tried []string
+		h.d.steps["verify"] = func(_ context.Context, args []string) (docker.Output, error) {
+			if d, own := strings.CutPrefix(args[len(args)-1], appName+"@"); own {
+				tried = append(tried, d)
+				if d != digestOf("signed") {
+					return docker.Output{}, &docker.ExitError{Code: 1, Stderr: "no signatures found"}
+				}
+			}
+			return docker.Output{}, nil
+		}
+		return h, &tried
+	}
+	t.Run("the second is signed", func(t *testing.T) {
+		h, tried := setup(t, digestOf("unsigned"), digestOf("signed"), digestOf("later"))
+		got := h.deploy()
+		if got.State != Done || !strings.Contains(string(h.disk), `"`+appName+":1.2.3@"+digestOf("signed")+`"`) {
+			t.Fatalf("got %+v, installed\n%s", got, h.disk)
+		}
+		if want := []string{digestOf("unsigned"), digestOf("signed")}; !slices.Equal(*tried, want) {
+			t.Errorf("tried %v, want %v", *tried, want)
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		h, _ := setup(t, digestOf("a"), digestOf("b"))
+		h.untouched(h.deploy(), appName+"@"+digestOf("b")+": signature: exit status 1: no signatures found")
+	})
+	t.Run("bounded", func(t *testing.T) {
+		var digests []string
+		for i := range maxDigests {
+			digests = append(digests, digestOf(fmt.Sprint(i)))
+		}
+		h, tried := setup(t, append(digests, digestOf("signed"))...)
+		h.untouched(h.deploy(), "no signatures found")
+		if !slices.Equal(*tried, digests) {
+			t.Errorf("tried %v, want %v", *tried, digests)
 		}
 	})
 }
@@ -779,6 +865,51 @@ func TestManagedImageLabels(t *testing.T) {
 	}
 }
 
+func TestManagedHookImageLabels(t *testing.T) {
+	const (
+		was  = "hook:1@sha256:was"
+		need = "service app: pre_start image label traefik.enable"
+	)
+	hooked := func(image, labels string) string {
+		return strings.Replace(releaseFile, "  web:\n", "    pre_start:\n      - image: "+image+"\n        labels: {"+labels+"}\n  web:\n", 1)
+	}
+	for _, tc := range []struct {
+		name, installed string // the hook's image in the installed file
+		labels          string // the hook's own, in both files
+		had             string // the label's value in the installed image, "" none
+		want            string // "" the deploy goes through
+	}{
+		{"new", was, "", "", need},
+		{"other value until now", was, "", "false", need},
+		{"the same until now", was, "", "true", ""},
+		// The ref may name what was pulled just now.
+		{"unpinned until now", "hook:1", "", "true", need},
+		{"set by the compose file", was, `"traefik.enable": "false"`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			old := pinTo("1.0.0")
+			h.disk = stack.Append(stack.Pin([]byte(hooked(tc.installed, tc.labels)), map[string]string{
+				appName + ":latest": old(appName), webName + ":latest": old(webName),
+			}), "owner/app", "1.0.0")
+			h.images[tc.installed] = image("was", "hook")
+			if tc.had != "" {
+				h.images[tc.installed] = image("was", "hook", "traefik.enable", tc.had)
+			}
+			h.carries(hooked("hook:2", tc.labels))
+			h.images["hook:2"] = image("hook", "hook", "traefik.enable", "true")
+			got := h.deploy()
+			if tc.want == "" {
+				if got.State != Done {
+					t.Fatalf("got %+v", got)
+				}
+				return
+			}
+			h.untouched(got, `" to the last line of `+diskFile+" ("+tc.want+")")
+		})
+	}
+}
+
 func TestManagedHookImage(t *testing.T) {
 	const name = "ghcr.io/owner/app-migrate"
 	file := strings.Replace(releaseFile, "  web:\n", "    pre_start:\n      - image: "+name+":latest\n  web:\n", 1)
@@ -810,7 +941,7 @@ func TestManagedAnotherReposImage(t *testing.T) {
 	// The next deploy of the version finds it running at a version of its own.
 	h.list[0].Version, h.list[1].Version = "1.2.3", "1.2.3"
 	tools := h.list[2]
-	tools.Service, tools.Image, tools.Version = "tools", ref, "2.1.0"
+	tools.Service, tools.Image, tools.Version, tools.ConfigHash = "tools", ref, "2.1.0", "hash-tools"
 	h.list = append(h.list, tools)
 	h.finds = 0
 	r := h.runner(t.Context())

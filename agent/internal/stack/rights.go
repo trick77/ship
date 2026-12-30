@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -23,8 +24,9 @@ type Input struct {
 type Report struct {
 	Needs   []string // what the new file asks for beyond the old one, one line each: "service loom: cap_add"; sorted
 	Refused []string // what a managed stack never may: "service x: build"; sorted
-	// Paths are the host paths compose newly reads or mounts that passed the path rules: sources of binds, env files,
-	// files of secrets and configs. The caller must still prove they hold no symlink component. Absolute, sorted, unique.
+	// Paths are the paths below the stack's dir compose newly reads or mounts, those in Needs too: sources of binds, env
+	// and label files, files of secrets and configs. The caller must still prove they hold no symlink component, an
+	// approval is for the path as written. Absolute, sorted, unique.
 	Paths []string
 }
 
@@ -84,7 +86,7 @@ type guard struct {
 	protected []string // the compose file, .env and the env files compose gets: no container may mount them, read-only neither
 	writable  []mount  // every bind mounted read-write, in both configs
 	readOnly  []string // sources old mounts read-only
-	reads     []string // files compose itself reads for next: env files, files of secrets and configs
+	reads     []string // files compose itself reads for next: env and label files, files of secrets and configs
 	report    Report
 }
 
@@ -171,16 +173,39 @@ func (g *guard) need(format string, args ...any) {
 	g.report.Needs = append(g.report.Needs, fmt.Sprintf(format, args...))
 }
 
+// newPath lists path for the caller's symlink check. One outside the stack's dir is the owner's explicit grant, links
+// and all.
+func (g *guard) newPath(path string) {
+	if below(g.dir, path) {
+		g.report.Paths = append(g.report.Paths, path)
+	}
+}
+
+// device is the host path the volume definition def binds (`type: none, o: bind, device: /path`), empty without one.
+func device(def any) string {
+	d := str(asObject(asObject(def)["driver_opts"])["device"])
+	if !filepath.IsAbs(d) {
+		return "" // tmpfs, or an NFS export
+	}
+	return filepath.Clean(d)
+}
+
 // collectBinds takes in switched-off services too: one may have run before, or be started by hand.
 func (g *guard) collectBinds() {
 	add := func(c config, isNext bool) {
 		for name, svc := range c.services {
 			for i, v := range asList(svc["volumes"]) {
 				e := asObject(v)
-				if e["type"] != "bind" {
+				source := ""
+				switch e["type"] {
+				case "bind":
+					source = filepath.Clean(str(e["source"]))
+				case "volume":
+					source = device(asObject(c.top["volumes"])[str(e["source"])])
+				}
+				if source == "" {
 					continue
 				}
-				source := filepath.Clean(str(e["source"]))
 				if e["read_only"] == true {
 					if !isNext {
 						g.readOnly = append(g.readOnly, source)
@@ -199,7 +224,7 @@ func (g *guard) collectBinds() {
 	add(g.next, true)
 }
 
-// collectReads takes in switched-off services too: compose reads their env files once they are switched on.
+// collectReads takes in switched-off services too: compose reads their files once they are switched on.
 func (g *guard) collectReads() {
 	add := func(path string) {
 		if path != "" {
@@ -207,8 +232,10 @@ func (g *guard) collectReads() {
 		}
 	}
 	for _, svc := range g.next.services {
-		for _, v := range asList(svc["env_file"]) {
-			add(envPath(v))
+		for _, key := range []string{"env_file", "label_file"} {
+			for _, v := range asList(listed(svc[key])) {
+				add(entryPath(v))
+			}
 		}
 	}
 	for _, kind := range []string{"secrets", "configs"} {
@@ -226,8 +253,16 @@ func (g *guard) abs(path string) string {
 	return filepath.Clean(path)
 }
 
-// envPath is the path of one env_file entry, an object or a plain string.
-func envPath(entry any) string {
+// listed is an env_file or label_file as a list: a single file may stand there as a plain string.
+func listed(v any) any {
+	if s, ok := v.(string); ok {
+		return []any{s}
+	}
+	return v
+}
+
+// entryPath is the path of one env_file or label_file entry, an object or a plain string.
+func entryPath(entry any) string {
 	if e, ok := entry.(object); ok {
 		return str(e["path"])
 	}
@@ -250,11 +285,14 @@ func (g *guard) service(name string, base, svc object) {
 		case "labels":
 			g.labels(name, was, is)
 		case "networks":
-			g.networks(name, was, is)
+			g.networks(name, was, is, svc["network_mode"])
 		case "volumes":
 			g.volumes(name, was, is)
-		case "env_file":
-			ok = g.envFile(was, is)
+		case "env_file", "label_file":
+			ok = g.files(listed(was), listed(is))
+		case "pre_start", "post_start", "pre_stop":
+			// Images are free here as in a service.
+			ok = same(withoutImages(was), withoutImages(is))
 		case "read_only":
 			ok = is == true || was != true
 		case "cap_drop":
@@ -295,24 +333,60 @@ func (g *guard) labels(name string, was, is any) {
 	}
 }
 
-func (g *guard) networks(name string, was, is any) {
+// withoutImages is a list of hooks, each without its image.
+func withoutImages(hooks any) any {
+	list, ok := hooks.([]any)
+	if !ok {
+		return hooks
+	}
+	out := make([]any, len(list))
+	for i, h := range list {
+		if e, ok := h.(object); ok {
+			e = maps.Clone(e)
+			delete(e, "image")
+			h = e
+		}
+		out[i] = h
+	}
+	return out
+}
+
+// networks: mode is next's network_mode.
+func (g *guard) networks(name string, was, is, mode any) {
 	joined, ok := is.(object)
 	if !ok && is != nil {
 		g.need("service %s: networks", name)
 		return
 	}
+	if len(joined) == 0 && (mode == nil || mode == "") {
+		joined = object{"default": nil} // where compose puts a service that names none
+	}
+	base := asObject(was)
+	// Only on internal networks so far: any other one is its way to the outside.
+	confined := len(base) > 0
+	for n := range base {
+		confined = confined && g.old.internal(n)
+	}
 	defs := asObject(g.next.top["networks"])
 	for n, is := range joined {
-		// As with volumes, a top-level network that is merely unchanged is not enough: this service was not on it so far.
 		def, defined := defs[n]
-		if !defined && n == "default" || defined && g.plainNetwork(n, def) {
+		was, on := base[n]
+		// One it was on already that is internal no more: freeNetwork has it, as long as next defines it.
+		leaves := confined && !g.next.internal(n) && (!on || !defined)
+		// As with volumes, a top-level network that is merely unchanged is not enough: this service was not on it so far.
+		if !leaves && (!defined && n == "default" || defined && g.plainNetwork(n, def)) {
 			continue
 		}
 		// On a network others share, an alias or an address can take another container's place.
-		if was, on := asObject(was)[n]; !on || !sameDef(was, is) {
+		if leaves || !on || !sameDef(was, is) {
 			g.need("service %s: network %s", name, n)
 		}
 	}
+}
+
+// internal tells whether c defines network name as cut off from the outside.
+func (c config) internal(name string) bool {
+	return asObject(asObject(c.top["networks"])[name])["internal"] == true
 }
 
 func (g *guard) volumes(name string, was, is any) {
@@ -342,9 +416,10 @@ func (g *guard) volumes(name string, was, is any) {
 			if e["source"] == nil || defined && g.plainVolume(source, def) {
 				continue
 			}
+			g.newPath(device(def))
 		case "bind":
+			g.newPath(filepath.Clean(source))
 			if g.freeBind(name, i, e) {
-				g.report.Paths = append(g.report.Paths, filepath.Clean(source))
 				continue
 			}
 		}
@@ -397,7 +472,8 @@ func (g *guard) holdsProtected(path string) bool {
 	return slices.ContainsFunc(g.protected, func(f string) bool { return below(path, f) })
 }
 
-func (g *guard) envFile(was, is any) bool {
+// files checks an env_file or label_file.
+func (g *guard) files(was, is any) bool {
 	if same(is, nil) || holdsAll(was, is) {
 		return true
 	}
@@ -407,15 +483,14 @@ func (g *guard) envFile(was, is any) bool {
 	}
 	free := true
 	for _, v := range list {
-		p := g.abs(envPath(v))
+		p := g.abs(entryPath(v))
 		switch {
 		case !below(g.dir, p):
 			free = false
 		case holdsAll(was, []any{v}):
-		case g.holdsProtected(p) || g.containerWrites(p, "", -1):
-			free = false
 		default:
-			g.report.Paths = append(g.report.Paths, p)
+			g.newPath(p)
+			free = free && !g.holdsProtected(p) && !g.containerWrites(p, "", -1)
 		}
 	}
 	return free
@@ -444,19 +519,32 @@ func securityOpt(was, is any) bool {
 }
 
 // user: absent means the image's own user, unknown here. So an explicit root is more than absent, and absent is more
-// than an explicit non-root.
+// than an explicit non-root. The group must stay once a user is set: files and sockets of the host go by it as well,
+// and without one it is the image's choice.
 func user(was, is any) bool {
 	absent := func(v any) bool { return v == nil || v == "" }
+	zero := func(id string) bool {
+		n, err := strconv.Atoi(id) // as docker reads it: 00 is root too
+		return id == "root" || err == nil && n == 0
+	}
 	root := func(v any) bool {
 		name, _, _ := strings.Cut(str(v), ":")
-		n, err := strconv.Atoi(name) // as docker reads it: 00 is root too
-		return name == "" || name == "root" || err == nil && n == 0
+		return name == "" || zero(name)
+	}
+	group := func(v any) string {
+		_, g, _ := strings.Cut(str(v), ":")
+		if zero(g) {
+			return "0"
+		}
+		return g
 	}
 	switch {
+	case !absent(was) && group(was) != group(is):
+		return false
 	case absent(is):
 		return absent(was) || root(was)
 	case !root(is):
-		return true
+		return !absent(was) || group(is) != "0"
 	default:
 		return !absent(was) && root(was)
 	}
@@ -486,14 +574,17 @@ func (g *guard) freeNetwork(name string, def any) bool {
 	if g.unchanged("networks", name, def) {
 		return true
 	}
-	internal := func(def any) bool { return asObject(def)["internal"] == true }
 	// No longer internal: its containers reach the outside, and the outside them.
-	opened := internal(asObject(g.old.top["networks"])[name]) && !internal(def)
+	opened := g.old.internal(name) && !g.next.internal(name)
 	return !opened && g.plainNetwork(name, def)
 }
 
 func (g *guard) freeVolume(name string, def any) bool {
-	return g.unchanged("volumes", name, def) || g.plainVolume(name, def)
+	if g.unchanged("volumes", name, def) || g.plainVolume(name, def) {
+		return true
+	}
+	g.newPath(device(def))
+	return false
 }
 
 func (g *guard) freeFile(kind string) func(string, any) bool {
@@ -504,11 +595,8 @@ func (g *guard) freeFile(kind string) func(string, any) bool {
 		e := asObject(def)
 		file := str(e["file"])
 		path := filepath.Clean(file)
-		if external(e) || !filepath.IsAbs(file) || !g.ownFile(path) || g.containerWrites(path, "", -1) {
-			return false
-		}
-		g.report.Paths = append(g.report.Paths, path)
-		return true
+		g.newPath(path)
+		return !external(e) && filepath.IsAbs(file) && g.ownFile(path) && !g.containerWrites(path, "", -1)
 	}
 }
 

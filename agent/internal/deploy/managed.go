@@ -28,6 +28,9 @@ type File struct {
 // ExitChanged is the write helper's (`agent -compose-write`) exit code for a file that is not the one read before.
 const ExitChanged = 3
 
+// maxDigests bounds the digests of one image whose signature is looked for.
+const maxDigests = 8
+
 // Labels ship's release writes into an image.
 const (
 	revisionLabel = "org.opencontainers.image.revision"
@@ -207,6 +210,11 @@ func (m *managedRun) again() (string, Snapshot, error) {
 			fine = false
 		}
 	}
+	if fine {
+		if fine, err = m.current(services, containers); err != nil {
+			return m.t.Image, Snapshot{}, err
+		}
+	}
 	if now, ok := containers[m.t.Service]; ok && fine {
 		m.out.write("release " + m.version + " already installed\n")
 		return now.Image, snapshot(now), nil
@@ -218,6 +226,28 @@ func (m *managedRun) again() (string, Snapshot, error) {
 	}
 	after, err := m.up(m.installed, services)
 	return m.t.Image, after, err
+}
+
+// current tells whether containers were created from what the installed file resolves to now: an edited .env changes
+// that, not the file. A service that shares another's network, ipc or volumes never compares equal, compose hashes it
+// with the other's container id: `up` decides there.
+func (m *managedRun) current(services map[string]service, containers map[string]inventory.Target) (bool, error) {
+	stdout, err := m.compose("config-hash", nil, nil, "config", "--hash", "*")
+	if err != nil {
+		return false, fmt.Errorf("config: %w", err)
+	}
+	hashes := map[string]string{}
+	for l := range strings.Lines(string(stdout)) {
+		if f := strings.Fields(l); len(f) == 2 {
+			hashes[f[0]] = f[1]
+		}
+	}
+	for name := range services {
+		if h := hashes[name]; h == "" || h != containers[name].ConfigHash {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // install brings the stack to the release whose image name (the target's own) carries the compose file.
@@ -267,28 +297,21 @@ func (m *managedRun) verified(name string) (release, error) {
 	if err != nil {
 		return release{}, fmt.Errorf("%s: inspect: %w", tagged, err)
 	}
-	s := signed{name: name, digest: repoDigest(local, name)}
-	if s.digest == "" {
+	digests := repoDigests(local, name)
+	if len(digests) == 0 {
 		return release{}, fmt.Errorf("%s: no registry digest", tagged)
 	}
-	// By digest from here on: the tag may move, and what cosign vouches for is the digest.
-	exact, err := m.inspect(s.ref())
+	// A release run again pushes another index over the same image: the host lists both, and only one may be signed.
+	var s signed
+	var labels map[string]string
+	for _, digest := range digests[:min(maxDigests, len(digests))] {
+		s, labels, err = m.verifiedDigest(name, digest)
+		if err == nil || m.r.ctx.Err() != nil {
+			break
+		}
+	}
 	if err != nil {
-		return release{}, fmt.Errorf("%s: inspect: %w", s.ref(), err)
-	}
-	// Unverified so far: revision and source only tell cosign what to look for.
-	labels := exact.Config.Labels
-	s.revision = labels[revisionLabel]
-	if !commitSHA.MatchString(s.revision) {
-		return release{}, fmt.Errorf("%s: revision label %q is no commit", s.ref(), s.revision)
-	}
-	repo, ok := strings.CutPrefix(labels[sourceLabel], sourcePrefix)
-	if !ok || !ownerRepo.MatchString(repo) || !strings.EqualFold(repo, m.marker.Repo) {
-		return release{}, fmt.Errorf("%s: source label %q is not %s", s.ref(), labels[sourceLabel], m.marker.Repo)
-	}
-	s.repo = repo
-	if err := verifySignature(m.r, m.r.ctx, m.d, m.out, m.step("verify"), s); err != nil {
-		return release{}, fmt.Errorf("%s: signature: %w", s.ref(), err)
+		return release{}, err
 	}
 	// The repo's other images and releases are signed by the same workflow: the labels say which one this is.
 	if got := labels[imageLabel]; got != name {
@@ -301,6 +324,31 @@ func (m *managedRun) verified(name string) (release, error) {
 	m.images[name] = img
 	m.out.write("verified " + m.pin(img) + "\n")
 	return img, nil
+}
+
+// verifiedDigest checks the signature of image name at digest and returns the labels it vouches for.
+func (m *managedRun) verifiedDigest(name, digest string) (signed, map[string]string, error) {
+	s := signed{name: name, digest: digest}
+	// By digest from here on: the tag may move, and what cosign vouches for is the digest.
+	exact, err := m.inspect(s.ref())
+	if err != nil {
+		return s, nil, fmt.Errorf("%s: inspect: %w", s.ref(), err)
+	}
+	// Unverified so far: revision and source only tell cosign what to look for.
+	labels := exact.Config.Labels
+	s.revision = labels[revisionLabel]
+	if !commitSHA.MatchString(s.revision) {
+		return s, nil, fmt.Errorf("%s: revision label %q is no commit", s.ref(), s.revision)
+	}
+	repo, ok := strings.CutPrefix(labels[sourceLabel], sourcePrefix)
+	if !ok || !ownerRepo.MatchString(repo) || !strings.EqualFold(repo, m.marker.Repo) {
+		return s, nil, fmt.Errorf("%s: source label %q is not %s", s.ref(), labels[sourceLabel], m.marker.Repo)
+	}
+	s.repo = repo
+	if err := verifySignature(m.r, m.r.ctx, m.d, m.out, m.step("verify"), s); err != nil {
+		return s, nil, fmt.Errorf("%s: signature: %w", s.ref(), err)
+	}
+	return s, labels, nil
 }
 
 // pin is the ref an own image gets in the installed file.
@@ -327,15 +375,16 @@ func (m *managedRun) inspect(ref string) (inventory.Image, error) {
 	return m.r.image(ctx, ref)
 }
 
-// repoDigest is the registry digest of img in repository repo, empty when it has none there. Unlike the inventory's
-// it never falls back to another repository's.
-func repoDigest(img inventory.Image, repo string) string {
+// repoDigests are the registry digests of img in repository repo, as docker lists them. Unlike the inventory's digest
+// they never fall back to another repository's.
+func repoDigests(img inventory.Image, repo string) []string {
+	var digests []string
 	for _, rd := range img.RepoDigests {
 		if name, digest, ok := strings.Cut(rd, "@"); ok && docker.Repo(name) == docker.Repo(repo) {
-			return digest
+			digests = append(digests, digest)
 		}
 	}
-	return ""
+	return digests
 }
 
 // draft is the compose file img carries, every own image pinned to the verified one.
@@ -540,11 +589,11 @@ func (m *managedRun) guard(draft []byte, resolved map[string]service, revision s
 	if err := m.allPresent(resolved); err != nil {
 		return err
 	}
-	baked, err := m.imageLabels(old.Active, resolved)
+	baked, err := m.imageLabels(old, resolved)
 	if err != nil {
 		return err
 	}
-	needs := slices.Sorted(slices.Values(append(report.Needs, baked...)))
+	needs := slices.Compact(slices.Sorted(slices.Values(append(report.Needs, baked...))))
 	if len(needs) > 0 && m.marker.Allow != revision {
 		m.out.write(strings.Join(needs, "\n") + "\n")
 		return m.approval(needs, revision)
@@ -562,44 +611,97 @@ func (m *managedRun) guard(draft []byte, resolved map[string]service, revision s
 	return nil
 }
 
-// imageLabels lists the Traefik labels next's images bring along beyond those of the images the installed services run:
-// docker merges an image's labels into the container's, Traefik reads them there, and no compose file shows them.
-func (m *managedRun) imageLabels(installed []string, next map[string]service) ([]string, error) {
+// imageLabels lists the Traefik labels next's images, the hooks' too, bring along beyond those of the images the
+// installed services run: docker merges an image's labels into the container's, Traefik reads them there, and no
+// compose file shows them.
+func (m *managedRun) imageLabels(old stack.Input, next map[string]service) ([]string, error) {
+	_, installed, err := decodeConfig(old.Config)
+	if err != nil {
+		return nil, err
+	}
 	var needs []string
 	for _, name := range slices.Sorted(maps.Keys(next)) {
 		s := next[name]
-		labels := m.pinned[s.image].labels
-		if labels == nil {
-			labels = m.local[s.image].Config.Labels
-		}
-		baked := maps.Clone(labels)
-		maps.DeleteFunc(baked, func(k, _ string) bool {
-			// The same spelling only: docker keeps Traefik.x beside traefik.x.
-			_, set := s.labels[k]
-			return set || !strings.HasPrefix(strings.ToLower(k), "traefik.")
-		})
-		if len(baked) == 0 {
-			continue
-		}
-		var had map[string]string
-		i := slices.IndexFunc(m.siblings, func(t inventory.Target) bool { return t.Service == name })
-		if i >= 0 && slices.Contains(installed, name) {
-			// The container's image id, not the installed ref: without a digest that names what was pulled just now. Gone
-			// from the host: nothing to compare with, so all of them need approval.
-			id := m.siblings[i].ImageID
-			img, _, err := m.lookUp(id)
-			if err != nil {
-				return nil, fmt.Errorf("%s: inspect: %w", id, err)
+		var was service
+		id := ""
+		if slices.Contains(old.Active, name) {
+			was = installed[name]
+			// The container's image id, not the installed ref: without a digest that names what was pulled just now.
+			if i := slices.IndexFunc(m.siblings, func(t inventory.Target) bool { return t.Service == name }); i >= 0 {
+				id = m.siblings[i].ImageID
 			}
-			had = img.Config.Labels
 		}
-		for k, v := range baked {
-			if was, ok := had[k]; !ok || was != v {
-				needs = append(needs, fmt.Sprintf("service %s: image label %s", name, k))
+		added, err := m.addedLabels(s.image, s.labels, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range added {
+			needs = append(needs, fmt.Sprintf("service %s: image label %s", name, k))
+		}
+		for _, key := range []string{"pre_start", "post_start", "pre_stop"} {
+			before := was.hooks(key)
+			for i, hook := range s.hooks(key) {
+				image, _ := hook["image"].(string)
+				if image == "" {
+					continue
+				}
+				// No container of a hook's stays to tell its image: only a ref with a digest does.
+				ref := ""
+				if i < len(before) {
+					ref, _ = before[i]["image"].(string)
+				}
+				if !strings.Contains(ref, "@") {
+					ref = ""
+				}
+				labels, _ := hook["labels"].(map[string]any)
+				added, err := m.addedLabels(image, labels, ref)
+				if err != nil {
+					return nil, err
+				}
+				for _, k := range added {
+					needs = append(needs, fmt.Sprintf("service %s: %s image label %s", name, key, k))
+				}
 			}
 		}
 	}
 	return needs, nil
+}
+
+// hooks are the entries of the service's hook list key.
+func (s service) hooks(key string) []map[string]any {
+	list, _ := s.all[key].([]any)
+	hooks := make([]map[string]any, len(list))
+	for i, e := range list {
+		hooks[i], _ = e.(map[string]any)
+	}
+	return hooks
+}
+
+// addedLabels are the Traefik labels image has, set not overriding them, and the image was, an id or ref, has not. was
+// empty or gone from the host: nothing to compare with, so all of them count.
+func (m *managedRun) addedLabels(image string, set map[string]any, was string) ([]string, error) {
+	labels := m.pinned[image].labels
+	if labels == nil {
+		labels = m.local[image].Config.Labels
+	}
+	baked := maps.Clone(labels)
+	maps.DeleteFunc(baked, func(k, _ string) bool {
+		// The same spelling only: docker keeps Traefik.x beside traefik.x.
+		_, overridden := set[k]
+		return overridden || !strings.HasPrefix(strings.ToLower(k), "traefik.")
+	})
+	if len(baked) == 0 || was == "" {
+		return slices.Collect(maps.Keys(baked)), nil
+	}
+	img, _, err := m.lookUp(was)
+	if err != nil {
+		return nil, fmt.Errorf("%s: inspect: %w", was, err)
+	}
+	maps.DeleteFunc(baked, func(k, v string) bool {
+		had, ok := img.Config.Labels[k]
+		return ok && had == v
+	})
+	return slices.Collect(maps.Keys(baked)), nil
 }
 
 func (m *managedRun) rightsInput(step string, file []byte) (stack.Input, error) {
@@ -712,8 +814,12 @@ func (m *managedRun) registryDigest(ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	digest := repoDigest(img, ref)
-	if digest == "" || m.pulled[ref] || slices.Contains(stack.Images(m.installed), ref+"@"+digest) {
+	digests := repoDigests(img, ref)
+	if len(digests) == 0 {
+		return "", nil
+	}
+	digest := digests[0]
+	if m.pulled[ref] || slices.Contains(stack.Images(m.installed), ref+"@"+digest) {
 		return digest, nil
 	}
 	if err := m.pull(docker.Repo(ref) + "@" + digest); err != nil {
