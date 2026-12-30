@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// fakeDocker puts a shell script standing in for docker on PATH: it prints its args and two env vars, then exits with
-// $FAKE_EXIT after writing $FAKE_STDERR to stderr.
+// fakeDocker puts a shell script standing in for docker on PATH: it prints its args, two env vars and each line of its
+// stdin, then exits with $FAKE_EXIT after writing $FAKE_STDERR to stderr. Builtins only: PATH holds nothing else.
 func fakeDocker(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
@@ -19,6 +19,7 @@ func fakeDocker(t *testing.T) {
 echo "args=$*"
 echo "given=$GIVEN"
 echo "parent=$PARENT_ONLY"
+while IFS= read -r line; do echo "stdin=$line"; done
 printf '%s' "$FAKE_STDERR" >&2
 exit "${FAKE_EXIT:-0}"
 `
@@ -87,6 +88,35 @@ func TestCLIRunExitError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "no such container") {
 		t.Errorf("Error() = %q", err.Error())
+	}
+}
+
+func TestCLIRunInput(t *testing.T) {
+	fakeDocker(t)
+	t.Setenv("PARENT_ONLY", "leaked")
+	var r InputRunner = CLI{}
+	stdin := []byte("services:\n  web: {}\n")
+	want := "args=compose -f - config\ngiven=yes\nparent=\nstdin=services:\nstdin=  web: {}\n"
+
+	env := []string{"GIVEN=yes", "FAKE_STDERR=warning\n"}
+	out, err := r.RunInput(context.Background(), env, stdin, "compose", "-f", "-", "config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out.Stdout) != want || string(out.Stderr) != "warning" {
+		t.Fatalf("out = %q / %q, want %q", out.Stdout, out.Stderr, want)
+	}
+
+	out, err = r.RunInput(context.Background(), append(env, "FAKE_EXIT=3"), stdin, "compose", "-f", "-", "config")
+	var exit *ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("err = %v, want *ExitError", err)
+	}
+	if exit.Code != 3 || exit.Stderr != "warning" {
+		t.Errorf("exit = %d / %q, want 3 / warning", exit.Code, exit.Stderr)
+	}
+	if string(out.Stdout) != want || string(out.Stderr) != "warning" {
+		t.Errorf("output on exit = %q / %q, want %q", out.Stdout, out.Stderr, want)
 	}
 }
 
