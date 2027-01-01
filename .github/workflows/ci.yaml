@@ -53,11 +53,8 @@ jobs:
       issues: write
 
   # The merge (GITHUB_TOKEN) starts no push run: CI is dispatched on master, whose release job runs on that too. A
-  # re-run after a failed dispatch finds the PR merged and dispatches only. Skipped when master's tip already has a
-  # releasing run (push or dispatch): two bumps landing close together dispatch twice, and a second release of the
-  # same sha with images fails red "already tagged". A failed lookup dispatches: a redundant run fails visibly, a
-  # missing one leaves the merge unreleased unnoticed. Two jobs within the seconds before a run is listed still both
-  # dispatch.
+  # re-run after a failed dispatch finds the PR merged and dispatches only. Two dispatches for one commit are harmless:
+  # the second run's `release auto` skips what is released (same tip) or is behind (master moved).
   dispatch:
     needs: [dependabot]
     if: needs.dependabot.outputs.merged == 'true'
@@ -69,17 +66,7 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha || true)"
-          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            n="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --commit "$sha" --json event \
-              --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")] | length' || true)"
-            if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ]; then
-              echo "::notice::master $sha already has a CI run, no dispatch"
-              exit 0
-            fi
-          fi
-          gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref master
+        run: gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref master
 
   # What consumers run: the hook, the Makefile and the reusable workflows resolve refs/heads/stable, so a commit reaches
   # them once this gate passed, never before. Needs check alone, not release: an image scan finding fails that, and

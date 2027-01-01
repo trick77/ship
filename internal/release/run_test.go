@@ -319,6 +319,71 @@ func TestRun_whenHeadAlreadyTagged_thenRefusedWithRecovery(t *testing.T) {
 	}
 }
 
+// A second dispatch for a commit released with images: green only once the moving tags, set last, are on the version.
+func TestRun_whenHeadTaggedWithImages_thenAutoSkipsOnlyComplete(t *testing.T) {
+	const inspect = "docker buildx imagetools inspect "
+	for _, tc := range []struct {
+		name, bump, failOn, digest, gh string
+		dryRun, skipped                bool
+		inspects                       int
+	}{
+		{name: "complete", bump: Auto, skipped: true, inspects: 8},
+		{name: "complete, dry run", bump: Auto, dryRun: true, skipped: true, inspects: 8},
+		{name: "moving tag elsewhere", bump: Auto, digest: "ghcr.io/o/r-x:latest=sha256:beef", inspects: 8},
+		{name: "no digest", bump: Auto, digest: "ghcr.io/o/r:1.4.3=", inspects: 1},
+		{name: "inspect fails", bump: Auto, failOn: inspect + "*:1.4 ", inspects: 2},
+		{name: "draft", bump: Auto, gh: "echo true"},
+		{name: "no release", bump: Auto, gh: "echo 'release not found' >&2; exit 1"},
+		{name: "by hand", bump: "patch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := clone(t)
+			mustGit(t, work, "tag", "1.4.3")
+			mustGit(t, work, "push", "-q", "--no-verify", "origin", "1.4.3")
+			log := fakeTools(t, tc.failOn)
+			t.Setenv("FAKE_DIGEST", tc.digest)
+			if tc.gh != "" {
+				fakeGH(t, tc.gh)
+			}
+			c := mustParse(t, twoImages)
+			out, err := capture(t, func() error { return Run(work, c, Options{Bump: tc.bump, DryRun: tc.dryRun}) })
+			if tc.skipped {
+				if err != nil || !strings.Contains(out, "SKIPPED") || !strings.Contains(out, "already released as 1.4.3") {
+					t.Errorf("%v\n%s", err, out)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "already tagged 1.4.3") ||
+				!strings.Contains(err.Error(), recovery("1.4.3", "", "", true, false)) {
+				t.Errorf("%v\n%s", err, out)
+			}
+			b, _ := os.ReadFile(log) // none without a call
+			calls := string(b)
+			if n := strings.Count(calls, inspect); n != tc.inspects {
+				t.Errorf("%d inspects, want %d:\n%s", n, tc.inspects, calls)
+			}
+			for _, no := range []string{"buildx build", "imagetools create", "git/refs", "release create"} {
+				if strings.Contains(calls, no) {
+					t.Errorf("%s ran:\n%s", no, calls)
+				}
+			}
+		})
+	}
+}
+
+// Behind origin the moving tags may be a newer release's: auto ends before it compares them.
+func TestRunAuto_whenBehindWithImages_thenSkippedBeforeAnyLookup(t *testing.T) {
+	work := clone(t)
+	mustGit(t, work, "reset", "-q", "--hard", "1.4.2")
+	log := fakeTools(t, "")
+	c := mustParse(t, "images:\n  - {}\n")
+	out, err := capture(t, func() error { return Run(work, c, Options{Bump: Auto}) })
+	if err != nil || !strings.Contains(out, "SKIPPED") || !strings.Contains(out, "is behind origin/master") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(log); len(b) > 0 {
+		t.Errorf("calls:\n%s", b)
+	}
+}
+
 // The command to finish by hand goes through a shell as it is printed: the notes hold globs, newlines and backticks.
 func TestRun_whenGitHubReleaseFails_thenCommandPastes(t *testing.T) {
 	for yaml, images := range map[string]bool{"": false, "images:\n  - {}\n": true} {
@@ -379,6 +444,7 @@ func TestRun_whenLocalOnlyTag_thenIgnored(t *testing.T) {
 
 // fakeTools puts docker, gh and cosign scripts first on PATH: each logs its arguments; docker buildx writes a digest
 // to its --metadata-file; a trivy ignore file mounted in is copied next to the log (the release removes its own).
+// Every ref inspects as sha256:feed, but the one $FAKE_DIGEST (<ref>=<digest>) names.
 // A call whose "<tool> <args>" starts with failOn exits 1; a * in failOn matches anything. It poses as a
 // GitHub-hosted runner: images build nowhere else.
 func fakeTools(t *testing.T, failOn string) (log string) {
@@ -394,6 +460,10 @@ func fakeTools(t *testing.T, failOn string) (log string) {
 			"  prev=$a\ndone\n"
 		if name == "gh" {
 			script += "case \"$*\" in 'release view '*) echo false ;; esac\n" // the last tag is released
+		}
+		if name == "docker" {
+			script += "case \"$*\" in 'buildx imagetools inspect '*)\n" +
+				"  case \"$FAKE_DIGEST\" in \"$4=\"*) echo \"${FAKE_DIGEST#*=}\" ;; *) echo sha256:feed ;; esac ;;\nesac\n"
 		}
 		if failOn != "" {
 			pattern := strings.ReplaceAll(strconv.Quote(failOn), "*", `"*"`)

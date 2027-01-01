@@ -143,19 +143,16 @@ func shipTagged(t *testing.T, msg string) string {
 
 // A second dispatch for a released commit is green, auto alone; a tag without its finished release stays the error.
 func TestRun_whenHeadTagged_thenAutoSkipsOnlyPublished(t *testing.T) {
-	const images = "images:\n  - {}\n"
 	for _, tc := range []struct {
-		name, bump, yaml, gh string
-		skipped              bool
+		name, bump, gh string
+		skipped        bool
 	}{
-		{"published", Auto, "", "echo false", true},
-		{"draft", Auto, "", "echo true", false},
-		{"no release or lookup failed", Auto, "", "echo 'release not found' >&2; exit 1", false},
-		// The moving tags come after the release: it does not prove an image release complete.
-		{"images", Auto, images, "echo false", false},
-		{"patch", "patch", "", "echo false", false},
-		{"minor", "minor", "", "echo false", false},
-		{"major", "major", "", "echo false", false},
+		{"published", Auto, "echo false", true},
+		{"draft", Auto, "echo true", false},
+		{"no release or lookup failed", Auto, "echo 'release not found' >&2; exit 1", false},
+		{"patch", "patch", "echo false", false},
+		{"minor", "minor", "echo false", false},
+		{"major", "major", "echo false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := shipTagged(t, "lib: add")
@@ -164,7 +161,7 @@ func TestRun_whenHeadTagged_thenAutoSkipsOnlyPublished(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "gh"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			c := mustParse(t, "tag_prefix: v\n"+tc.yaml)
+			c := mustParse(t, "tag_prefix: v\n")
 			out, err := capture(t, func() error { return Run(work, c, Options{Bump: tc.bump}) })
 			if tc.skipped {
 				if err != nil || !strings.Contains(out, "SKIPPED: HEAD") || !strings.Contains(out, "already released as v1.1.0") {
@@ -175,7 +172,7 @@ func TestRun_whenHeadTagged_thenAutoSkipsOnlyPublished(t *testing.T) {
 			}
 			calls, _ := os.ReadFile(log)
 			want := ""
-			if tc.bump == Auto && tc.yaml == "" {
+			if tc.bump == Auto {
 				want = "gh release view v1.1.0 --repo o/r --json isDraft --jq .isDraft\n"
 			}
 			if string(calls) != want {

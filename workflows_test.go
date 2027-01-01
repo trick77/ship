@@ -105,7 +105,8 @@ func TestCheck_whenPullRequest_thenDependabotsAlone(t *testing.T) {
 
 // ship's own dependabot job is the consumers' dependabot.yaml at the commit under test (its guards: the test below),
 // only after a green gate (no !cancelled(): a red one is seen here), majors merged too; a merge dispatches CI on
-// master, whose release job runs on that. A lost needs or a broader if merges an ungated or a human's PR.
+// master, whose release job runs on that, with no lookup of a run already there (`release auto` skips what is
+// released). A lost needs or a broader if merges an ungated or a human's PR.
 func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 	type job struct {
 		Needs []string          `yaml:"needs"`
@@ -113,6 +114,9 @@ func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 		Uses  string            `yaml:"uses"`
 		With  map[string]any    `yaml:"with"`
 		Perms map[string]string `yaml:"permissions"`
+		Steps []struct {
+			Run string `yaml:"run"`
+		} `yaml:"steps"`
 	}
 	var w struct {
 		Jobs map[string]job `yaml:"jobs"`
@@ -140,6 +144,13 @@ func TestCIDependabot_whenAutoMerge_thenGatedAndGuarded(t *testing.T) {
 	d := w.Jobs["dispatch"]
 	if !slices.Equal(d.Needs, []string{"dependabot"}) || d.If != "needs.dependabot.outputs.merged == 'true'" {
 		t.Errorf("dispatch needs %v if %q, want after a merge only", d.Needs, d.If)
+	}
+	var run string
+	for _, s := range d.Steps {
+		run += s.Run + "\n"
+	}
+	if !strings.Contains(run, "gh workflow run ci.yaml") || strings.Contains(run, "gh run list") || strings.Contains(run, "commits/master") {
+		t.Errorf("dispatch runs %q, want the dispatch alone, no lookup", run)
 	}
 }
 

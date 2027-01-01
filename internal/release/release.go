@@ -168,10 +168,12 @@ func Run(root string, c *config.Config, o Options) error {
 	if v := Latest(atHead, c.TagPrefix); v != (Version{}) {
 		t := c.TagPrefix + v.String()
 		// Two dispatches for one commit (dependabot.release, two bumps landing together): the second has nothing left
-		// to do. Never with images: their moving tags come after the GitHub release, which so proves nothing.
-		if o.Bump == Auto && len(c.Images) == 0 {
+		// to do. With images the GitHub release alone proves nothing, the moving tags come after it: they must be on
+		// this version too. A newer release cannot have moved them on: HEAD is origin/<base>'s tip here (auto behind it
+		// ended above), so its tag is the highest of this prefix.
+		if o.Bump == Auto {
 			// A failed lookup is a no: the error below stands.
-			if ok, err := published(root, t); err != nil {
+			if ok, err := complete(root, c, v); err != nil {
 				fmt.Fprintln(os.Stderr, "ship:", err)
 			} else if ok {
 				return skipped("HEAD %s is already released as %s", shortSHA(head), t)
@@ -315,7 +317,7 @@ func Run(root string, c *config.Config, o Options) error {
 	var exports []cacheExport
 	defer func() { exportCaches(root, o.DryRun, exports) }()
 	for i, im := range c.Images {
-		name := "ghcr.io/" + strings.ToLower(repo) + im.Suffix
+		name := imageName(repo, im)
 		// SBOM and max provenance go into the pushed index as attestations; the metadata file yields the digest the
 		// scan and the signature pin, never a tag someone could move in between.
 		metaFile := filepath.Join(meta, strconv.Itoa(i)+".json")
@@ -498,6 +500,24 @@ func createArgs(tag, dir string) string {
 		return tag + " --latest=false" // as Run's own release
 	}
 	return tag
+}
+
+// complete reports whether nothing of v's release is left to do: its GitHub release published, the moving tags of every
+// image on it. An error is a failed lookup, neither yes nor no.
+func complete(root string, c *config.Config, v Version) (bool, error) {
+	ok, err := published(root, c.TagPrefix+v.String())
+	if err != nil || !ok || len(c.Images) == 0 {
+		return ok, err
+	}
+	repo, err := repoSlug(root)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for _, im := range c.Images {
+		names = append(names, imageName(repo, im))
+	}
+	return movingTagsSet(root, names, v)
 }
 
 // published reports whether tag has its GitHub release, no draft. An error is a failed lookup, neither yes nor no.

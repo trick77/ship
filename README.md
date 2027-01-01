@@ -170,8 +170,10 @@ master. Release notes group by the first area.
 too). The gate checks these lines on the branch: a typo, `release: minor` or `Release-Note: …` in a body included,
 fails the push, never a release after the merge (which reads the exact spelling only). Nothing but
 `*.md`, `LICENSE`, `*_test.go` and `testdata/` changed: no release, exit 0 (a file `assets:` names always counts). HEAD behind origin/<base>: skipped, the
-newer push's run releases both. No previous tag: refused, the first one is cut by hand. The last tag without a published
-GitHub release (a run killed after its tag, a draft) or a failed lookup of it: refused, the error says how to finish it
+newer push's run releases both. HEAD already released: skipped, exit 0, when its GitHub release is published and, with
+images, every moving tag (`X.Y`, `X`, `latest`) is on the version's digest; otherwise, or when a lookup fails, refused,
+the error says how to finish it (a bump by hand is always refused there). No previous tag: refused, the first one is cut
+by hand. The last tag without a published GitHub release (a run killed after its tag, a draft) or a failed lookup of it: refused, the error says how to finish it
 (or, with images, or with assets and no `tag_prefix`, give the number back); a bump by hand only warns and counts on from it. ship releases itself this
 way from CI on every master push.
 
@@ -298,7 +300,8 @@ and assigns the rest to trick77 (semver-major in the head commit's `updated-depe
 the PR title's from/to differing in the leading number or several dependencies, no block at all, a `*-major` group, a
 red gate, a failed merge). The merge starts no release, unless ship.yaml says `dependabot: { release: true }`: a
 `release-bump` job then dispatches the repo's `release.yaml` with `bump=auto` on the base branch (a GITHUB_TOKEN merge
-starts no push run, a push trigger there never fires). It runs after every bump that job merged and asks what is
+starts no push run, a push trigger there never fires); a second dispatch for the same commit is a skip, with images
+too. It runs after every bump that job merged and asks what is
 unreleased, not what this PR changed: a Dependabot commit since the repo's last release touched go.dir's own `go.mod`
 or `go.sum`, so the next merged bump picks up one whose release was skipped (the base moved on before it ran). The
 release holds everything since the last tag, but a `go.mod` change by hand alone starts none. A bump merged by hand (a
