@@ -110,7 +110,7 @@ func Moving(image string, v Version) []string {
 }
 
 // Run releases HEAD. HEAD must be origin/<base> and the tree clean: a release is what master holds, nothing local.
-func Run(root string, c *config.Config, o Options) error {
+func Run(root string, c *config.Config, o Options) (err error) {
 	c, dir, err := nested(c, o.Dir)
 	if err != nil {
 		return err
@@ -315,7 +315,14 @@ func Run(root string, c *config.Config, o Options) error {
 	}
 	// On every exit from here on: after a red scan or signature the fix's build starts warm too.
 	var exports []cacheExport
-	defer func() { exportCaches(root, o.DryRun, exports) }()
+	defer func() {
+		// The step's timeout or a cancel may cut the export: the error, with its command to finish by hand, must be in
+		// the log by then. main prints it again as the last line.
+		if err != nil && len(exports) > 0 {
+			fmt.Fprintln(os.Stderr, "ship: release failed, exporting the build cache first:", err)
+		}
+		exportCaches(root, o.DryRun, exports)
+	}()
 	for i, im := range c.Images {
 		name := imageName(repo, im)
 		// SBOM and max provenance go into the pushed index as attestations; the metadata file yields the digest the

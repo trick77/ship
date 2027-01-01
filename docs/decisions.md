@@ -71,7 +71,8 @@ setup-go's.
 - Exported after a red scan or signature too: the rerun with the fix builds warm.
 - Noted per image right after its build: a later image's failed build keeps the earlier ones' caches.
 - One 10 min budget for all images: one each could add up to the release step's 30 min timeout. A release already close
-  to that can still be cut off during the export: it is out by then, the run red.
+  to that can still be cut off during the export: it is out by then, the run red; a failed one's error is printed before
+  the export too.
 - A failed export only warns: it costs the next build time, nothing of the release.
 
 ## Release auto at a released HEAD

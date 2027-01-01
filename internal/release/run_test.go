@@ -528,14 +528,24 @@ func TestRun_whenAllSucceeds_thenScannedSignedNoDelete(t *testing.T) {
 const (
 	twoImages  = "images:\n  - {}\n  - suffix: -x\n"
 	exportCall = "docker buildx build --output type=cacheonly "
+	failedLine = "ship: release failed, exporting the build cache first: "
 )
 
 // releaseCached runs a patch release of 1.4.2 with the gha cache and fakeTools: its output, the calls one per line.
+// Stderr goes to the calls' file: what ship prints there stands in order with them.
 func releaseCached(t *testing.T, yaml, failOn string) (out string, calls []string, err error) {
 	t.Helper()
 	work := clone(t)
 	log := fakeTools(t, failOn)
 	c := mustParse(t, yaml)
+	stderr, openErr := os.OpenFile(log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	defer func() { _ = stderr.Close() }()
+	old := os.Stderr
+	os.Stderr = stderr
+	defer func() { os.Stderr = old }()
 	out, err = capture(t, func() error { return Run(work, c, Options{Bump: "patch", Cache: "gha"}) })
 	b, readErr := os.ReadFile(log)
 	if readErr != nil {
@@ -577,6 +587,9 @@ func TestRun_whenCache_thenExportedAfterTheMovingTags(t *testing.T) {
 	if export := callIndex(calls, exportCall); rel < 0 || retag < rel || export != retag+2 || export != len(calls)-2 {
 		t.Errorf("want release < moving tags < exports:\n%s", strings.Join(calls, "\n"))
 	}
+	if callIndex(calls, failedLine) >= 0 {
+		t.Errorf("a good release reported as failed:\n%s", strings.Join(calls, "\n"))
+	}
 }
 
 func TestRun_whenCacheExportFails_thenOnlyWarns(t *testing.T) {
@@ -608,11 +621,20 @@ func TestRun_whenCacheBudgetSpent_thenOnlyWarns(t *testing.T) {
 }
 
 func TestRun_whenReleaseFailsAfterBuild_thenCacheStillExported(t *testing.T) {
-	for failOn, tagDeleted := range map[string]bool{"docker run": true, "cosign sign": true, "gh release create": false} {
+	for failOn, tagDeleted := range map[string]bool{"docker run": true, "cosign sign": true, "gh release create": false,
+		"docker buildx imagetools create": false} {
 		t.Run(failOn, func(t *testing.T) {
 			_, calls, err := releaseCached(t, twoImages, failOn)
 			if err == nil {
 				t.Fatal("the failure passed")
+			}
+			if failOn == "gh release create" && !strings.Contains(err.Error(), "finish by hand") {
+				t.Errorf("no command to finish by hand: %v", err)
+			}
+			// The whole error, before the first export: a timeout during it must not swallow the way to finish.
+			before, _, _ := strings.Cut(strings.Join(calls, "\n"), exportCall)
+			if !strings.Contains(before, "\n"+failedLine+err.Error()+"\n") {
+				t.Errorf("want the error %q before the exports:\n%s", err, strings.Join(calls, "\n"))
 			}
 			if got := exported(t, calls); len(got) != 2 {
 				t.Errorf("exported %q", got)
@@ -632,6 +654,16 @@ func TestRun_whenLaterImageFails_thenEarlierCacheExported(t *testing.T) {
 	}
 	if got := exported(t, calls); !slices.Equal(got, []string{"ghcr.io/o/r"}) {
 		t.Errorf("exported %q", got)
+	}
+	if line := callIndex(calls, failedLine); line < 0 || line > callIndex(calls, exportCall) {
+		t.Errorf("want the error before the export:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestRun_whenFirstImageFails_thenNothingExportedNorAnnounced(t *testing.T) {
+	_, calls, err := releaseCached(t, twoImages, "docker buildx build --push")
+	if err == nil || len(exported(t, calls)) != 0 || callIndex(calls, failedLine) >= 0 {
+		t.Errorf("err = %v, want no export and no word of one:\n%s", err, strings.Join(calls, "\n"))
 	}
 }
 
