@@ -74,6 +74,15 @@ setup-go's.
   to that can still be cut off during the export: it is out by then, the run red.
 - A failed export only warns: it costs the next build time, nothing of the release.
 
+## Release auto at a released HEAD
+
+- Skipped, exit 0, with images too: two dispatches for one commit are harmless, so ship's CI dispatches after a Dependabot
+  merge without looking for a run first. That lookup had a window of seconds (a run not listed yet) in which two jobs both
+  dispatched, and was there only because a second `release auto` with images failed red "already tagged".
+- Moving tags compared with the version by digest: the GitHub release is created before them, it alone would skip a
+  release that died in between.
+- Price: two Dependabot bumps landing close together run CI on master twice, each with the gate (~3 min, public repo).
+
 ## Repo of UI alone
 
 `config.HasGo` false: `ui:`, no `go:`, no root go.mod in git's listing (an ignored one would make hook and CI disagree).

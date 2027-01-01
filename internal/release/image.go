@@ -122,6 +122,48 @@ func digestRef(name, metaFile string, dry bool) (string, error) {
 	return name + "@" + m.Digest, nil
 }
 
+// imageName is im's name in the registry, without a tag.
+func imageName(repo string, im config.Image) string {
+	return "ghcr.io/" + strings.ToLower(repo) + im.Suffix
+}
+
+// movingTagsSet reports whether every moving tag of names is on v's digest. An error is a failed lookup, neither yes
+// nor no.
+func movingTagsSet(root string, names []string, v Version) (bool, error) {
+	for _, name := range names {
+		want, err := remoteDigest(root, fmt.Sprintf("%s:%s", name, v))
+		if err != nil {
+			return false, err
+		}
+		for _, ref := range Moving(name, v) {
+			got, err := remoteDigest(root, ref)
+			if err != nil {
+				return false, err
+			}
+			if got != want {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// remoteDigest is the digest of the index (or manifest) ref names in the registry.
+func remoteDigest(root, ref string) (string, error) {
+	var stderr strings.Builder
+	cmd := exec.Command("docker", "buildx", "imagetools", "inspect", ref, "--format", "{{.Manifest.Digest}}") //nolint:gosec // docker with ship's own arguments
+	cmd.Dir, cmd.Stderr = root, &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("docker buildx imagetools inspect %s: %w: %s", ref, err, strings.TrimSpace(stderr.String()))
+	}
+	digest := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(digest, "sha256:") {
+		return "", fmt.Errorf("docker buildx imagetools inspect %s: digest %q", ref, digest)
+	}
+	return digest, nil
+}
+
 // cacheBudget bounds all cache exports of a release together: those of several images must not add up to the Release
 // workflow's 30 min step timeout. A release already close to it can still be hit during an export: it is out by then,
 // the run red. A var for the tests.
