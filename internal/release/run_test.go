@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -106,8 +108,8 @@ func TestRun_whenDryRun_thenTagImagesReleaseMovingTags(t *testing.T) {
 		"-t ghcr.io/owner/repo:1.5.0",
 		"--target dashboard",
 		"imagetools create -t ghcr.io/owner/repo-dashboard:1.5 -t ghcr.io/owner/repo-dashboard:1 -t ghcr.io/owner/repo-dashboard:latest ghcr.io/owner/repo-dashboard:1.5.0",
-		"--cache-from type=gha,scope=ghcr.io/owner/repo --cache-to type=gha,scope=ghcr.io/owner/repo,mode=max",
-		"--cache-to type=gha,scope=ghcr.io/owner/repo-dashboard,mode=max",
+		"--cache-from type=gha,scope=ghcr.io/owner/repo -t ",
+		"--cache-from type=gha,scope=ghcr.io/owner/repo-dashboard -t ",
 		"--build-arg VERSION=1.5.0",
 		"gh api repos/Owner/Repo/git/refs -f ref=refs/tags/1.5.0",
 		"gh release create 1.5.0 --repo Owner/Repo",
@@ -140,6 +142,21 @@ func TestRun_whenDryRun_thenTagImagesReleaseMovingTags(t *testing.T) {
 	}
 	if strings.Contains(out[:rel], ":latest") {
 		t.Error(":latest pushed before the release exists")
+	}
+	tagged := strings.LastIndex(out, "imagetools create")
+	if strings.Contains(out[:tagged], "--cache-to") {
+		t.Errorf("cache exported before the moving tags:\n%s", out)
+	}
+	for _, want := range []string{
+		"+ docker buildx build --output type=cacheonly --platform linux/amd64 --build-arg VERSION=1.5.0 -f Containerfile " +
+			"--cache-from type=gha,scope=ghcr.io/owner/repo --cache-to type=gha,scope=ghcr.io/owner/repo,mode=max .\n",
+		"+ docker buildx build --output type=cacheonly --platform linux/amd64,linux/arm64 --build-arg VERSION=1.5.0 " +
+			"-f Containerfile --target dashboard --cache-from type=gha,scope=ghcr.io/owner/repo-dashboard " +
+			"--cache-to type=gha,scope=ghcr.io/owner/repo-dashboard,mode=max .\n",
+	} {
+		if !strings.Contains(out[tagged:], want) {
+			t.Errorf("missing %q after the moving tags in:\n%s", want, out)
+		}
 	}
 	if strings.Contains(out, "go build") {
 		t.Error("go build with images: the image build compiles")
@@ -362,8 +379,8 @@ func TestRun_whenLocalOnlyTag_thenIgnored(t *testing.T) {
 
 // fakeTools puts docker, gh and cosign scripts first on PATH: each logs its arguments; docker buildx writes a digest
 // to its --metadata-file; a trivy ignore file mounted in is copied next to the log (the release removes its own).
-// A call whose "<tool> <args>" starts with failOn exits 1. It poses as a GitHub-hosted runner: images build
-// nowhere else.
+// A call whose "<tool> <args>" starts with failOn exits 1; a * in failOn matches anything. It poses as a
+// GitHub-hosted runner: images build nowhere else.
 func fakeTools(t *testing.T, failOn string) (log string) {
 	t.Helper()
 	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
@@ -379,7 +396,8 @@ func fakeTools(t *testing.T, failOn string) (log string) {
 			script += "case \"$*\" in 'release view '*) echo false ;; esac\n" // the last tag is released
 		}
 		if failOn != "" {
-			script += fmt.Sprintf("case \"%s $*\" in %q*) exit 1 ;; esac\n", name, failOn)
+			pattern := strings.ReplaceAll(strconv.Quote(failOn), "*", `"*"`)
+			script += fmt.Sprintf("case \"%s $*\" in %s*) exit 1 ;; esac\n", name, pattern)
 		}
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script+"exit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -434,6 +452,129 @@ func TestRun_whenAllSucceeds_thenScannedSignedNoDelete(t *testing.T) {
 	sign2, rel := strings.Index(calls, "cosign sign --yes ghcr.io/o/r-x@sha256:feed"), strings.Index(calls, "gh release create")
 	if scan2 < 0 || sign1 < scan2 || sign2 < sign1 || rel < sign2 {
 		t.Fatalf("want scans < signatures < release:\n%s", calls)
+	}
+}
+
+const (
+	twoImages  = "images:\n  - {}\n  - suffix: -x\n"
+	exportCall = "docker buildx build --output type=cacheonly "
+)
+
+// releaseCached runs a patch release of 1.4.2 with the gha cache and fakeTools: its output, the calls one per line.
+func releaseCached(t *testing.T, yaml, failOn string) (out string, calls []string, err error) {
+	t.Helper()
+	work := clone(t)
+	log := fakeTools(t, failOn)
+	c := mustParse(t, yaml)
+	out, err = capture(t, func() error { return Run(work, c, Options{Bump: "patch", Cache: "gha"}) })
+	b, readErr := os.ReadFile(log)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return out, strings.Split(strings.TrimSpace(string(b)), "\n"), err
+}
+
+// exported is the images whose cache the calls export, in order. Any other call with a --cache-to fails the test.
+func exported(t *testing.T, calls []string) (names []string) {
+	t.Helper()
+	for _, l := range calls {
+		_, to, ok := strings.Cut(l, "--cache-to type=gha,scope=")
+		if ok != strings.HasPrefix(l, exportCall) {
+			t.Errorf("want --cache-to in the export calls, nowhere else: %s", l)
+		}
+		if ok {
+			name, _, _ := strings.Cut(to, ",")
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func callIndex(calls []string, prefix string) int {
+	return slices.IndexFunc(calls, func(l string) bool { return strings.HasPrefix(l, prefix) })
+}
+
+func TestRun_whenCache_thenExportedAfterTheMovingTags(t *testing.T) {
+	_, calls, err := releaseCached(t, twoImages, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := exported(t, calls); !slices.Equal(got, []string{"ghcr.io/o/r", "ghcr.io/o/r-x"}) {
+		t.Errorf("exported %q", got)
+	}
+	rel, retag := callIndex(calls, "gh release create"), callIndex(calls, "docker buildx imagetools create")
+	// The two images' moving tags, then the exports: nothing after them.
+	if export := callIndex(calls, exportCall); rel < 0 || retag < rel || export != retag+2 || export != len(calls)-2 {
+		t.Errorf("want release < moving tags < exports:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestRun_whenCacheExportFails_thenOnlyWarns(t *testing.T) {
+	out, calls, err := releaseCached(t, twoImages, exportCall)
+	if err != nil {
+		t.Fatalf("a failed export failed the release: %v", err)
+	}
+	for _, name := range []string{"ghcr.io/o/r", "ghcr.io/o/r-x"} {
+		if want := "ship: warning: build cache of " + name + " not exported: exit status 1\n"; !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if got := exported(t, calls); len(got) != 2 || callIndex(calls, "gh api -X DELETE") >= 0 {
+		t.Errorf("want both exports tried and the tag kept:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestRun_whenCacheBudgetSpent_thenOnlyWarns(t *testing.T) {
+	old := cacheBudget
+	cacheBudget = 0
+	t.Cleanup(func() { cacheBudget = old })
+	out, calls, err := releaseCached(t, twoImages, "")
+	if err != nil {
+		t.Fatalf("a spent budget failed the release: %v", err)
+	}
+	if strings.Count(out, " not exported: the exports' 0s are spent: ") != 2 || len(exported(t, calls)) != 0 {
+		t.Errorf("want a warning per image and no export:\n%s\n%s", out, strings.Join(calls, "\n"))
+	}
+}
+
+func TestRun_whenReleaseFailsAfterBuild_thenCacheStillExported(t *testing.T) {
+	for failOn, tagDeleted := range map[string]bool{"docker run": true, "cosign sign": true, "gh release create": false} {
+		t.Run(failOn, func(t *testing.T) {
+			_, calls, err := releaseCached(t, twoImages, failOn)
+			if err == nil {
+				t.Fatal("the failure passed")
+			}
+			if got := exported(t, calls); len(got) != 2 {
+				t.Errorf("exported %q", got)
+			}
+			del := callIndex(calls, "gh api -X DELETE repos/o/r/git/refs/tags/1.4.3")
+			if (del >= 0) != tagDeleted || del > callIndex(calls, exportCall) {
+				t.Errorf("want tag deleted %v, before the exports:\n%s", tagDeleted, strings.Join(calls, "\n"))
+			}
+		})
+	}
+}
+
+func TestRun_whenLaterImageFails_thenEarlierCacheExported(t *testing.T) {
+	_, calls, err := releaseCached(t, twoImages, "docker buildx build --push*ship.image=ghcr.io/o/r-x ")
+	if err == nil || !strings.Contains(err.Error(), "image ghcr.io/o/r-x") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := exported(t, calls); !slices.Equal(got, []string{"ghcr.io/o/r"}) {
+		t.Errorf("exported %q", got)
+	}
+}
+
+func TestRun_whenNoCache_thenNoExport(t *testing.T) {
+	work := clone(t)
+	log := fakeTools(t, "")
+	c := mustParse(t, twoImages)
+	if _, err := capture(t, func() error { return Run(work, c, Options{Bump: "patch"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "cache-") || strings.Contains(string(b), "cacheonly") ||
+		!strings.Contains(string(b), "imagetools create") {
+		t.Fatalf("want a release with no cache flags and no export:\n%s", b)
 	}
 }
 
