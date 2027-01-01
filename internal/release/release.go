@@ -9,6 +9,7 @@ package release
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -310,6 +311,9 @@ func Run(root string, c *config.Config, o Options) error {
 			return unclaim(err)
 		}
 	}
+	// On every exit from here on: after a red scan or signature the fix's build starts warm too.
+	var exports []cacheExport
+	defer func() { exportCaches(root, o.DryRun, exports) }()
 	for i, im := range c.Images {
 		name := "ghcr.io/" + strings.ToLower(repo) + im.Suffix
 		// SBOM and max provenance go into the pushed index as attestations; the metadata file yields the digest the
@@ -332,9 +336,8 @@ func Run(root string, c *config.Config, o Options) error {
 			args = append(args, "--target", im.Target)
 		}
 		if o.Cache != "" {
-			// One cache scope per image: with the default scope the second image's export replaces the first's.
-			scope := ",scope=" + name
-			args = append(args, "--cache-from", "type="+o.Cache+scope, "--cache-to", "type="+o.Cache+scope+",mode=max")
+			// No --cache-to: scan, signature and release would wait for the export, exportCaches does it after them.
+			args = append(args, "--cache-from", cacheRef(name, o.Cache))
 		}
 		for _, t := range Fixed(name, next, short) {
 			args = append(args, "-t", t)
@@ -342,6 +345,9 @@ func Run(root string, c *config.Config, o Options) error {
 		args = append(args, im.Context)
 		if err := run(root, o.DryRun, "docker", args...); err != nil {
 			return unclaim(fmt.Errorf("image %s: %w", name, err))
+		}
+		if o.Cache != "" {
+			exports = append(exports, cacheExport{name, cacheExportArgs(im, name, o.Cache, next)})
 		}
 		ref, err := digestRef(name, metaFile, o.DryRun)
 		if err != nil {
@@ -621,11 +627,15 @@ func repoSlug(root string) (string, error) {
 }
 
 func run(dir string, dry bool, name string, args ...string) error {
+	return runContext(context.Background(), dir, dry, name, args...)
+}
+
+func runContext(ctx context.Context, dir string, dry bool, name string, args ...string) error {
 	fmt.Printf("+ %s %s\n", name, strings.Join(args, " "))
 	if dry {
 		return nil
 	}
-	cmd := exec.Command(name, args...) //nolint:gosec // docker and gh with ship's own arguments
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // docker and gh with ship's own arguments
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()

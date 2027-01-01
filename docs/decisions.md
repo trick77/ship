@@ -61,6 +61,19 @@ setup-go's.
 - Stays cold: govulncheck's build and the test builds (-race, coverage), `ship lint` does not build them. Hence no
   govulncheck version in the token.
 
+## Image build cache
+
+- Exported by a second buildx call after the release, not by the build's own `--cache-to`. Measured on the agent image
+  (2026-12-30): build 87 s, 54 s of it the export to the GitHub Actions cache, the image was pushed 47 s before the build
+  command returned. Scan, signature, release and moving tags waited for it.
+- The second call builds nothing: same builder, and labels, SBOM and provenance are in no step's cache key (buildx 0.39.1,
+  every step CACHED).
+- Exported after a red scan or signature too: the rerun with the fix builds warm.
+- Noted per image right after its build: a later image's failed build keeps the earlier ones' caches.
+- One 10 min budget for all images: one each could add up to the release step's 30 min timeout. A release already close
+  to that can still be cut off during the export: it is out by then, the run red.
+- A failed export only warns: it costs the next build time, nothing of the release.
+
 ## Repo of UI alone
 
 `config.HasGo` false: `ui:`, no `go:`, no root go.mod in git's listing (an ignored one would make hook and CI disagree).

@@ -3,6 +3,7 @@ package release
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -119,6 +120,52 @@ func digestRef(name, metaFile string, dry bool) (string, error) {
 		return "", fmt.Errorf("image %s: no digest in buildx metadata %s", name, b)
 	}
 	return name + "@" + m.Digest, nil
+}
+
+// cacheBudget bounds all cache exports of a release together: those of several images must not add up to the Release
+// workflow's 30 min step timeout. A release already close to it can still be hit during an export: it is out by then,
+// the run red. A var for the tests.
+var cacheBudget = 10 * time.Minute
+
+// cacheExport is an image whose build cache is to be exported, and the docker call doing it.
+type cacheExport struct {
+	name string
+	args []string
+}
+
+// cacheRef is name's place in the buildx cache backend. One scope per image: with the default scope the second
+// image's export replaces the first's.
+func cacheRef(name, cache string) string { return "type=" + cache + ",scope=" + name }
+
+// cacheExportArgs is im's build once more, its only output the build cache. The job's builder still holds every layer,
+// so nothing is built again; what decides a step's cache key (platforms, build args, target, context) must stay as in
+// the release's build. Labels and attestations do not.
+func cacheExportArgs(im config.Image, name, cache string, v Version) []string {
+	args := []string{"buildx", "build", "--output", "type=cacheonly",
+		"--platform", strings.Join(im.Platforms, ","),
+		"--build-arg", "VERSION=" + v.String(),
+		"-f", im.Containerfile}
+	if im.Target != "" {
+		args = append(args, "--target", im.Target)
+	}
+	ref := cacheRef(name, cache)
+	return append(args, "--cache-from", ref, "--cache-to", ref+",mode=max", im.Context)
+}
+
+// exportCaches runs the exports within cacheBudget. A failed one only warns: it costs the next build time, the
+// release's outcome stands.
+func exportCaches(root string, dry bool, exports []cacheExport) {
+	ctx, cancel := context.WithTimeout(context.Background(), cacheBudget)
+	defer cancel()
+	for _, e := range exports {
+		err := runContext(ctx, root, dry, "docker", e.args...)
+		if err != nil && ctx.Err() != nil {
+			err = fmt.Errorf("the exports' %s are spent: %w", cacheBudget, err) // else only "signal: killed"
+		}
+		if err != nil {
+			fmt.Printf("ship: warning: build cache of %s not exported: %v\n", e.name, err)
+		}
+	}
 }
 
 // trivyScan is how one scan of an image runs.
